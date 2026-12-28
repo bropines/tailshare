@@ -23,7 +23,7 @@ TailShare работает поверх уже установленного Tail
 
 | Платформа | Интерфейс | Как запустить |
 | --- | --- | --- |
-| [Windows](docs/windows.md) | Rust, egui и системный трей | Установите приложение или распакуйте [portable ZIP](https://github.com/bropines/tailshare/releases/latest/download/TailShare-Portable-x64.zip) и откройте `tailshare.exe` |
+| [Windows](docs/windows.md) | Rust, egui и системный трей | Установите приложение или распакуйте [portable ZIP](https://github.com/bropines/tailshare/releases/latest/download/TailShare-Portable-x64.zip) целиком, оставьте `TailShare.portable` рядом с EXE и откройте `tailshare.exe` |
 | [Браузер](docs/web.md) | Локальная страница для текста и ссылок | `tailshare web` либо «Открыть в браузере» из трея Windows |
 | [Android](docs/integration.md) | В составе TailSocks | В сборке с интеграцией откройте **Настройки → Общий доступ → TailShare** |
 | [Linux](linux/README.ru.md) | GTK 4 и libadwaita | [Сборка пакета GNOME](linux/build.sh) для x86‑64 |
@@ -112,7 +112,7 @@ printf 'Привет с ноутбука!\n' | ./dist/tailshare send --peer "$PE
 ## Для разработчиков
 
 ```sh
-go get github.com/bropines/tailshare@v0.3.1
+go get github.com/bropines/tailshare@v0.3.2
 ```
 
 Выполняйте эту команду в модуле своего приложения. Корневой SDK использует только стандартную библиотеку Go. Приложение предоставляет транспорт, сопоставление соединений с устройствами, политику доверия и интерфейс согласия.

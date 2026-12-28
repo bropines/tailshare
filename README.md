@@ -23,7 +23,7 @@ The previews use sample data. Desktop clients and the browser interface support 
 
 | Platform | Getting started |
 | --- | --- |
-| Windows 10 and 11 x64 | Run the installer or extract the [portable ZIP](https://github.com/bropines/tailshare/releases/latest/download/TailShare-Portable-x64.zip) and open `tailshare.exe`. Keep both EXE files together. |
+| Windows 10 and 11 x64 | Run the installer or extract the [portable ZIP](https://github.com/bropines/tailshare/releases/latest/download/TailShare-Portable-x64.zip) and open `tailshare.exe`. Keep both EXEs and `TailShare.portable` together. |
 | Linux x86‑64 | Install the [GNOME client](linux/README.md) with GTK 4 and libadwaita. |
 | macOS 13+ | Choose arm64 for Apple Silicon or x86_64 for Intel. |
 | Android | In a TailSocks build with TailShare, open **Settings → Sharing → TailShare**. |
@@ -75,7 +75,7 @@ go run ./examples/loopback
 
 Type `y` to accept or press Enter to decline. The [example](examples/loopback/main.go) shows how to create endpoints, pin keys and handle consent.
 
-To embed the standard-library-only SDK in your Go module, run `go get github.com/bropines/tailshare@v0.3.1`. The host supplies transport, peer identification, trust policy and consent UI.
+To embed the standard-library-only SDK in your Go module, run `go get github.com/bropines/tailshare@v0.3.2`. The host supplies transport, peer identification, trust policy and consent UI.
 
 ### Build the desktop client
 

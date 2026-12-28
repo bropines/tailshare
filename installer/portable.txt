@@ -1,21 +1,23 @@
 TailShare for Windows x64 · English / Русский
 
-Extract the entire archive to a local folder. Open tailshare.exe.
-Keep tailshare-ui.exe next to it. For the CLI, open PowerShell in this
-folder and run .\tailshare.exe --help.
+Extract the entire ZIP into a private, writable local folder. Keep
+TailShare.portable next to both EXEs. Open tailshare.exe or run
+.\tailshare.exe --help in PowerShell. No administrator access needed.
 
-No installation is required. The Windows user profile is shared with the
-installed version. Keys and pairings stay in %LOCALAPPDATA%\TailShare.
-Appearance and language preferences stay in your Windows registry.
-Before updating, exit from the tray and replace both executables together.
+Data holds your private keys, paired devices, preferences and inbox.
+Protect it. Do not send this folder to anyone. Exit from the tray before
+moving or updating. Extract the new ZIP over this copy and keep Data.
+The v0.3.1 shared Windows profile is left intact. Pair devices again.
+Only the installed version offers startup at sign-in.
 
-Распакуйте архив целиком в локальную папку и откройте tailshare.exe.
-Оставьте tailshare-ui.exe рядом с ним. Для работы в терминале откройте
-PowerShell в этой папке и выполните .\tailshare.exe --help.
+Распакуйте архив целиком в личную локальную папку с правом записи.
+Оставьте TailShare.portable рядом с обоими EXE. Запустите tailshare.exe
+или выполните .\tailshare.exe --help в PowerShell. Администратор не нужен.
 
-Установка не нужна. Профиль пользователя общий с установленной версией.
-Ключи и сопряжения остаются в %LOCALAPPDATA%\TailShare, настройки языка
-и оформления — в реестре Windows. Перед обновлением выйдите из приложения
-через меню в трее и замените оба EXE вместе.
+В Data хранятся закрытые ключи, сопряжения, настройки и входящие файлы.
+Не передавайте эту папку другим людям. Перед переносом или обновлением
+выйдите через трей. Распакуйте новый ZIP поверх старого, сохранив Data.
+Общий профиль v0.3.1 останется на месте. Сопрягите устройства заново.
+Автозапуск при входе в Windows доступен в установленной версии.
 
 https://github.com/bropines/tailshare

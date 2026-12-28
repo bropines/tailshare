@@ -26,7 +26,7 @@ class PortableTest(unittest.TestCase):
     def test_pair_is_preserved(self):
         self.write(self.pair)
         with ZipFile(package(self.dist, self.release)) as out:
-            self.assertEqual(set(out.namelist()), set(self.pair) | {'README.txt'})
+            self.assertEqual(set(out.namelist()), set(self.pair) | {'README.txt','TailShare.portable'})
             for name, data in self.pair.items():
                 self.assertEqual(out.read(name), data)
         with self.assertRaises(FileExistsError):

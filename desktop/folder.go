@@ -84,7 +84,7 @@ func zipJob(ctx context.Context, j job) (string, func(), error) {
 	if err != nil || !os.SameFile(st, j.source) {
 		return "", nil, errors.New("folder changed")
 	}
-	tmp, err := os.MkdirTemp("", "tailshare-")
+	tmp, err := os.MkdirTemp(storageRoot, "tailshare-")
 	if err != nil {
 		return "", nil, err
 	}

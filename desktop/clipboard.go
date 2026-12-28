@@ -13,7 +13,7 @@ const maxClipBytes = 64 << 20
 // Keep an immutable private snapshot for queued clipboard sends. The native
 // frontend may release its temporary file as soon as the import is acknowledged.
 func clipboardPNG(id string, write func(io.Writer) error) (job, error) {
-	dir, err := os.MkdirTemp("", "tailshare-clipboard-*")
+	dir, err := os.MkdirTemp(storageRoot, "tailshare-clipboard-*")
 	if err != nil {
 		return job{}, err
 	}

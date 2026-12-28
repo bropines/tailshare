@@ -227,24 +227,47 @@ mod os {
         (status == 0).then_some(n)
     }
     pub fn read() -> u32 {
-        dword(KEY, w!("WindowMaterial")).unwrap_or(0)
+        load("WindowMaterial").unwrap_or(0)
     }
     pub fn read_language() -> u32 {
-        dword(KEY, w!("Language")).unwrap_or(0)
+        load("Language").unwrap_or(0)
     }
     pub fn save_language(n: u32) -> bool {
-        write(w!("Language"), n)
+        write("Language", n)
     }
     pub fn read_colors() -> u32 {
-        dword(KEY, w!("ThemeAccent")).unwrap_or(0)
+        load("ThemeAccent").unwrap_or(0)
     }
     pub fn save_colors(n: u32) -> bool {
-        write(w!("ThemeAccent"), n)
+        write("ThemeAccent", n)
     }
     pub fn save(n: u32) -> bool {
-        write(w!("WindowMaterial"), n)
+        write("WindowMaterial", n)
     }
-    fn write(name: PCWSTR, n: u32) -> bool {
+    fn load(name: &str) -> Option<u32> {
+        if let Some(dir) = crate::portable() {
+            return std::fs::read_to_string(dir.join(name)).ok()?.parse().ok();
+        }
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        dword(KEY, wide.as_ptr())
+    }
+    fn write(name: &str, n: u32) -> bool {
+        if let Some(dir) = crate::portable() {
+            use std::{fs, io::Write};
+            let temp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+            let Ok(mut f) = fs::File::create_new(&temp) else {
+                return false;
+            };
+            let wrote = write!(f, "{n}").is_ok();
+            drop(f);
+            if wrote && fs::rename(&temp, dir.join(name)).is_ok() {
+                return true;
+            }
+            let _ = fs::remove_file(temp);
+            return false;
+        }
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        let name = wide.as_ptr();
         unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,

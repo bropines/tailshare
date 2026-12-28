@@ -65,14 +65,16 @@ pub struct Bridge {
     eof: Receiver<()>,
 }
 
+pub fn hosted() -> bool {
+    std::env::args_os().skip(1).eq(["--host-stdio"])
+        || std::env::args_os().skip(1).eq(["--host-stdio", "--tray"])
+}
+
 impl Bridge {
     pub fn start(ctx: egui::Context) -> Result<Self, Status> {
         // In hosted mode the Go parent owns the backend and both pipe ends.
         // Never start another backend or send diagnostics to stdout.
-        if std::env::args_os()
-            .skip(1)
-            .eq([std::ffi::OsString::from("--host-stdio")])
-        {
+        if hosted() {
             return Self::attach(ctx, None, std::io::stdout(), std::io::stdin());
         }
         let exe = std::env::current_exe().map_err(|_| start_error())?;

@@ -19,6 +19,7 @@ def package(dist, release):
         files = {name: archive.read(name) for name in sorted(EXES)}
     if not all(data.startswith(b'MZ') for data in files.values()):
         raise ValueError('Invalid Windows executable')
+    files['TailShare.portable'] = b'Data\r\n'
     files['README.txt'] = Path(__file__).with_name('portable.txt').read_bytes()
     release.mkdir(parents=True, exist_ok=True)
     target = release / 'TailShare-Portable-x64.zip'

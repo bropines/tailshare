@@ -16,7 +16,7 @@ Uninstallable=yes
 CreateUninstallRegKey=no
 #else
 AppId={{CAF61709-BE8E-4F60-878F-FA96CB27D251}
-DefaultDirName={localappdata}\Programs\TailShare
+DefaultDirName={code:InstallFolder}
 #endif
 AppName=TailShare
 AppVersion={#Version}
@@ -98,16 +98,53 @@ begin
   Result := Busy(ExpandConstant('{app}\tailshare.exe')) or Busy(ExpandConstant('{app}\tailshare-ui.exe'));
 end;
 
+function LegacyPair(Dir: String): Boolean;
+begin
+  // Only the unmarked public v0.3.1 ZIP shared the installed profile.
+  Result := False;
+  if not FileExists(Dir + '\tailshare.exe') or not FileExists(Dir + '\tailshare-ui.exe')
+    or FileExists(Dir + '\TailShare.ico') or FileExists(Dir + '\TailShare.install.ini') then exit;
+  try
+    Result := (CompareText(GetSHA256OfFile(Dir + '\tailshare.exe'), '256cb5feffda0ee1bb3f0983e3912d6b04eecb16ce33d9c6a7b998f872e71fd9') = 0)
+      and (CompareText(GetSHA256OfFile(Dir + '\tailshare-ui.exe'), '5ca82efce85a3e1490f3ec4406daf90eed172ead91e5bb14697aafea5d586519') = 0);
+  except
+    Result := False;
+  end;
+end;
+
+function Occupied(Dir: String): Boolean;
+begin
+  Result := True;
+  if FileExists(Dir + '\TailShare.portable') or DirExists(Dir + '\TailShare.portable') then exit;
+  Result := (FileExists(Dir + '\tailshare.exe') or FileExists(Dir + '\tailshare-ui.exe')
+     or FileExists(Dir + '\TailShare.install.ini') or FileExists(Dir + '\TailShare.ico'))
+     and (GetIniString('Install', 'ID', '', Dir + '\TailShare.install.ini') <>
+          'CAF61709-BE8E-4F60-878F-FA96CB27D251') and not LegacyPair(Dir);
+end;
+
+function InstallFolder(Param: String): String;
+begin
+  Result := ExpandConstant('{localappdata}\Programs\TailShare');
+  if Occupied(Result) then Result := Result + ' Desktop';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if (FileExists(ExpandConstant('{app}\tailshare.exe')) or FileExists(ExpandConstant('{app}\tailshare-ui.exe'))
-     or FileExists(ExpandConstant('{app}\TailShare.install.ini')) or FileExists(ExpandConstant('{app}\TailShare.ico')))
-     and (GetIniString('Install', 'ID', '', ExpandConstant('{app}\TailShare.install.ini')) <>
-          'CAF61709-BE8E-4F60-878F-FA96CB27D251') then
-    Result := CustomMessage('Occupied')
+  if Occupied(ExpandConstant('{app}')) then Result := CustomMessage('Occupied')
   else if Running then Result := CustomMessage('CloseApp');
 end;
+
+#ifndef SmokeTest
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var Cmd, Key: String;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if (Step = usUninstall) and RegQueryStringValue(HKCU, Key, 'TailShare', Cmd)
+     and (Cmd = ExpandConstant('"{app}\tailshare.exe" --tray')) then
+    RegDeleteValue(HKCU, Key, 'TailShare');
+end;
+#endif
 
 function InitializeUninstall: Boolean;
 begin

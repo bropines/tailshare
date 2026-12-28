@@ -10,9 +10,9 @@ The x64 installer and executables are unsigned. SmartScreen may show a warning. 
 
 ### Portable ZIP
 
-[Download TailShare Portable x64](https://github.com/bropines/tailshare/releases/latest/download/TailShare-Portable-x64.zip). Extract both EXE files into the same local folder and open `tailshare.exe`. The launcher starts `tailshare-ui.exe`. You can also use `.\tailshare.exe --help` in PowerShell.
+[Download TailShare Portable x64](https://github.com/bropines/tailshare/releases/latest/download/TailShare-Portable-x64.zip). Extract the complete ZIP into a private, writable local folder and open `tailshare.exe`. The launcher starts `tailshare-ui.exe`. You can also use `.\tailshare.exe --help` in PowerShell.
 
-No installer or administrator access is required. The portable client shares the Windows user's profile with the installed client. Keys and trust records stay in `%LOCALAPPDATA%\TailShare`, and appearance settings stay in the user's registry. Copying the ZIP to another machine leaves the identity behind. To update, exit from the tray and replace **both** EXE files together.
+Keep `TailShare.portable` beside both EXEs. From 0.3.2, keys, pairings, inbox, settings, language and appearance live in the adjacent `Data` folder. Keep it private. Exit from the tray before extracting the next ZIP and preserve `Data`. The shared v0.3.1 profile stays in Windows. Pair your devices again in portable mode.
 
 ### Installer
 
@@ -24,7 +24,9 @@ Run `TailShare-Setup-x64.exe` or paste this command into PowerShell.
 
 The installer puts the app in `%LOCALAPPDATA%\Programs\TailShare` and adds a Start menu shortcut. Explorer actions and the desktop shortcut are optional. [Windows Share Target](../windows/share/README.md) installs separately.
 
-Exit from the tray before updating. Choose an empty folder if a portable copy occupies the destination. Remove the installed version under **Settings → Apps → Installed apps**. Your profile, keys and inbox remain.
+PowerShell runs setup silently. Enable **Settings → Start in the tray when I sign in to Windows** in the installed app for optional startup. No administrator access is required. Setup verifies both EXEs before upgrading the original v0.3.1 ZIP. A fresh install uses the adjacent `TailShare Desktop` folder if another copy occupies the default path.
+
+Exit from the tray before updating. Remove the installed version under **Settings → Apps → Installed apps**. Your profile, keys and inbox remain.
 
 ## Linux and macOS
 
@@ -46,7 +48,7 @@ Close the app and repeat the installation command to update. To remove it, run `
 
 Compare the SHA‑256 of your download with `SHA256SUMS.install`. The unsigned manifest helps detect incomplete or corrupted downloads. It cannot authenticate the publisher.
 
-From a folder containing the release scripts and packages, use `& .\install.ps1 -SourceDir . -VerifyOnly` in PowerShell or `sh install.sh verify .` on Linux and macOS. To install locally, use `& .\install.ps1 -SourceDir .` (optionally with `-Silent`) or `sh install.sh install .`.
+From a folder containing the release scripts and packages, use `& .\install.ps1 -SourceDir . -VerifyOnly` in PowerShell or `sh install.sh verify .` on Linux and macOS. To install locally, use `& .\install.ps1 -SourceDir .` (add `-Interactive` for the wizard) or `sh install.sh install .`.
 
 The installers do not request Tailscale credentials, pair devices or change your MTU or firewall.
 

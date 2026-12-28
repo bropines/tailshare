@@ -5,7 +5,26 @@ mod locale;
 mod material;
 mod setup;
 mod shell;
+#[cfg(windows)]
+mod startup;
 mod style;
+#[cfg(windows)]
+fn portable() -> Option<&'static std::path::Path> {
+    static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        if exe
+            .with_file_name("TailShare.portable")
+            .try_exists()
+            .unwrap_or(true)
+        {
+            Some(exe.with_file_name("Data"))
+        } else {
+            None
+        }
+    })
+    .as_deref()
+}
 use crate::locale::{local_format, tr, Status};
 use eframe::egui::{self, *};
 use serde_json::{json, Value};
@@ -150,6 +169,9 @@ struct App {
     active: Vec<Value>,
     history: VecDeque<Value>,
     exit: bool,
+    #[cfg(windows)]
+    startup: startup::Startup,
+    start_hidden: bool,
     hidden: bool,
     web: bool,
 }
@@ -166,6 +188,10 @@ impl App {
         let mut a = Self {
             material: material::Material::new(cc),
             appearance: appearance::Appearance::new(&cc.egui_ctx),
+            #[cfg(windows)]
+            startup: Default::default(),
+            start_hidden: tray.is_some()
+                && std::env::args_os().nth(2).is_some_and(|a| a == "--tray"),
             tray,
             setup: Default::default(),
             tab: 0,
@@ -909,6 +935,10 @@ impl eframe::App for App {
         [0.; 4]
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        if std::mem::take(&mut self.start_hidden) {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.hidden = true;
+        }
         for _ in 0..64 {
             match self.bridge.as_ref().and_then(bridge::Bridge::poll) {
                 Some(v) => self.event(ctx, v),
@@ -961,6 +991,7 @@ impl eframe::App for App {
             self.appearance.refresh(ctx);
             self.material.invalidate();
         }
+        shell::set_dark(ctx.style().visuals.dark_mode);
         let activity = self.tray_activity();
         if let Some(tray) = &mut self.tray {
             tray.update(shell::TrayState {
@@ -1005,6 +1036,8 @@ impl eframe::App for App {
                 ui.add_space(8.);
                 self.activity(ui, false);
                 if self.tab == 3 {
+                    #[cfg(windows)]
+                    card(ui).show(ui,|ui|{self.startup.settings(ui);});
                     self.appearance.settings(ui);
                     self.material.settings(ui);
                     card(ui).show(ui, |ui| {
@@ -1046,10 +1079,7 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     locale::Language::load().activate();
     #[cfg(windows)]
-    if !std::env::args_os()
-        .skip(1)
-        .eq([std::ffi::OsString::from("--host-stdio")])
-    {
+    if !bridge::hosted() {
         // Only the Go host may own the tray session and Explorer endpoint.
         use std::os::windows::{fs::MetadataExt, process::CommandExt};
         if let Ok(exe) = std::env::current_exe() {

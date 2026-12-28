@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,7 +73,11 @@ func shareEndpoint() (string, *winio.PipeConfig, error) {
 		return "", nil, err
 	}
 	sid := u.User.Sid.String()
-	return fmt.Sprintf(`\\.\pipe\TailShare-Explorer-v1-%s-%d`, sid, session), &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + sid + ")"}, nil
+	name := fmt.Sprintf(`\\.\pipe\TailShare-Explorer-v1-%s-%d`, sid, session)
+	if portablePath != "" {
+		name += fmt.Sprintf("-%x", sha256.Sum256([]byte(strings.ToLower(portablePath))))
+	}
+	return name, &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + sid + ")"}, nil
 }
 
 // Check both pipe endpoints. Do not send filenames to a squatted pipe or
@@ -153,6 +158,9 @@ func launchWindows(request *shareRequest) error {
 	}
 	listener, err := winio.ListenPipe(name, config)
 	if err != nil {
+		if trayLaunch() {
+			return nil
+		}
 		err = forwardSelection(name, request)
 		if err == nil && request != nil {
 			signalStaged()

@@ -22,7 +22,7 @@ pub enum Activity {
     Transfer,
     Request,
 }
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl Activity {
     pub fn label(self) -> &'static str {
         match self {
@@ -110,6 +110,15 @@ pub fn app_icon() -> egui::IconData {
     icon(64, Activity::Ready)
 }
 
+#[cfg(any(windows, test))]
+#[path = "tray_menu.rs"]
+mod tray_menu;
+
+static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_dark(dark: bool) {
+    DARK.store(dark, std::sync::atomic::Ordering::Release);
+}
+
 static STYLE_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn appearance_changed() -> bool {
     STYLE_CHANGED.swap(false, std::sync::atomic::Ordering::AcqRel)
@@ -157,7 +166,7 @@ mod native {
     use windows_sys::{
         core::w,
         Win32::{
-            Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+            Foundation::{HWND, LPARAM, LRESULT, WPARAM},
             Graphics::Gdi::{
                 CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
                 DIB_RGB_COLORS,
@@ -223,7 +232,7 @@ mod native {
         title: [u16; 64],
         message: [u16; 256],
     }
-    fn wide<const N: usize>(text: &str) -> [u16; N] {
+    pub(super) fn wide<const N: usize>(text: &str) -> [u16; N] {
         let mut out = [0; N];
         let mut pos = 0;
         for c in text.chars().take_while(|c| *c != '\0') {
@@ -348,6 +357,8 @@ mod native {
                 PostMessageW(hwnd, THEME, 0, 0);
                 DefWindowProcW(hwnd, msg, w, l)
             }
+            WM_MEASUREITEM | WM_DRAWITEM | WM_MENUCHAR => super::tray_menu::handle(msg, w, l)
+                .unwrap_or_else(|| DefWindowProcW(hwnd, msg, w, l)),
             SHELL_EVENT => {
                 PostMessageW(hwnd, ACTION, w, l);
                 0
@@ -538,85 +549,6 @@ mod native {
                 Shell_NotifyIconW(NIM_SETVERSION, &data) != 0
             }
         }
-        fn popup(&self, w: WPARAM) -> Option<TrayAction> {
-            unsafe {
-                let menu = CreatePopupMenu();
-                if menu.is_null() {
-                    return Some(TrayAction::Show);
-                }
-                let caption = wide::<96>(&format!("TailShare · {}", self.state.activity.label()));
-                AppendMenuW(menu, MF_DISABLED | MF_GRAYED, 0, caption.as_ptr());
-                AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    1,
-                    wide::<64>(tr("Открыть TailShare", "Open TailShare")).as_ptr(),
-                );
-                AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    5,
-                    wide::<64>(tr("Входящие", "Inbox")).as_ptr(),
-                );
-                AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    6,
-                    wide::<64>(tr("Настройки", "Settings")).as_ptr(),
-                );
-                AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                AppendMenuW(
-                    menu,
-                    if self.state.tailscale {
-                        MF_STRING
-                    } else {
-                        MF_GRAYED
-                    },
-                    3,
-                    wide::<64>(tr("Открыть в браузере", "Open in browser")).as_ptr(),
-                );
-                if self.state.web {
-                    AppendMenuW(
-                        menu,
-                        MF_STRING,
-                        4,
-                        wide::<64>(tr("Остановить веб-интерфейс", "Stop web UI")).as_ptr(),
-                    );
-                }
-                AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                AppendMenuW(menu, MF_STRING, 2, wide::<64>(tr("Выйти", "Exit")).as_ptr());
-                SetMenuDefaultItem(menu, 1, 0);
-                let mut at = POINT {
-                    x: w as i16 as i32,
-                    y: (w >> 16) as i16 as i32,
-                };
-                if at.x == -1 && at.y == -1 {
-                    GetCursorPos(&mut at);
-                }
-                SetForegroundWindow(self.hwnd);
-                let selected = TrackPopupMenu(
-                    menu,
-                    TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                    at.x,
-                    at.y,
-                    0,
-                    self.hwnd,
-                    null(),
-                );
-                PostMessageW(self.hwnd, WM_NULL, 0, 0);
-                DestroyMenu(menu);
-                match selected {
-                    1 => Some(TrayAction::Show),
-                    2 => Some(TrayAction::Exit),
-                    3 => Some(TrayAction::WebOpen),
-                    4 => Some(TrayAction::WebStop),
-                    5 => Some(TrayAction::Inbox),
-                    6 => Some(TrayAction::Settings),
-                    _ => None,
-                }
-            }
-        }
         fn run(
             mut self,
             ctx: egui::Context,
@@ -629,7 +561,9 @@ mod native {
                 let action = match msg.message {
                     ACTION => match msg.lParam as u32 & 0xffff {
                         NIN_SELECT | KEY_SELECT | NIN_BALLOONUSERCLICK => Some(TrayAction::Show),
-                        WM_CONTEXTMENU => self.popup(msg.wParam),
+                        WM_CONTEXTMENU => {
+                            super::tray_menu::popup(self.hwnd, msg.wParam, self.state)
+                        }
                         _ => None,
                     },
                     STATUS => None,

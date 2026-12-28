@@ -51,8 +51,23 @@ var launchDesktop func()
 var launchShare func([]string) error
 var launchDraft func(string, io.Reader) error
 
+var storageRoot string
+var storageErr error
+
+func trayLaunch() bool {
+	return runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "--tray"
+}
+
 func main() {
-	if len(os.Args) == 1 && launchDesktop != nil {
+	if storageErr != nil {
+		fmt.Fprintln(os.Stderr, "TailShare portable:", storageErr)
+		if (len(os.Args) == 1 || trayLaunch()) && launchDesktop != nil {
+			launchDesktop()
+			return
+		}
+		os.Exit(1)
+	}
+	if (len(os.Args) == 1 || trayLaunch()) && launchDesktop != nil {
 		launchDesktop()
 		return
 	}
@@ -120,13 +135,18 @@ func main() {
 
 func configDir(profile string) (string, error) {
 	dir, err := os.UserConfigDir()
-	if runtime.GOOS == "windows" {
-		dir = os.Getenv("LOCALAPPDATA")
+	if storageRoot != "" {
+		dir, err = storageRoot, nil
+	} else if runtime.GOOS == "windows" {
+		dir, err = os.Getenv("LOCALAPPDATA"), nil
 	}
 	if err != nil || !filepath.IsAbs(dir) {
 		return "", errors.New("missing private config directory")
 	}
-	dir = filepath.Join(dir, "TailShare", profile)
+	if storageRoot == "" {
+		dir = filepath.Join(dir, "TailShare")
+	}
+	dir = filepath.Join(dir, profile)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}

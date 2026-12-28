@@ -18,6 +18,9 @@ try {
     Remove-Item -LiteralPath "$app\unins000.dat"
     if ((Get-Content $exe) -ne 'unmanaged') { throw 'Overwrote portable app' }
     Remove-Item -LiteralPath $exe
+    Set-Content "$app\TailShare.portable" 'Data'
+    Invoke-SetupCheck $setup $false
+    Remove-Item -LiteralPath "$app\TailShare.portable"
     Invoke-SetupCheck $setup $true
     & $exe --version
     if ($LASTEXITCODE -ne 0 -or !(Test-Path "$app\tailshare-ui.exe")) { throw 'Missing pair' }

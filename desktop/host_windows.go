@@ -27,6 +27,10 @@ func init() {
 	}
 	launchShare = shareExplorer
 	launchDesktop = func() {
+		if storageErr != nil {
+			win.MessageBox(0, wide("TailShare portable — Data / Ошибка папки данных\n"+storageErr.Error()), wide("TailShare"), win.MB_OK|win.MB_ICONERROR)
+			return
+		}
 		if err := launchWindows(nil); err != nil {
 			win.MessageBox(0, wide(err.Error()), wide("TailShare"), win.MB_OK|win.MB_ICONERROR)
 		}
@@ -64,6 +68,9 @@ func runShellDesktop(listener net.Listener, request *shareRequest) error {
 	windows.NewLazySystemDLL("kernel32.dll").NewProc("FreeConsole").Call()
 	cmd := exec.Command(path, "--host-stdio")
 	cmd.Dir = filepath.Dir(path)
+	if trayLaunch() {
+		cmd.Args = append(cmd.Args, "--tray")
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 	return hostDesktop(context.Background(), cmd, listener, request, signalStaged)
 }
