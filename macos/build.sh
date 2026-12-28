@@ -27,8 +27,14 @@ xcrun swiftc -swift-version 5 -parse-as-library -O -target "$arch-apple-macosx13
 for file in "$app/Contents/Helpers/tailshare" "$app/Contents/MacOS/TailShare"; do
     lipo "$file" -verify_arch "$arch"
 done
-codesign --force --sign - "$app/Contents/Helpers/tailshare"
-codesign --force --sign - "$app"
+case "${TAILSHARE_SHARE_EXTENSION:-0}" in
+    0)
+        codesign --force --sign - "$app/Contents/Helpers/tailshare"
+        codesign --force --sign - "$app" ;;
+    1)
+        sh ShareExtension/build.sh "$arch" "$app" "$stage" sign ;;
+    *) echo "TAILSHARE_SHARE_EXTENSION must be 0 or 1" >&2; exit 2 ;;
+esac
 codesign --verify --deep --strict --verbose=2 "$app"
 if [ -e "$out" ]; then
     echo "Путь уже занят. Переместите старую сборку: $out" >&2

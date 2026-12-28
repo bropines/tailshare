@@ -23,9 +23,11 @@ struct Message: Decodable {
     var total, done, count, speed, eta, quota, rate: Int64?
     var outgoing: Bool?
     var node: String?
+    var request: UUID?
 
     enum CodingKeys: String, CodingKey {
         case type, ips, peers, id, peer, kind, value, name, fp, ip, qr, message, total, done, outgoing, count, speed, eta, quota, rate
+        case request
         case node = "self"
     }
 }
@@ -59,6 +61,7 @@ struct DraftPart: Encodable, Equatable {
 struct Command: Encodable {
     let cmd: String
     var id, fp, ip, value: String?
+    var request: UUID?
     var paths: [String]?
     var parts: [DraftPart]?
     var quota, rate: Int64?
@@ -292,10 +295,15 @@ final class PipeClient {
     }
 
     @discardableResult
-    func send(_ command: Command) -> Bool {
+    func send(_ command: Command, onFailure: (() -> Void)? = nil) -> Bool {
         guard !stopped, let data = try? command.line() else { return false }
         let dest = input.fileHandleForWriting
-        writes.async { try? dest.write(contentsOf: data) }
+        writes.async {
+            do { try dest.write(contentsOf: data) }
+            catch {
+                if let onFailure { DispatchQueue.main.async { onFailure() } }
+            }
+        }
         return true
     }
 
@@ -385,5 +393,56 @@ struct FinderSelection: Identifiable {
         guard peer.usable, !peer.id.isEmpty, let checked = FinderSelection(urls),
               checked.folders == folders, checked.roots == roots else { return nil }
         return Command("selection", id: peer.id, fp: peer.fp, paths: urls.map(\.path))
+    }
+}
+
+// Correlate each submission, including a retry of the same draft, independently.
+// Queuing a pipe write proves neither helper acceptance nor remote delivery.
+struct ShareSubmissions {
+    private struct Entry {
+        let draft: UUID
+        let directory: URL?
+    }
+    private var active = [UUID: Entry]()
+
+    func contains(_ draft: UUID) -> Bool { active.values.contains { $0.draft == draft } }
+
+    mutating func prepare(_ item: SharedDraft, for peer: Peer) throws -> Command {
+        guard peer.usable, item.valid, !contains(item.id), active.count < 4 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        var command: Command
+        var directory: URL?
+        if item.kind == .file {
+            let fm = FileManager.default
+            let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let file = folder.appendingPathComponent(item.name)
+            do { try item.bytes.write(to: file, options: .withoutOverwriting) }
+            catch { try? fm.removeItem(at: folder); throw error }
+            directory = folder
+            command = Command("file", id: peer.id, fp: peer.fp, value: file.path)
+        } else {
+            guard let text = item.text, item.kind != .link || linkURL(text) != nil else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            command = Command(item.kind == .link ? "send" : "text", id: peer.id, fp: peer.fp, value: text)
+        }
+        let request = UUID()
+        command.request = request
+        active[request] = Entry(draft: item.id, directory: directory)
+        return command
+    }
+
+    mutating func finish(_ request: UUID) -> UUID? {
+        guard let entry = active.removeValue(forKey: request) else { return nil }
+        if let folder = entry.directory { try? FileManager.default.removeItem(at: folder) }
+        return entry.draft
+    }
+
+    mutating func abort(_ request: UUID) -> Bool { finish(request) != nil }
+
+    mutating func reset() {
+        for request in Array(active.keys) { _ = finish(request) }
     }
 }

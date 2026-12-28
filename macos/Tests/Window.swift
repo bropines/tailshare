@@ -14,7 +14,10 @@ struct RenderWindow {
         let model = FinderDelegate.model
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        // Foundation can abbreviate /private/var back to /var on macOS.
+        guard let physical = realpath(FileManager.default.temporaryDirectory.path, nil) else { fatalError("temporary path") }
+        defer { free(physical) }
+        let folder = URL(fileURLWithPath: String(cString: physical)).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let sample = folder.appendingPathComponent("Example.txt")
@@ -61,7 +64,8 @@ struct RenderWindow {
         w.center()
         w.orderFrontRegardless()
         defer { w.orderOut(nil) }
-        for (page, file) in [(Page.send, "send"), (.inbox, "inbox"), (.pair, "pair"), (.network, "network")] {
+        for (page, file) in [(Page.send, "send"), (.send, "share"), (.inbox, "inbox"), (.pair, "pair"), (.network, "network")] {
+            model.sharedDraft = file == "share" ? SharedDraft(.link, bytes: Data("https://example.org/travel".utf8)) : nil
             model.page = page
             RunLoop.main.run(until: Date().addingTimeInterval(1))
             view.layoutSubtreeIfNeeded()

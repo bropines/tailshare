@@ -36,6 +36,9 @@ final class Model: ObservableObject {
     @Published var pairCode = ""
     @Published var inbox = Inbox()
     @Published var finderSelection: FinderSelection?
+    @Published var sharedDraft: SharedDraft?
+    @Published var sharedIDs = [UUID]()
+    private var submissions = ShareSubmissions()
     @Published var note = "Подключение…"
     @Published var failed = false
     @Published var quotaMiB = "8192"
@@ -54,6 +57,8 @@ final class Model: ObservableObject {
         client = nil
         for directory in staged.values { try? FileManager.default.removeItem(at: directory) }
         staged.removeAll()
+        submissions.reset()
+        sharedDraft = nil
     }
 
     @discardableResult
@@ -64,6 +69,69 @@ final class Model: ObservableObject {
             return false
         }
         return true
+    }
+
+    func refreshShared() {
+        guard let store = ShareStore.current else { return }
+        do {
+            sharedIDs = try store.available().filter { !submissions.contains($0) }
+            if let draft = sharedDraft, !sharedIDs.contains(draft.id) { sharedDraft = nil }
+        } catch {
+            failed = true
+            note = "Черновики из меню «Поделиться» недоступны."
+        }
+    }
+
+    func previewShared(_ id: UUID) {
+        guard finderSelection == nil, sharedIDs.contains(id), let store = ShareStore.current else { return }
+        guard let item = store.read(id) else {
+            try? store.remove(id)
+            refreshShared()
+            note = "Черновик повреждён или срок его действия истёк."
+            failed = true
+            return
+        }
+        recipient = ""
+        sharedDraft = item
+    }
+
+    func discardShared() {
+        guard let item = sharedDraft, let store = ShareStore.current else { return }
+        do { try store.remove(item.id) }
+        catch { failed = true; note = "Не удалось удалить общий черновик." }
+        sharedDraft = nil
+        refreshShared()
+    }
+
+    func sendShared() {
+        guard let item = sharedDraft, let peer = selected else { return }
+        let current = session
+        guard confirm("Отправить на «\(peer.display)»?", "Получатель — \(peer.id)\n" + String(item.preview.prefix(256)), "Отправить"),
+              session == current, selected?.id == peer.id, selected?.fp == peer.fp, sharedDraft?.id == item.id else { return }
+        guard let checked = ShareStore.current?.read(item.id), checked.kind == item.kind,
+              checked.name == item.name, checked.bytes == item.bytes else {
+            failed = true
+            note = "Срок черновика истёк или его содержимое изменилось."
+            sharedDraft = nil
+            refreshShared()
+            return
+        }
+        do {
+            let command = try submissions.prepare(item, for: peer)
+            guard let request = command.request else { return }
+            let writeFailed = { [weak self] in
+                guard let self, self.submissions.abort(request) else { return }
+                self.refreshShared()
+                self.failed = true
+                self.note = "Сбой отправки команды. Черновик сохранён."
+            }
+            guard client?.send(command, onFailure: writeFailed) == true else { writeFailed(); return }
+            sharedDraft = nil
+            sharedIDs.removeAll { $0 == item.id }
+        } catch {
+            failed = true
+            note = "Не удалось подготовить черновик. Проверьте содержимое и свободное место."
+        }
     }
 
     func confirmFinderSelection() {
@@ -82,6 +150,8 @@ final class Model: ObservableObject {
     }
 
     private func clearSession() {
+        submissions.reset()
+        refreshShared()
         session = UUID()
         inbox = Inbox()
         node = ""
@@ -132,6 +202,13 @@ final class Model: ObservableObject {
     }
 
     private func apply(_ event: Message) {
+        if let request = event.request, event.type == "error" || event.type == "finished" {
+            guard let completed = submissions.finish(request) else { return }
+            if event.type == "finished" && event.outgoing == true && event.message == "" {
+                try? ShareStore.current?.remove(completed)
+            }
+            refreshShared()
+        }
         switch event.type {
         case "interfaces": ips = event.ips ?? []
         case "disconnected":
@@ -469,7 +546,7 @@ final class FinderDelegate: NSObject, NSApplicationDelegate {
             window.makeKeyAndOrderFront(nil)
         }
         model.page = .send
-        guard model.finderSelection == nil, NSApp.modalWindow == nil else {
+        guard model.finderSelection == nil, model.sharedDraft == nil, NSApp.modalWindow == nil else {
             model.note = "Сначала отправьте или отмените текущее выделение."
             model.failed = true
             return false

@@ -17,7 +17,10 @@ precondition(object["value"] == payload && object["cmd"] == "text")
 let target = Peer(id: "desk", name: "Desktop", trusted: true, online: true, fp: String(repeating: "ab", count: 32))
 func testFinderSelection() throws {
     let fm = FileManager.default
-    let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    // Foundation can abbreviate /private/var back to /var on macOS.
+    guard let physical = realpath(fm.temporaryDirectory.path, nil) else { fatalError("temporary path") }
+    defer { free(physical) }
+    let root = URL(fileURLWithPath: String(cString: physical)).appendingPathComponent(UUID().uuidString)
     let dir = root.appendingPathComponent("Album")
     let file = root.appendingPathComponent("Документ 1.txt")
     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -201,3 +204,79 @@ if CommandLine.arguments.count == 2 {
     precondition(stopped.wait(timeout: .now()+5) == .success)
 }
 print("PASS: TailShare Swift model and framing")
+
+func testShareStore() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: root) }
+    let store = ShareStore(root: root)
+    let now = Date()
+    let item = SharedDraft(.file, bytes: Data([0,1,2]), name: "photo.jpg", created: now)!
+    try store.save(item)
+    let copy = store.read(item.id, now: now.addingTimeInterval(1))
+    precondition(copy?.name == "photo.jpg" && copy?.bytes == item.bytes)
+    precondition(store.read(item.id, now: now.addingTimeInterval(3601)) == nil)
+    try store.remove(item.id)
+    precondition(store.read(item.id) == nil)
+    for name in ["", ".", "..", ".env", "/tmp/file", "../file", "a:b", "a\\b", "a\u{202E}txt"] {
+        precondition(SharedDraft(.file, bytes: Data(), name: name) == nil)
+    }
+    precondition(SharedDraft(.link, bytes: Data("file:///etc/hosts".utf8)) == nil)
+    precondition(SharedDraft(.link, bytes: Data("https://user@example.com/".utf8)) == nil)
+    precondition(SharedDraft(.link, bytes: Data("https://example.com/".utf8)) != nil)
+    precondition(SharedDraft(.text, bytes: Data(repeating: 65, count: 65537)) == nil)
+    precondition(SharedDraft(.file, bytes: Data(count: SharedDraft.maxBytes + 1), name: "x") == nil)
+    let link = root.appendingPathComponent(item.id.uuidString + ".tsdraft")
+    let target = root.appendingPathComponent("target")
+    try PropertyListEncoder().encode(item).write(to: target)
+    try fm.createSymbolicLink(at: link, withDestinationURL: target)
+    precondition(store.read(item.id) == nil)
+    try store.remove(item.id)
+    precondition(fm.fileExists(atPath: target.path))
+    for _ in 1...4 {
+        try store.save(SharedDraft(.text, bytes: Data("test".utf8))!)
+    }
+    precondition((try? store.save(item)) == nil)
+    let orphan = root.appendingPathComponent(UUID().uuidString + ".writing")
+    try Data("unfinished".utf8).write(to: orphan)
+    let expired = try store.available(now: Date().addingTimeInterval(4000))
+    precondition(expired.isEmpty && !fm.fileExists(atPath: orphan.path))
+    let malformed = root.appendingPathComponent(UUID().uuidString + ".tsdraft")
+    try Data("invalid".utf8).write(to: malformed)
+    let malformedID = UUID(uuidString: malformed.deletingPathExtension().lastPathComponent)!
+    precondition(store.read(malformedID) == nil)
+}
+try testShareStore()
+print("PASS: App Group draft validation and storage")
+
+func testSubmissions() throws {
+    let source = SharedDraft(.file, bytes: Data("test".utf8), name: "test.txt")!
+    var submissions = ShareSubmissions()
+    let command = try submissions.prepare(source, for: target)
+    let request = command.request!
+    let encoded = try JSONSerialization.jsonObject(with: command.line()) as! [String: Any]
+    precondition(encoded["request"] as? String == request.uuidString)
+    precondition(FileManager.default.fileExists(atPath: command.value!))
+    precondition((try? submissions.prepare(source, for: target)) == nil)
+    let error = decode("{\"type\":\"error\",\"request\":\"\(request.uuidString)\"}")
+    precondition(submissions.abort(error.request!))
+    precondition(!FileManager.default.fileExists(atPath: command.value!))
+    let retry = try submissions.prepare(source, for: target)
+    precondition(request != retry.request && submissions.finish(request) == nil)
+    precondition(submissions.contains(source.id))
+    precondition(submissions.finish(retry.request!) == source.id)
+    precondition(!FileManager.default.fileExists(atPath: retry.value!))
+    let cancelled = try submissions.prepare(source, for: target)
+    submissions.reset()
+    precondition(!submissions.contains(source.id) && !FileManager.default.fileExists(atPath: cancelled.value!))
+    let text = SharedDraft(.text, bytes: Data("Hi".utf8))!
+    let message = try submissions.prepare(text, for: target)
+    precondition(message.cmd == "text" && message.value == "Hi")
+    let link = SharedDraft(.link, bytes: Data("https://example.org/".utf8))!
+    let url = try submissions.prepare(link, for: target)
+    precondition(url.cmd == "send" && url.value == "https://example.org/")
+    submissions.reset()
+}
+try testSubmissions()
+print("PASS: submission correlation, retry, private staging and cleanup")

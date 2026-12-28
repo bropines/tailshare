@@ -14,7 +14,10 @@ struct TailShareApp: App {
         Window("TailShare", id: "main") {
             MainPane(model: model)
                 .frame(minWidth: 760, minHeight: 540)
-                .onAppear { model.connect("") }
+                .onAppear { model.connect(""); model.refreshShared() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    model.refreshShared()
+                }
                 .onDisappear { model.close() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     model.close()
@@ -89,6 +92,7 @@ struct MainPane: View {
             .navigationTitle((model.page ?? .send).rawValue)
             .toolbar {
                 Button {
+                    model.refreshShared()
                     model.send(Command("interfaces"))
                     if model.connected { model.send(Command("peers")) }
                 } label: { Label("Обновить", systemImage: "arrow.clockwise") }
@@ -179,7 +183,38 @@ struct SendPane: View {
                             .disabled(model.selected == nil).buttonStyle(.borderedProminent)
                     }
                 }
+            } else if let item = model.sharedDraft {
+                Section("Из меню «Поделиться»") {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: item.kind == .link ? "link" : item.kind == .file ? "doc" : "text.alignleft")
+                            .font(.title2).foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.kind == .link ? "Веб-ссылка" : item.kind == .file ? "Файл" : "Текст")
+                                .font(.headline)
+                            ScrollView {
+                                Text(verbatim: item.preview).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            }.frame(height: item.preview.count > 120 || item.preview.contains("\n") ? 100 : 42)
+                        }
+                    }
+                    Text(model.selected.map { "Получатель — " + $0.display } ?? "Выберите получателя выше.")
+                    HStack {
+                        Button("Удалить", role: .destructive) { model.discardShared() }
+                        Button("Позже") { model.sharedDraft = nil }
+                        Spacer()
+                        Button("Отправить черновик…") { model.sendShared() }
+                            .disabled(model.selected == nil).buttonStyle(.borderedProminent)
+                    }
+                }
             } else {
+                if !model.sharedIDs.isEmpty {
+                    Section("Поделиться · \(model.sharedIDs.count)") {
+                        ForEach(model.sharedIDs, id: \.self) { id in
+                            Button("Просмотреть черновик №\((model.sharedIDs.firstIndex(of: id) ?? 0) + 1)…") {
+                                model.previewShared(id)
+                            }
+                        }
+                    }
+                }
                 composer
             }
             if !model.inbox.outgoing.isEmpty {
