@@ -6,17 +6,18 @@ SDK импортируется как `github.com/bropines/tailshare`. Паке�
 
 С `appctr` проверена версия P6 `v0.0.0-20261228071719-23632125682e`. Для проверки опубликованной зависимости отключите локальное рабочее пространство переменной `GOWORK=off` и убедитесь, что в go.mod отсутствует локальный replace для TailShare.
 
-При локальной разработке расположите оба проекта рядом. В `tailsocks/appctr` выполните
+Для локальной разработки расположите оба проекта рядом. В `tailsocks/appctr` используйте `go.work.example`. Сохраните существующий go.work, если он уже настроен. Для временного переключения на соседнюю копию без перезаписи файлов проекта можно выполнить следующие команды из `appctr`.
 
 ```sh
-go mod edit -require=github.com/bropines/tailshare@v0.0.0
-go mod edit -replace=github.com/bropines/tailshare=../../tailshare
+test -e go.work || cp go.work.example go.work
+go list -m github.com/bropines/tailshare
 go test -ldflags=-checklinkname=0 -run Share .
 ```
 
 Для независимой сборки укажите проверенный полный SHA коммита TailShare в REV. Выполните в том же модуле и проверьте изменения go.mod и go.sum перед фиксацией.
 
 ```sh
+export GOWORK=off
 go mod edit -dropreplace=github.com/bropines/tailshare
 go get "github.com/bropines/tailshare@${REV:?set REV to a reviewed commit}"
 go list -m github.com/bropines/tailshare
