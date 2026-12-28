@@ -86,43 +86,59 @@ var errVerbConflict = errors.New("Explorer command already exists or was modifie
 
 // Never delete a parent key, another installation or a customized verb.
 func (v explorerVerb) inspect() (bool, error) {
+	ok, _, err := v.inspectEntry(nil)
+	return ok, err
+}
+
+func (v explorerVerb) inspectEntry(item *recipient) (bool, []recipient, error) {
 	k, err := registry.OpenKey(registry.CURRENT_USER, v.key, registry.READ)
 	if errors.Is(err, registry.ErrNotExist) {
-		return false, nil
+		return false, nil, nil
 	}
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer k.Close()
 	fields := v.values()
+	var target string
+	if item != nil {
+		fields["MUIVerb"] = item.Label
+		target = item.Target
+	}
 	st, err := k.Stat()
-	if err != nil || st.ValueCount != uint32(len(fields)) || st.SubKeyCount != 1 {
-		return false, errVerbConflict
+	cascade := err == nil && item == nil && st.ValueCount == uint32(len(fields)+2)
+	if err != nil || (!cascade && st.ValueCount != uint32(len(fields))) || st.SubKeyCount != 1 {
+		return false, nil, errVerbConflict
 	}
 	for name, want := range fields {
 		got, typ, err := k.GetStringValue(name)
 		// An existing registration can predate a language switch.
-		knownLabel := name == "MUIVerb" && (got == explorerRU || got == explorerEN)
+		knownLabel := item == nil && name == "MUIVerb" && (got == explorerRU || got == explorerEN)
 		if err != nil || typ != registry.SZ || (got != want && !knownLabel) {
-			return false, errVerbConflict
+			return false, nil, errVerbConflict
 		}
+	}
+	if cascade {
+		items, err := v.readCascade(k)
+		return err == nil, items, err
 	}
 	c, err := registry.OpenKey(k, "command", registry.READ)
 	if err != nil {
-		return false, errVerbConflict
+		return false, nil, errVerbConflict
 	}
 	defer c.Close()
 	st, err = c.Stat()
 	if err != nil || st.ValueCount != 1 || st.SubKeyCount != 0 {
-		return false, errVerbConflict
+		return false, nil, errVerbConflict
 	}
 	got, typ, err := c.GetStringValue("")
-	if err != nil || typ != registry.SZ || got != v.command() {
-		return false, errVerbConflict
+	if err != nil || typ != registry.SZ || got != v.commandTo(target) {
+		return false, nil, errVerbConflict
 	}
-	return true, nil
+	return true, nil, nil
 }
-func (v explorerVerb) install() (err error) {
+func (v explorerVerb) install() error { return v.create(nil, recipientRows(nil, nil)) }
+func (v explorerVerb) create(item *recipient, items []recipient) (err error) {
 	k, exists, err := registry.CreateKey(registry.CURRENT_USER, v.key, registry.WRITE)
 	if err != nil {
 		return err
@@ -136,10 +152,44 @@ func (v explorerVerb) install() (err error) {
 			_ = registry.DeleteKey(registry.CURRENT_USER, v.key)
 		}
 	}()
-	for name, value := range v.values() {
+	fields := v.values()
+	var target string
+	if item != nil {
+		fields["MUIVerb"] = item.Label
+		target = item.Target
+	}
+	if len(items) > 0 {
+		data, err := json.Marshal(items)
+		if err != nil {
+			return err
+		}
+		fields["TailShareItems"] = string(data)
+		fields["SubCommands"] = ""
+	}
+	for name, value := range fields {
 		if err = k.SetStringValue(name, value); err != nil {
 			return err
 		}
+	}
+	if len(items) > 0 {
+		shell, exists, e := registry.CreateKey(k, "shell", registry.WRITE)
+		if e != nil {
+			return e
+		}
+		shell.Close()
+		if exists {
+			return errVerbConflict
+		}
+		for i, r := range items {
+			if e = v.child(i).create(&r, nil); e != nil {
+				for j := 0; j < i; j++ {
+					_ = v.child(j).removeEntry(&items[j])
+				}
+				_ = registry.DeleteKey(k, "shell")
+				return e
+			}
+		}
+		return nil
 	}
 	c, exists, err := registry.CreateKey(k, "command", registry.WRITE)
 	if err != nil {
@@ -149,20 +199,35 @@ func (v explorerVerb) install() (err error) {
 	if exists {
 		return errVerbConflict
 	}
-	if err = c.SetStringValue("", v.command()); err != nil {
+	if err = c.SetStringValue("", v.commandTo(target)); err != nil {
 		_ = registry.DeleteKey(k, "command")
 	}
 	return err
 }
 func (v explorerVerb) remove() error {
-	ok, err := v.inspect()
+	return v.removeEntry(nil)
+}
+func (v explorerVerb) removeEntry(item *recipient) error {
+	ok, items, err := v.inspectEntry(item)
 	if err != nil || !ok {
 		return err
 	}
-	if err = registry.DeleteKey(registry.CURRENT_USER, v.key+"\\command"); err != nil {
+	if len(items) > 0 {
+		for i, r := range items {
+			if err := v.child(i).removeEntry(&r); err != nil {
+				return err
+			}
+		}
+		if err := registry.DeleteKey(registry.CURRENT_USER, v.key+"\\shell"); err != nil {
+			return err
+		}
+	} else if err = registry.DeleteKey(registry.CURRENT_USER, v.key+"\\command"); err != nil {
 		return err
 	}
 	return registry.DeleteKey(registry.CURRENT_USER, v.key)
+}
+func explorerVerbs(exe string) []explorerVerb {
+	return []explorerVerb{{"Software\\Classes\\*\\shell\\TailShare.Share", exe}, {"Software\\Classes\\Directory\\shell\\TailShare.Share", exe}}
 }
 func configureExplorer(action string) error {
 	if action != "install" && action != "remove" && action != "status" {
@@ -190,7 +255,7 @@ func configureExplorer(action string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	verbs := []explorerVerb{{"Software\\Classes\\*\\shell\\TailShare.Share", exe}, {"Software\\Classes\\Directory\\shell\\TailShare.Share", exe}}
+	verbs := explorerVerbs(exe)
 	present := make([]bool, len(verbs))
 	for i, v := range verbs {
 		if present[i], err = v.inspect(); err != nil {

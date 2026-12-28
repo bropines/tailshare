@@ -1,5 +1,6 @@
 """Archive only committed project files and checksum-verified dependency sources."""
 from pathlib import Path
+import base64
 import hashlib
 import io
 import json
@@ -36,6 +37,11 @@ def main(folder):
     hashes = {(p["name"], p["version"]): p["checksum"] for p in lock["package"] if "checksum" in p}
     desktop = ROOT / "desktop"
     go_sums = set((desktop / "go.sum").read_text().splitlines())
+    # Offline resolution needs manifests beyond packages linked in the binary.
+    registry = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
+                              "--filter-platform", "x86_64-pc-windows-gnu",
+                              "--filter-platform", "x86_64-unknown-linux-gnu", cwd=ROOT / "rust-ui"))
+    proxy = Path(run("go", "env", "GOMODCACHE", cwd=desktop)) / "cache/download"
     output = folder / "TailShare-Source.tar.gz"
     with tarfile.open(output, "x:gz", compresslevel=2) as archive:
         with tarfile.open(fileobj=io.BytesIO(tracked)) as src:
@@ -43,22 +49,33 @@ def main(folder):
                 archive.addfile(info, src.extractfile(info) if info.isfile() else None)
         add(archive, "REVISION", (revision + "\n").encode())
         add(archive, "dist/" + NOTICES, notices)
-        for line in (INVENTORY / "rust-windows.txt").read_text().splitlines():
-            name, version, _ = line.split(maxsplit=2)
-            version = version.removeprefix("v")
+        for package in registry["packages"]:
+            if not package["source"]:
+                continue
+            name, version = package["name"], package["version"]
             filename = f"{name}-{version}.crate"
             path = next((cargo / "registry/cache").glob("index.crates.io-*/" + filename))
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != hashes[name, version]:
                 raise ValueError(filename)
             add(archive, "dependencies/crates/" + filename, data)
+        for entry in sorted(go_sums):
+            name, version, checksum = entry.split()
+            if not version.endswith("/go.mod"):
+                continue
+            path = f"{name}/@v/{version.removesuffix('/go.mod')}.mod"
+            data = (proxy / path).read_bytes()
+            digest = hashlib.sha256(data).hexdigest() + "  go.mod\n"
+            if "h1:" + base64.b64encode(hashlib.sha256(digest.encode()).digest()).decode() != checksum:
+                raise ValueError(path)
+            add(archive, "dependencies/go/" + path, data)
         for module in (INVENTORY / "go-modules.txt").read_text().splitlines():
             meta = json.loads(run("go", "mod", "download", "-json", module, cwd=desktop))
             name, version = module.split("@")
             for suffix, key in (("", "Sum"), ("/go.mod", "GoModSum")):
                 if f"{name} {version}{suffix} {meta[key]}" not in go_sums:
                     raise ValueError(module)
-            for ext, key in (("zip", "Zip"), ("mod", "GoMod"), ("info", "Info")):
+            for ext, key in (("zip", "Zip"), ("info", "Info")):
                 add(archive, f"dependencies/go/{name}/@v/{version}.{ext}", Path(meta[key]).read_bytes())
     print(output)
 

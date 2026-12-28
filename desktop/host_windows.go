@@ -85,6 +85,7 @@ func showPreview(ctx context.Context, previews chan<- shellPreview, r *shareRequ
 			msg["kind"], msg["value"] = r.Draft.Kind, r.Draft.Value
 		} else {
 			msg["paths"] = r.Paths
+			msg["target"] = r.Target
 		}
 	}
 	p := shellPreview{ctx: ctx, msg: msg, ack: make(chan bool, 1)}

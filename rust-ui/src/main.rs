@@ -40,6 +40,15 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 fn yes(v: &Value, k: &str) -> bool {
     v[k] == true
 }
+fn recipient_id<'a>(peers: &'a [Value], target: &str) -> Option<&'a str> {
+    if target.is_empty() {
+        return None;
+    }
+    peers
+        .iter()
+        .find(|p| yes(p, "trusted") && s(p, "target") == target && !s(p, "fp").is_empty())
+        .map(|p| s(p, "id"))
+}
 fn amount(n: u64) -> String {
     let mut value = n as f64;
     let suffixes = if locale::russian() {
@@ -161,6 +170,7 @@ struct App {
     me: String,
     network: String,
     selected: String,
+    shell_target: String,
     peers: Vec<Value>,
     status: Status,
     error: bool,
@@ -202,6 +212,7 @@ impl App {
             me: String::new(),
             network: String::new(),
             selected: String::new(),
+            shell_target: String::new(),
             peers: vec![],
             status,
             error: bridge.is_err(),
@@ -236,6 +247,7 @@ impl App {
     }
     fn reset(&mut self) {
         self.peers.clear();
+        self.shell_target.clear();
         self.selected.clear();
         self.me.clear();
         self.network.clear();
@@ -249,6 +261,24 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+    fn resolve_target(&mut self) {
+        if self.shell_target.is_empty() {
+            return;
+        }
+        let target = std::mem::take(&mut self.shell_target);
+        if let Some(id) = recipient_id(&self.peers, &target) {
+            self.selected = id.to_owned();
+            self.status = Status::new(
+                "Проверьте получателя и вложения",
+                "Review recipient and attachments",
+            );
+        } else {
+            self.warn(Status::new(
+                "Устройство или ключ изменились. Выберите получателя заново.",
+                "Device or key changed. Choose the recipient again.",
+            ));
+        }
     }
     fn shell_request(&mut self, ctx: &Context, v: &Value) {
         self.reveal(ctx);
@@ -269,6 +299,16 @@ impl App {
                 "Review the contents and choose a recipient",
             );
             self.error = false;
+            self.shell_target.clear();
+            let target = s(v, "target");
+            if target == "pair" {
+                self.tab = 2;
+            } else if !target.is_empty() {
+                self.shell_target = target.to_owned();
+                if !self.me.is_empty() {
+                    self.resolve_target();
+                }
+            }
         } else if !accepted {
             self.warn(Status::new(
                 "Завершите или очистите текущий черновик, затем повторите выбор",
@@ -310,6 +350,7 @@ impl App {
                     self.selected.clear();
                     self.confirm = None;
                 }
+                self.resolve_target();
             }
             "disconnected" => {
                 self.reset();
@@ -585,6 +626,7 @@ impl App {
                                 );
                             }
                             if r.clicked() {
+                                self.shell_target.clear();
                                 self.selected = id.into();
                                 if !self.error {
                                     self.status = Status::new(
@@ -764,6 +806,7 @@ impl App {
                         }
                     }
                     if ui.add_enabled(!self.draft.empty(),Button::new(tr("Очистить","Clear"))).clicked() {
+                        self.shell_target.clear();
                         self.draft = Default::default()
                     }
                 });
@@ -1140,6 +1183,17 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn menu_target_needs_current_trust() {
+        let peers = [
+            json!({"trusted":true,"id":"a","target":"first","fp":"key"}),
+            json!({"trusted":false,"id":"b","target":"second","fp":"key"}),
+        ];
+        assert_eq!(recipient_id(&peers, "first"), Some("a"));
+        for target in ["", "second", "expired"] {
+            assert_eq!(recipient_id(&peers, target), None);
+        }
+    }
     #[test]
     fn draft_consent_and_shapes() {
         let peer = json!({"trusted":true,"id":"peer","fp":"a".repeat(64)});

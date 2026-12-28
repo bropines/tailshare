@@ -172,8 +172,15 @@ func launchWindows(request *shareRequest) error {
 }
 
 func shareExplorer(args []string) error {
+	var target string
+	if len(args) >= 2 && args[0] == "--target" {
+		if !validPin(args[1]) && args[1] != "pair" {
+			return errSharePath
+		}
+		target, args = args[1], args[2:]
+	}
 	if len(args) < 2 || args[0] != "--" || explorerPaths(args[1:]) != nil {
 		return errSharePath
 	}
-	return launchWindows(&shareRequest{Paths: args[1:]})
+	return launchWindows(&shareRequest{Paths: args[1:], Target: target})
 }

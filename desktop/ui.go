@@ -34,6 +34,7 @@ type shellPreview struct {
 	ack chan bool
 }
 
+var hostRecipients func(*guiSession, []uiMsg)
 var hostLocal func(*guiSession, uiCommand, tailshare.Event) error
 var hostBrowse func(string) error
 var hostImage func(string) (job, error)
@@ -162,6 +163,9 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		rows := []uiMsg{}
 		for _, p := range all {
 			rows = append(rows, uiMsg{"id": p.id, "name": cleanLabel(p.name), "online": p.online, "trusted": p.trusted, "fp": s.pins.get(p.id)})
+		}
+		if hosted && hostRecipients != nil {
+			hostRecipients(s, rows)
 		}
 		write(uiMsg{"type": "peers", "peers": rows})
 		return nil

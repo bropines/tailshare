@@ -18,14 +18,18 @@ type sharedDraft struct {
 }
 
 type shareRequest struct {
-	Paths []string
-	Draft *sharedDraft
+	Target string `json:",omitempty"`
+	Paths  []string
+	Draft  *sharedDraft
 }
 
 func (r *shareRequest) valid() bool {
 	if r == nil {
 		return true
 	} // Reveal the running window without changing its selection.
+	if r.Target != "" && ((!validPin(r.Target) && r.Target != "pair") || r.Draft != nil) {
+		return false
+	}
 	if r.Draft == nil {
 		return explorerPaths(r.Paths) == nil
 	}

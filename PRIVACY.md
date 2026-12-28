@@ -9,7 +9,7 @@ This describes the TailShare desktop clients. Embedding applications such as Tai
 | Clipboard, text and links | Desktop sharing is user initiated. Terminals, clipboard managers, notifications, browsers and target applications can retain content. |
 | Web interface | A loopback server uses a temporary access link. The browser may retain the language preference. Stop the interface to end access. See [web controls](docs/web.md). |
 | Network data | Transfers disclose the offered metadata to the recipient before acceptance. Peers and network services can observe connection information. Tailscale coordination and relays have their own policies. LAN uses the selected local network. |
-| Desktop integration | Installed Windows copies can store appearance and optional startup settings in the user's registry. OS shortcuts, shell integration and recent-item lists may persist separately. |
+| Desktop integration | Installed Windows copies can store appearance and optional startup settings in the user's registry. When Explorer integration is enabled, Windows stores up to 14 paired device labels, short fingerprint prefixes and opaque selection tokens in per-user menu entries. Refresh the device list after changes or use `tailshare shell remove` to remove the entries. OS shortcuts, shell integration and recent-item lists may persist separately. |
 
 Installed profile roots are `%LOCALAPPDATA%\TailShare` on Windows, `~/Library/Application Support/TailShare` on macOS and `$XDG_CONFIG_HOME/TailShare` or `~/.config/TailShare` on Linux. Windows portable from v0.3.2 uses `Data` beside the executables. Each profile is scoped to the current identity. Check the active location before cleanup.
 
