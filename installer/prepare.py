@@ -4,6 +4,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+from zipfile import ZipFile
 
 FILES = {
     'SOURCE': 'TailShare-Source.tar.gz',
@@ -46,10 +47,19 @@ def main():
         hashes[name] = digest(p)
     if not hashes:
         parser.error('no assets')
+    payload = {}
+    if FILES['PORTABLE'] in hashes:
+        # The portable archive and Setup use the same verified executables.
+        with ZipFile(root / FILES['PORTABLE']) as archive:
+            for name in ('tailshare.exe', 'tailshare-ui.exe', 'TailShare-Legal.zip'):
+                payload[name] = hashlib.sha256(archive.read(name)).hexdigest()
+        payload['TailShare.ico'] = digest(source / 'TailShare.ico')
     for template in ('install.sh', 'install.ps1'):
         content = (source / template).read_text().replace('@TAG@', args.tag)
         for key, name in FILES.items():
             content = content.replace('@' + key + '@', hashes.get(name, 'unavailable'))
+        content = content.replace('@PAYLOAD@', '\n'.join(
+            f"    '{name}' = '{sha}'" for name, sha in payload.items()))
         path = root / template
         path.write_text(content, encoding='utf-8', newline='\n')
         hashes[template] = digest(path)

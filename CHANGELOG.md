@@ -1,5 +1,11 @@
 # TailShare changelog
 
+## [v0.3.5](https://github.com/bropines/tailshare/releases/tag/v0.3.5)
+
+- Align the transfer limit fields and startup panel. Create or refresh the Start menu shortcut in Settings and independently choose whether it launches in the tray. Include a multi-size icon.
+- Repeating the Windows one-line install now verifies the installed files and skips Setup when they match, including while TailShare runs in the tray.
+- The one-line upgrade waits for the installed client to exit. Unattended `-Silent` runs fail promptly. Setup reports locked files and occupied folders separately.
+
 ## [v0.3.4](https://github.com/bropines/tailshare/releases/tag/v0.3.4)
 
 - Clicking a paired device in the Windows context menu now sends the selection immediately in the background. The receiver still approves the transfer.

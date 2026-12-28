@@ -72,7 +72,7 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Bropines.TailShare"; ValueT
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Bropines.TailShare"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\TailShare.ico"; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Icons]
-Name: "{userprograms}\TailShare"; Filename: "{app}\tailshare.exe"; IconFilename: "{app}\TailShare.ico"; AppUserModelID: "Bropines.TailShare"
+Name: "{userprograms}\TailShare"; Filename: "{app}\tailshare.exe"; IconFilename: "{app}\tailshare.exe"; Parameters: "{code:StartArguments}"; AppUserModelID: "Bropines.TailShare"
 Name: "{userdesktop}\TailShare"; Filename: "{app}\tailshare.exe"; IconFilename: "{app}\TailShare.ico"; Tasks: desktopicon
 
 [Run]
@@ -83,6 +83,26 @@ Filename: "{app}\tailshare.exe"; Parameters: "shell remove"; Flags: runhidden wa
 #endif
 
 [Code]
+#ifndef SmokeTest
+function StartArguments(Param: String): String;
+var
+  Path: String;
+  Shell, Link: Variant;
+begin
+  Result := '';
+  Path := ExpandConstant('{userprograms}\TailShare.lnk');
+  if not FileExists(Path) then exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(Path);
+    if (CompareText(Link.TargetPath, ExpandConstant('{app}\tailshare.exe')) = 0)
+       and (Link.Arguments = '--tray') then Result := '--tray';
+  except
+    Log('Could not read the previous shortcut. Using normal startup.');
+  end;
+end;
+#endif
+
 function LockFile(Name: String; Access, Share, Security, Disposition, Flags, Template: LongWord): THandle;
   external 'CreateFileW@kernel32.dll stdcall';
 function ReleaseFile(H: THandle): Boolean;
@@ -136,8 +156,13 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if Occupied(ExpandConstant('{app}')) then Result := CustomMessage('Occupied')
-  else if Running then Result := CustomMessage('CloseApp');
+  if Occupied(ExpandConstant('{app}')) then begin
+    Log('TailShare-Occupied');
+    Result := CustomMessage('Occupied');
+  end else if Running then begin
+    Log('TailShare-Busy');
+    Result := CustomMessage('CloseApp');
+  end;
 end;
 
 #ifndef SmokeTest

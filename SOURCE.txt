@@ -1,12 +1,12 @@
-TailShare v0.3.4 · Copyright (c) 2026 Bropines (TailShare Project)
+TailShare v0.3.5 · Copyright (c) 2026 Bropines (TailShare Project)
 
 Applications: GNU Affero General Public License, version 3 only.
 Go SDK: BSD 3-Clause License. Distributed without warranty.
 See LICENSE, LICENSES/, NOTICE and THIRD-PARTY-NOTICES.zip.
 
 Free corresponding source, dependencies and build scripts
-https://github.com/bropines/tailshare/releases/download/v0.3.4/TailShare-Source.tar.gz
-https://github.com/bropines/tailshare/tree/v0.3.4
+https://github.com/bropines/tailshare/releases/download/v0.3.5/TailShare-Source.tar.gz
+https://github.com/bropines/tailshare/tree/v0.3.5
 
 Приложения распространяются по AGPL-3.0-only, Go SDK по BSD-3-Clause.
 Гарантии не предоставляются. Ссылки выше ведут на бесплатные исходники

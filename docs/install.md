@@ -26,7 +26,7 @@ The installer puts the app in `%LOCALAPPDATA%\Programs\TailShare` and adds a Sta
 
 PowerShell runs setup silently. Enable **Settings → Start in the tray when I sign in to Windows** in the installed app for optional startup. No administrator access is required. Setup verifies both EXEs before upgrading the original v0.3.1 ZIP. A fresh install uses the adjacent `TailShare Desktop` folder if another copy occupies the default path.
 
-Exit from the tray before updating. Remove the installed version under **Settings → Apps → Installed apps**. Your profile, keys and inbox remain.
+Repeating the one-line command checks both executables, the icon and the legal archive. If they match the release, it exits successfully even while TailShare is running. For an upgrade, finish transfers and choose **Exit** in the tray. PowerShell waits and continues automatically. Use `-Silent` to fail immediately if the client is running, or `-Interactive` to reopen Setup. Remove the installed version under **Settings → Apps → Installed apps**. Your profile, keys and inbox remain.
 
 ## Linux and macOS
 

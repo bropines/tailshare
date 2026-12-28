@@ -10,6 +10,8 @@ mod review;
 mod setup;
 mod shell;
 #[cfg(windows)]
+mod start_menu;
+#[cfg(windows)]
 mod startup;
 mod style;
 #[cfg(windows)]

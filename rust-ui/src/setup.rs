@@ -430,7 +430,7 @@ impl Setup {
                         .enumerate()
                         {
                             ui.label(labels[i]);
-                            ui.add(TextEdit::singleline(&mut self.limits[i]).desired_width(138.));
+                            ui.add_sized([168., 32.], TextEdit::singleline(&mut self.limits[i]).id(egui::Id::new(("limit",i))).desired_width(150.).margin(egui::Margin::symmetric(8, 6)));
                             ui.colored_label(style::palette(ui.ctx()).muted, *hint);
                             ui.end_row();
                         }
@@ -552,6 +552,27 @@ mod tests {
         ] {
             form.limits = limits.map(str::to_string);
             assert!(form.settings().is_none());
+        }
+    }
+
+    #[test]
+    fn limit_fields_align_at_minimum_width() {
+        let ctx = egui::Context::default();
+        style::setup(&ctx);
+        let mut form = ready(&ctx);
+        for _ in 0..3 {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(620.);
+                    form.network(ui);
+                });
+            });
+        }
+        let fields =
+            [0usize, 1, 2].map(|i| ctx.read_response(egui::Id::new(("limit", i))).unwrap().rect);
+        for rect in fields {
+            assert!(rect.width() >= 145., "{rect:?}");
+            assert_eq!(rect.x_range(), fields[0].x_range());
         }
     }
 

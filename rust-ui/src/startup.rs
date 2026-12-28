@@ -66,11 +66,14 @@ fn change(enable: bool) -> bool {
 
 #[derive(Default)]
 pub struct Startup {
+    menu: crate::start_menu::StartMenu,
     enabled: Option<bool>,
     failed: bool,
 }
 impl Startup {
     pub fn settings(&mut self, ui: &mut eframe::egui::Ui) {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| crate::style::section(ui, "\u{e7e8}", tr("Запуск", "Startup")));
         if crate::portable().is_some() {
             ui.label(tr(
                 "Переносная версия хранит данные рядом с EXE. Автозапуск доступен после установки.",
@@ -98,6 +101,7 @@ impl Startup {
             self.failed = !change(enabled);
             self.enabled = command().and_then(|cmd| state(&cmd));
         }
+        self.menu.settings(ui);
         if self.failed || self.enabled.is_none() {
             ui.label(tr(
                 "Проверьте автозапуск TailShare в Windows или другую установленную копию.",
