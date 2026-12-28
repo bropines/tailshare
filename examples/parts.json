@@ -1,0 +1,11 @@
+[
+  {"kind":"text","value":"Встречаемся у входа."},
+  {"kind":"link","value":"https://example.org/meeting"},
+  {"kind":"markdown","value":"**Взять с собой**\n\n- Воду\n- Фонарик"},
+  {"kind":"html","value":"<b>Взять с собой</b><ul><li>Воду</li><li>Фонарик</li></ul>"},
+  {"kind":"contact","value":"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Example\r\nEND:VCARD\r\n"},
+  {"kind":"event","value":"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//TailShare//Example//RU\r\nBEGIN:VEVENT\r\nUID:demo@example.org\r\nDTSTAMP:20300101T090000Z\r\nDTSTART:20300105T100000Z\r\nSUMMARY:Встреча\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"},
+  {"kind":"location","value":"{\"type\":\"Point\",\"coordinates\":[2.2945,48.8584]}"},
+  {"kind":"tabs","value":"https://example.org/\nhttps://example.net/"},
+  {"kind":"position","value":"{\"url\":\"https://example.org/guide.pdf\",\"page\":7}"}
+]
