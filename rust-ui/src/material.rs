@@ -1,29 +1,23 @@
 //! Per-window composition. Never lower the opacity of text, QR images or controls.
 use crate::locale::tr;
 use eframe::egui::{self, Color32, Ui};
+#[cfg(windows)]
+pub use os::window;
 pub use os::{read_colors, read_language, save_colors, save_language};
 use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Mode {
     Solid,
-    Glass,
-    Blur,
+    Blur = 2,
     Acrylic,
     Mica,
 }
-const MODES: [Mode; 5] = [
-    Mode::Solid,
-    Mode::Glass,
-    Mode::Blur,
-    Mode::Acrylic,
-    Mode::Mica,
-];
+const MODES: [Mode; 4] = [Mode::Solid, Mode::Blur, Mode::Acrylic, Mode::Mica];
 impl Mode {
     fn label(self) -> &'static str {
         match self {
             Self::Solid => tr("Сплошной", "Solid"),
-            Self::Glass => tr("Прозрачный", "Transparent"),
             Self::Blur => tr("Размытие", "Blur"),
             Self::Acrylic => tr("Акрил", "Acrylic"),
             Self::Mica => "Mica",
@@ -37,10 +31,13 @@ struct Options {
 }
 impl Options {
     fn decode(n: u32) -> Self {
-        let mode = MODES
-            .get((n & 255) as usize)
-            .copied()
-            .unwrap_or(Mode::Solid);
+        // Value 1 was unblurred glass. Keep all other persisted IDs stable.
+        let mode = match n & 255 {
+            1 | 3 => Mode::Acrylic,
+            2 => Mode::Blur,
+            4 => Mode::Mica,
+            _ => Mode::Solid,
+        };
         let percent = (n >> 8) as u8;
         Self {
             mode,
@@ -370,6 +367,7 @@ mod os {
             return Mode::Solid;
         }
         attr(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, dark as i32);
+        attr(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
         accent(hwnd, 0, dark);
         attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, 1);
         if mode == Mode::Solid || !alpha(hwnd, true) {
@@ -377,7 +375,6 @@ mod os {
             return Mode::Solid;
         }
         match mode {
-            Mode::Glass => Mode::Glass,
             Mode::Mica if attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, 2) => Mode::Mica,
             Mode::Acrylic if attr(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, 3) => Mode::Acrylic,
             Mode::Acrylic | Mode::Mica if accent(hwnd, 4, dark) => Mode::Acrylic,
@@ -488,6 +485,13 @@ mod tests {
         assert!(m.background(Color32::WHITE, false).a() < 255);
         m.actual = Mode::Solid;
         assert_eq!(m.background(Color32::WHITE, false), Color32::WHITE);
+    }
+
+    #[test]
+    fn legacy_glass_uses_acrylic_without_losing_strength() {
+        let options = Options::decode(1 | (60 << 8));
+        assert_eq!(options.mode, Mode::Acrylic);
+        assert_eq!(options.encode(), 3 | (60 << 8));
     }
 
     #[test]

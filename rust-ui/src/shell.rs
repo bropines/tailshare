@@ -357,8 +357,6 @@ mod native {
                 PostMessageW(hwnd, THEME, 0, 0);
                 DefWindowProcW(hwnd, msg, w, l)
             }
-            WM_MEASUREITEM | WM_DRAWITEM | WM_MENUCHAR => super::tray_menu::handle(msg, w, l)
-                .unwrap_or_else(|| DefWindowProcW(hwnd, msg, w, l)),
             SHELL_EVENT => {
                 PostMessageW(hwnd, ACTION, w, l);
                 0

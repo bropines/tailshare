@@ -1,6 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod appearance;
 mod bridge;
+#[cfg(windows)]
+mod chrome;
 mod locale;
 mod material;
 mod setup;
@@ -178,6 +180,8 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup(&cc.egui_ctx);
+        #[cfg(windows)]
+        chrome::install(cc);
         let bridge = bridge::Bridge::start(cc.egui_ctx.clone());
         let status = bridge
             .as_ref()
@@ -1004,6 +1008,19 @@ impl eframe::App for App {
         self.material.sync(ctx);
         self.sidebar(ctx);
         let c = palette(ctx);
+        let title = [
+            tr("Отправить", "Send"),
+            tr("Входящие", "Inbox"),
+            tr("Сопряжение", "Pairing"),
+            tr("Настройки", "Settings"),
+        ][self.tab];
+        #[cfg(windows)]
+        chrome::header(
+            ctx,
+            title,
+            self.material.background(c.bg, true),
+            self.tray.is_some(),
+        );
         TopBottomPanel::bottom("status")
             .frame(
                 Frame::new()
@@ -1031,9 +1048,12 @@ impl eframe::App for App {
         CentralPanel::default().frame(surface).show(ctx, |ui| {
             let scroll=ScrollArea::vertical().id_salt(("page", self.tab)).auto_shrink([false,false]);
             scroll.show(ui, |ui| {
-                ui.add_space(12.);
-                ui.heading([tr("Отправить","Send"), tr("Входящие","Inbox"), tr("Сопряжение","Pairing"), tr("Настройки","Settings")][self.tab]);
-                ui.add_space(8.);
+                #[cfg(not(windows))]
+                {
+                    ui.add_space(12.);
+                    ui.heading(title);
+                    ui.add_space(8.);
+                }
                 self.activity(ui, false);
                 if self.tab == 3 {
                     #[cfg(windows)]
@@ -1109,6 +1129,8 @@ fn main() -> eframe::Result {
         viewport: ViewportBuilder::default()
             .with_inner_size([1080., 710.])
             .with_min_inner_size([946., 600.])
+            .with_decorations(!cfg!(windows))
+            .with_transparent(cfg!(windows))
             .with_icon(shell::app_icon()),
         persist_window: false,
         ..Default::default()
