@@ -9,7 +9,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const darkCard = 0x232e36
+const darkCard = 0x313236
 
 func (g *desktopWindow) applyTheme() {
 	dark := false
@@ -23,10 +23,11 @@ func (g *desktopWindow) applyTheme() {
 		return
 	}
 	g.dark = dark
+	g.dropCorners()
 	if g.editBrush != 0 {
 		win.DeleteObject(win.HGDIOBJ(g.editBrush))
 	}
-	g.editBrush = win.CreateBrushIndirect(&win.LOGBRUSH{LbColor: colorRef(g.fillColor(white))})
+	g.editBrush = win.CreateBrushIndirect(&win.LOGBRUSH{LbColor: colorRef(g.fillColor(fieldBase))})
 	var enabled int32
 	theme := "Explorer"
 	if dark {
@@ -58,20 +59,28 @@ func (g *desktopWindow) fillColor(rgb int) int {
 	case white:
 		return darkCard
 	case line:
-		return 0x404f59
+		return 0x414247
+	case rail2:
+		return 0x38393d
+	case fieldBase:
+		return 0x242529
+	case fieldLine:
+		return 0x515359
 	case rail:
-		return 0x0b1c25
+		return 0x202124
 	case fog:
-		return 0x172129
+		return 0x27282b
 	case 0xe4eeff:
 		return 0x443928
 	case light, 0xeffaf6:
-		return 0x193e39
+		return 0x204640
 	case rose:
 		return 0x4c2832
 	case 0xffd9d4:
 		return 0x643845
-	case 0xddeeea, 0xc9ebdf:
+	case 0xddeeea:
+		return 0x424448
+	case 0xc9ebdf:
 		return 0x245249
 	}
 	return rgb
@@ -82,9 +91,9 @@ func (g *desktopWindow) textColor(rgb int) int {
 	}
 	switch rgb {
 	case ink:
-		return 0xf2f7fa
+		return 0xf5f5f6
 	case muted:
-		return 0xbdcdd6
+		return 0xc3c4c7
 	case sea:
 		return mint
 	case red:

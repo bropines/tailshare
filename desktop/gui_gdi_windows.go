@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -10,20 +11,21 @@ import (
 
 // Colors are specified in RGB, converted to Win32 COLORREF at the drawing boundary.
 const (
-	ink     = 0x172b38
-	muted   = 0x566d7c
-	rail    = 0x102937
-	rail2   = 0x1e4050
-	dim     = 0xaac3cb
-	sea     = 0x08776c
-	seaDark = 0x065e57
-	mint    = 0x89f3ce
-	light   = 0xe0f6ee
-	fog     = 0xf2f6f7
-	white   = 0xffffff
-	line    = 0xdce6e9
-	red     = 0x9c3438
-	rose    = 0xfce9e7
+	ink       = 0x1b1b1b
+	muted     = 0x5d5e60
+	rail      = 0xf0f2f5
+	rail2     = 0xe6e9ed
+	sea       = 0x006d65
+	seaDark   = 0x005951
+	mint      = 0x70e2cc
+	light     = 0xd5f3ed
+	fog       = 0xf8f9fb
+	white     = 0xffffff
+	line      = 0xdedfe3
+	fieldLine = 0xc9ccd1
+	fieldBase = 0xfbfbfc
+	red       = 0x9c3438
+	rose      = 0xfce9e7
 )
 
 func colorRef(rgb int) win.COLORREF { return win.COLORREF((rgb&255)<<16 | (rgb & 0xff00) | rgb>>16) }
@@ -44,22 +46,17 @@ func (g *desktopWindow) dropFonts() {
 	clear(g.fonts)
 }
 func (g *desktopWindow) font(sz, wt int32, family string) win.HFONT {
-	if g.variable {
-		switch family {
-		case "Segoe UI":
-			family = "Segoe UI Variable Text"
-			if sz >= 21 {
-				family = "Segoe UI Variable Display"
-			}
-		case "Segoe MDL2 Assets":
-			family = "Segoe Fluent Icons"
-		}
+	if g.variable && family == "Segoe MDL2 Assets" {
+		family = "Segoe Fluent Icons"
 	}
-	key := fontKey{sz, wt, family}
+	if family == "Segoe UI" && wt == 600 {
+		family = "Segoe UI Semibold"
+	}
+	key := fontKey{g.px(sz), wt, family}
 	if f := g.fonts[key]; f != 0 {
 		return f
 	}
-	lf := win.LOGFONT{LfHeight: -g.px(sz), LfWeight: wt, LfQuality: 5}
+	lf := win.LOGFONT{LfHeight: -key.size, LfWeight: wt, LfQuality: 5}
 	copy(lf.LfFaceName[:], syscall.StringToUTF16(family))
 	f := win.CreateFontIndirect(&lf)
 	g.fonts[key] = f
@@ -72,30 +69,93 @@ type canvas struct {
 	edits map[win.HWND]win.RECT
 }
 
+// Keep only tiny corner masks in memory. GDI's RoundRect has hard,
+// stair-stepped edges at common display scales. AlphaBlend expects
+// premultiplied BGRA, including in the transparent corner pixels.
+type cornerKey struct {
+	radius int32
+	color  int
+}
+
+func (g *desktopWindow) dropCorners() {
+	for _, bmp := range g.corners {
+		win.DeleteObject(win.HGDIOBJ(bmp))
+	}
+	clear(g.corners)
+}
+func (c *canvas) cornersFor(r int32, col int) win.HBITMAP {
+	key := cornerKey{r, col}
+	if bmp := c.corners[key]; bmp != 0 {
+		return bmp
+	}
+	if c.corners == nil {
+		c.corners = map[cornerKey]win.HBITMAP{}
+	}
+	if len(c.corners) >= 80 {
+		c.dropCorners()
+	}
+	d := 2 * r
+	pixels := make([]uint32, d*d)
+	for y := range r {
+		for x := range r {
+			coverage := max(0., min(1., float64(r)+.5-math.Hypot(float64(x)+.5, float64(y)+.5)))
+			component := func(channel int) uint32 { return uint32(float64(channel&255)*coverage + .5) }
+			v := component(255)<<24 | component(col>>16)<<16 | component(col>>8)<<8 | component(col)
+			left, right, top, bottom := r-x-1, r+x, (r-y-1)*d, (r+y)*d
+			pixels[top+left], pixels[top+right], pixels[bottom+left], pixels[bottom+right] = v, v, v, v
+		}
+	}
+	bmp := bitmap(d, d, pixels)
+	c.corners[key] = bmp
+	return bmp
+}
 func (c *canvas) box(x, y, w, h, r int32, color int) {
 	if w <= 0 || h <= 0 {
 		return
 	}
 	if w >= 200 && h >= 86 && r >= 12 && (color == white || color == light) {
-		c.box(x, y+1, w, h, r, line)
-		c.box(x, y, w, h-1, r, line)
+		c.box(x, y, w, h, 9, line)
 		x++
 		y++
 		w -= 2
 		h -= 2
-		r--
+		r = 8
 	}
 	color = c.fillColor(color)
 	rc := c.rect(x, y, w, h)
+	a, b, z, t := rc.Left, rc.Top, rc.Right, rc.Bottom
+	r = min(c.px(r), (z-a)/2, (t-b)/2)
 	brush := win.CreateBrushIndirect(&win.LOGBRUSH{LbColor: colorRef(color)})
 	old := win.SelectObject(c.dc, win.HGDIOBJ(brush))
-	if r == 0 {
-		win.Rectangle_(c.dc, rc.Left, rc.Top, rc.Right+1, rc.Bottom+1)
-	} else {
-		win.RoundRect(c.dc, rc.Left, rc.Top, rc.Right, rc.Bottom, c.px(2*r), c.px(2*r))
+	defer win.DeleteObject(win.HGDIOBJ(brush))
+	defer win.SelectObject(c.dc, old)
+	// All paint DCs have the stock NULL_PEN selected.
+	if r < 1 {
+		win.Rectangle_(c.dc, a, b, z+1, t+1)
+		return
 	}
-	win.SelectObject(c.dc, old)
-	win.DeleteObject(win.HGDIOBJ(brush))
+	bmp := c.cornersFor(r, color)
+	if bmp == 0 {
+		win.RoundRect(c.dc, a, b, z, t, r*2, r*2)
+		return
+	}
+	if z-a > 2*r {
+		win.Rectangle_(c.dc, a+r, b, z-r+1, t+1)
+	}
+	if t-b > 2*r {
+		win.Rectangle_(c.dc, a, b+r, a+r+1, t-r+1)
+		win.Rectangle_(c.dc, z-r, b+r, z+1, t-r+1)
+	}
+	src := win.CreateCompatibleDC(c.dc)
+	prev := win.SelectObject(src, win.HGDIOBJ(bmp))
+	blend := win.BLENDFUNCTION{SourceConstantAlpha: 255, AlphaFormat: 1}
+	for i, dx := range []int32{a, z - r} {
+		for j, dy := range []int32{b, t - r} {
+			win.AlphaBlend(c.dc, dx, dy, r, r, src, int32(i)*r, int32(j)*r, r, r, blend)
+		}
+	}
+	win.SelectObject(src, prev)
+	win.DeleteDC(src)
 }
 func (c *canvas) text(x, y, w, h, sz, weight int32, color int, str, font string, style uint32) {
 	if str == "" || w <= 0 {
@@ -137,7 +197,7 @@ func (c *canvas) button(x, y, w, h int32, key, icon, str string, bg, fg int, run
 		case sea:
 			bg = seaDark
 		case rail, rail2:
-			bg = 0x2d5566
+			bg = 0xddeeea
 		case rose:
 			bg = 0xffd9d4
 		case white, fog:
@@ -146,29 +206,50 @@ func (c *canvas) button(x, y, w, h int32, key, icon, str string, bg, fg int, run
 			bg = 0xc9ebdf
 		}
 	}
-	c.box(x, y, w, h, 8, bg)
-	off := int32(0)
-	if icon != "" {
-		if str == "" {
-			c.symbol(x, y, w, h, 16, fg, icon)
+	if c.dark && (bg == sea || bg == seaDark) {
+		fg = 0x082b26
+		if bg == sea {
+			bg = mint
 		} else {
-			c.symbol(x+8, y, 25, h, 16, fg, icon)
-			off = 23
+			bg = 0x54cbb5
 		}
 	}
-	c.text(x+off+4, y, w-off-8, h, 14, 600, fg, str, "Segoe UI", win.DT_CENTER)
+	if h >= 31 && (bg == white || bg == fog) {
+		c.box(x, y, w, h, 5, line)
+		c.box(x+1, y+1, w-2, h-2, 4, white)
+	} else {
+		c.box(x, y, w, h, 5, bg)
+	}
+	if str == "" {
+		c.symbol(x, y, w, h, 16, fg, icon)
+	} else if icon != "" {
+		// Center the glyph and caption together, even on a wide primary button.
+		var size win.SIZE
+		chars := syscall.StringToUTF16(str)
+		prev := win.SelectObject(c.dc, win.HGDIOBJ(c.font(14, 400, "Segoe UI")))
+		win.GetTextExtentPoint32(c.dc, &chars[0], int32(len(chars)-1), &size)
+		win.SelectObject(c.dc, prev)
+		inset := max(int32(6), (w-(size.CX*96/c.scale)-25)/2)
+		c.symbol(x+inset, y, 18, h, 15, fg, icon)
+		c.label(x+inset+25, y, w-inset-29, h, 14, fg, str)
+	} else {
+		c.text(x+4, y, w-8, h, 14, 400, fg, str, "Segoe UI", win.DT_CENTER)
+	}
 	c.action(key, x, y, w, h, run)
 }
 func (c *canvas) field(h win.HWND, x, y, w, height int32) {
-	border := line
-	if win.GetFocus() == h {
-		border = sea
+	border := fieldLine
+	focus := win.GetFocus() == h
+	if focus {
+		border = c.textColor(sea)
 	}
-	c.box(x, y, w, height, 8, border)
-	c.box(x+1, y+1, w-2, height-2, 7, white)
-	if win.GetFocus() == h {
-		c.box(x+5, y+height-3, w-10, 3, 1, c.textColor(sea))
+	c.box(x, y, w, height, 5, fieldLine)
+	c.box(x+1, y+1, w-2, height-2, 4, fieldBase)
+	thickness := int32(1)
+	if focus {
+		thickness = 2
 	}
+	c.box(x+2, y+height-thickness, w-4, thickness, 1, border)
 	c.edits[h] = c.rect(x+11, y+10, w-22, height-20)
 }
 func (c *canvas) place() {
@@ -209,6 +290,7 @@ func (g *desktopWindow) paint() {
 			win.SendMessage(e, win.WM_SETFONT, 0, 0)
 		}
 		g.dropFonts()
+		g.dropCorners()
 		g.scale = scale
 		clear(g.editPos)
 	}

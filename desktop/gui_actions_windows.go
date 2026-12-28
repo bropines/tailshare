@@ -474,7 +474,7 @@ func (g *desktopWindow) chooseFiles(folder bool) {
 // is opened (including network paths) before that dialog.
 func (g *desktopWindow) drop(h win.HDROP) {
 	defer win.DragFinish(h)
-	if len(g.selection) > 0 || g.modal || g.page != pageSend || g.session == nil || g.session.pins.get(g.peer) == "" {
+	if g.hasSelection() || g.modal || g.page != pageSend || g.session == nil || g.session.pins.get(g.peer) == "" {
 		g.note("", errors.New("Сначала выберите доверенного получателя"))
 		return
 	}
@@ -503,14 +503,19 @@ func (g *desktopWindow) drop(h win.HDROP) {
 	g.queuePaths(paths, false, true)
 }
 
-func (g *desktopWindow) queuePaths(paths []string, folder, dropped bool) {
+func (g *desktopWindow) queuePaths(paths []string, folder, dropped bool) bool {
 	s, id := g.session, g.peer
 	if len(paths) == 0 || s == nil {
-		return
+		return false
 	}
 	if len(paths) > 32 {
 		g.note("", errors.New("Выберите не более 32 объектов"))
-		return
+		return false
+	}
+	pin := s.pins.get(id)
+	if pin == "" {
+		g.note("", tailshare.ErrUntrusted)
+		return false
 	}
 	var value string
 	if g.attachDraft {
@@ -520,7 +525,7 @@ func (g *desktopWindow) queuePaths(paths []string, folder, dropped bool) {
 	if err != nil {
 		g.note("", err)
 		win.SetFocus(g.edit)
-		return
+		return false
 	}
 	label := strings.Join(paths, "\n")
 	if folder || dropped {
@@ -532,8 +537,8 @@ func (g *desktopWindow) queuePaths(paths []string, folder, dropped bool) {
 	}
 	g.attachDraft = false
 	g.invalidate()
-	if !g.ask("Подтверждение отправки", fmt.Sprintf("Отправить на %s?\n\n%s%s", cleanLabel(id), caption, strings.ReplaceAll(label, "\r", ""))) || s != g.session || g.peer != id || g.closing {
-		return
+	if !g.ask("Подтверждение отправки", fmt.Sprintf("Отправить на %s?\n\n%s%s", cleanLabel(id), caption, strings.ReplaceAll(label, "\r", ""))) || s != g.session || g.peer != id || g.closing || s.pins.get(id) != pin {
+		return false
 	}
 	g.worker(func() {
 		var j job
@@ -547,6 +552,9 @@ func (g *desktopWindow) queuePaths(paths []string, folder, dropped bool) {
 			j, err = gather(id, paths, folder || dropped)
 		}
 		if !g.post(func() {
+			if err == nil && s.pins.get(id) != pin {
+				err = tailshare.ErrUntrusted
+			}
 			if s != g.session || err != nil {
 				j.cleanup()
 				if s == g.session {
@@ -559,6 +567,7 @@ func (g *desktopWindow) queuePaths(paths []string, folder, dropped bool) {
 			j.cleanup()
 		}
 	})
+	return true
 }
 
 func (g *desktopWindow) files(title string, save, multiple bool) []string {

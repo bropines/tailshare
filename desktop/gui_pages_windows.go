@@ -9,49 +9,48 @@ import (
 	"github.com/lxn/win"
 )
 
-const railWidth = 252
+const railWidth = 240
 
 func (c *canvas) render() {
-	c.box(0, 0, c.width+2, c.height+2, 0, fog)
+	c.box(0, 0, c.width, c.height, 0, rail)
 	c.sidebar()
-	x, w := int32(railWidth+28), c.width-railWidth-56
-	c.box(railWidth, 0, c.width-railWidth+2, 71, 0, white)
-	c.box(railWidth, 71, c.width-railWidth+2, 1, 0, line)
+	x, w := int32(railWidth+26), c.width-railWidth-52
+	c.box(railWidth, 0, c.width-railWidth+12, c.height+12, 10, line)
+	c.box(railWidth+1, 1, c.width-railWidth+11, c.height+11, 9, fog)
+	c.box(railWidth+1, 65, c.width-railWidth, 1, 0, line)
+	left := x - 8
 	for i, tab := range []struct {
 		name, icon string
 		page       int
+		width      int32
 	}{
-		{"Отправить", "\ue724", pageSend}, {"Входящие", "\ue896", pageInbox}, {"Сопряжение", "\ue8a7", pagePair}, {"Сеть", "\ue968", pageNetwork},
+		{"Отправить", "\ue724", pageSend, 128}, {"Входящие", "\ue896", pageInbox, 144}, {"Сопряжение", "\ue8a7", pagePair, 144}, {"Сеть", "\ue968", pageNetwork, 94},
 	} {
-		spacing := min(int32(151), (c.width-x-108)/4)
-		left := x + int32(i)*spacing
-		tabWidth := spacing - 4
-		if i == 3 {
-			tabWidth = 95
-		}
-		tt := muted
 		key := fmt.Sprint("page", i)
+		active := c.page == tab.page || tab.page == pageNetwork && c.page == pageSettings
 		if c.hover == key {
-			c.box(left, 16, tabWidth, 40, 9, fog)
+			c.box(left, 13, tab.width-6, 40, 5, rail2)
 		}
-		if c.page == tab.page {
-			tt = sea
-			c.box(left+6, 68, tabWidth-12, 3, 1, sea)
+		color := muted
+		if active {
+			color = ink
+			c.box(left+10, 62, tab.width-26, 3, 2, c.textColor(sea))
 		}
-		c.symbol(left, 17, 30, 38, 17, tt, tab.icon)
-		c.bold(left+32, 16, 113, 38, 15, tt, tab.name)
+		c.symbol(left+7, 13, 22, 40, 16, color, tab.icon)
+		c.bold(left+36, 13, tab.width-42, 40, 14, color, tab.name)
 		if i == 1 && len(c.inbox.waiting) > 0 {
-			c.box(left+116, 24, 24, 23, 11, sea)
-			c.text(left+116, 24, 24, 23, 13, 600, white, fmt.Sprint(len(c.inbox.waiting)), "Segoe UI", win.DT_CENTER)
+			c.box(left+110, 22, 22, 22, 11, sea)
+			c.labelCenter(left+110, 22, 22, 22, 12, white, fmt.Sprint(len(c.inbox.waiting)))
 		}
-		c.action(key, left, 15, tabWidth, 42, func() {
+		c.action(key, left, 13, tab.width-6, 40, func() {
 			c.nav(tab.page)
 			if tab.page == pageNetwork {
 				c.refresh()
 			}
 		})
+		left += tab.width
 	}
-	c.button(c.width-112, 17, 92, 38, "tray", "\ue972", "В трей", fog, muted, c.hide)
+	c.button(x+w-95, 16, 95, 34, "tray", "\ue972", "В трей", white, ink, c.hide)
 	if c.page == pageNetwork {
 		c.networkPage(x, w)
 	} else if c.session == nil {
@@ -73,98 +72,102 @@ func (c *canvas) render() {
 }
 
 func (c *canvas) sidebar() {
-	c.box(0, 0, railWidth, c.height+3, 0, rail)
-	win.DrawIconEx(c.dc, c.px(21), c.px(20), c.icon.HIcon, c.px(36), c.px(36), 0, 0, 3)
-	c.bold(68, 13, 168, 47, 24, white, "TailShare")
-	c.box(18, 86, 216, 74, 13, rail2)
-	name, caption, dot := "Нет подключения", "Выберите сеть", dim
+	win.DrawIconEx(c.dc, c.px(21), c.px(17), c.icon.HIcon, c.px(32), c.px(32), 0, 0, 3)
+	c.bold(64, 12, 158, 42, 21, ink, "TailShare")
+	name, caption, dot := "Нет подключения", "Выберите сеть", fieldLine
 	if c.session != nil {
 		name = c.session.name
 		if name == "" {
 			name = c.session.id
 		}
-		caption = "Tailscale   •   " + c.session.network.selfIP.String()
+		caption = "Tailscale  ·  " + c.session.network.selfIP.String()
 		if c.session.local != nil {
-			caption = "LAN   •   " + c.session.ip
+			caption = "LAN  ·  " + c.session.ip
 		}
-		dot = mint
+		dot = c.textColor(sea)
 	}
-	c.box(31, 107, 9, 9, 5, dot)
-	c.bold(49, 95, 172, 29, 16, white, name)
-	c.label(31, 125, 193, 23, 13, dim, caption)
-	c.action("network", 18, 86, 216, 74, func() { c.nav(pageNetwork); c.refresh() })
-	c.bold(22, 181, 170, 32, 12, dim, fmt.Sprintf("УСТРОЙСТВА    %d", len(c.peers)))
-	c.button(198, 180, 34, 32, "refresh", "\ue72c", "", rail, dim, c.refresh)
-	count := int((c.height - 370) / 66)
+	bg := white
+	if c.hover == "network" {
+		bg = rail2
+	}
+	c.box(13, 80, 214, 78, 8, line)
+	c.box(14, 81, 212, 76, 7, bg)
+	c.box(28, 101, 8, 8, 4, dot)
+	c.bold(45, 91, 150, 26, 15, ink, name)
+	c.symbol(196, 92, 18, 24, 12, muted, "\ue76c")
+	c.label(28, 119, 189, 25, 13, muted, caption)
+	c.action("network", 13, 80, 214, 78, func() { c.nav(pageNetwork); c.refresh() })
+	c.bold(22, 178, 164, 32, 14, ink, fmt.Sprintf("Устройства  ·  %d", len(c.peers)))
+	c.button(192, 178, 34, 32, "refresh", "\ue72c", "", rail, muted, c.refresh)
+	count := int((c.height - 368) / 62)
 	if len(c.peers) == 0 {
 		msg := "Устройств пока нет"
 		if c.refreshing || c.switching {
 			msg = "Идёт поиск…"
 		}
-		c.label(22, 236, 205, 27, 15, white, msg)
-		c.label(22, 265, 215, 23, 13, dim, "Обновить список  •  F5")
+		c.label(22, 232, 196, 26, 14, ink, msg)
+		c.label(22, 259, 196, 22, 13, muted, "Обновить список  ·  F5")
 	}
 	c.peerOffset = min(c.peerOffset, max(0, len(c.peers)-count))
 	for i, p := range c.peers[c.peerOffset:] {
 		if i >= count {
 			break
 		}
-		y := int32(224 + i*66)
+		y := int32(219 + i*62)
 		key := "peer" + p.id
 		bg := rail
 		if p.id == c.peer {
-			bg = 0x235259
-		} else if key == c.hover {
 			bg = rail2
+		} else if key == c.hover {
+			bg = white
 		}
-		c.box(14, y, 224, 59, 11, bg)
-		color := dim
+		c.box(10, y, 220, 56, 6, bg)
+		if p.id == c.peer {
+			c.box(10, y+15, 3, 26, 2, c.textColor(sea))
+		}
+		tint, fg := white, muted
 		if p.trusted {
-			color = mint
+			tint, fg = light, sea
 		}
-		c.box(25, y+12, 35, 35, 18, 0x325361)
-		c.text(25, y+12, 35, 35, 16, 600, color, shortName(p.name), "Segoe UI", win.DT_CENTER)
-		if p.online {
-			c.box(49, y+36, 12, 12, 6, bg)
-			c.box(51, y+38, 8, 8, 4, mint)
-		}
+		c.box(23, y+10, 36, 36, 18, tint)
 		name := p.name
 		if name == "" {
 			name = p.id
 		}
-		c.bold(71, y+6, 139, 25, 15, white, name)
-		c.label(71, y+30, 156, 22, 12, dim, p.id)
-		if p.trusted {
-			c.symbol(210, y+10, 18, 18, 13, mint, "\ue73e")
+		c.text(23, y+10, 36, 36, 16, 600, fg, shortName(name), "Segoe UI", win.DT_CENTER)
+		if p.online {
+			c.box(47, y+34, 13, 13, 7, bg)
+			c.box(49, y+36, 9, 9, 5, c.textColor(sea))
 		}
-		c.action(key, 14, y, 224, 59, func() {
+		c.bold(69, y+5, 128, 24, 14, ink, name)
+		c.label(69, y+28, 150, 22, 12, muted, p.id)
+		if p.trusted {
+			c.symbol(200, y+7, 17, 20, 13, sea, "\ue73e")
+		}
+		c.action(key, 10, y, 220, 56, func() {
 			if c.session != nil {
 				c.selectPeer(p.id)
 			}
 		})
 	}
 	if len(c.peers) > count {
-		y := c.height - 149
-		c.button(21, y, 38, 31, "prev", "\ue76b", "", rail2, white, func() { c.peerOffset = max(0, c.peerOffset-count) })
-		c.label(79, y, 100, 31, 13, dim, fmt.Sprintf("%d–%d / %d", c.peerOffset+1, min(len(c.peers), c.peerOffset+count), len(c.peers)))
-		c.button(193, y, 38, 31, "next", "\ue76c", "", rail2, white, func() { c.peerOffset = min(len(c.peers)-count, c.peerOffset+count) })
+		y := c.height - 147
+		c.button(16, y, 38, 31, "prev", "\ue76b", "", rail2, ink, func() { c.peerOffset = max(0, c.peerOffset-count) })
+		c.labelCenter(55, y, 130, 31, 13, muted, fmt.Sprintf("%d–%d / %d", c.peerOffset+1, min(len(c.peers), c.peerOffset+count), len(c.peers)))
+		c.button(186, y, 38, 31, "next", "\ue76c", "", rail2, ink, func() { c.peerOffset = min(len(c.peers)-count, c.peerOffset+count) })
 	}
-	c.button(18, c.height-99, 216, 42, "add", "\ue710", "Добавить устройство", rail2, mint, func() {
-		putText(c.addr, "")
-		putText(c.key, "")
-		c.nav(pagePair)
-	})
-	c.symbol(24, c.height-43, 21, 30, 13, dim, "\ue72e")
-	c.label(51, c.height-43, 132, 30, 12, dim, "Защищено mTLS")
-	c.button(195, c.height-43, 36, 30, "exit", "\ue7e8", "", rail, dim, c.exit)
+	c.button(14, c.height-103, 212, 38, "add", "\ue710", "Добавить устройство", white, ink, func() { putText(c.addr, ""); putText(c.key, ""); c.nav(pagePair) })
+	c.symbol(19, c.height-48, 20, 32, 14, muted, "\ue72e")
+	c.label(47, c.height-48, 140, 32, 12, muted, "Защищено mTLS")
+	c.button(191, c.height-48, 34, 32, "exit", "\ue7e8", "", rail, muted, c.exit)
 }
 func (c *canvas) heading(x, w int32, title, subtitle string) {
-	c.bold(x, 93, w, 43, 29, ink, title)
-	c.label(x, 137, w, 24, 15, muted, subtitle)
+	c.bold(x, 83, w, 42, 27, ink, title)
+	c.label(x, 126, w, 24, 14, muted, subtitle)
 }
 func (c *canvas) footer(x, w int32) {
 	y := c.height - 65
-	c.box(railWidth, y, c.width-railWidth+2, 66, 0, white)
+	c.box(railWidth+1, y, c.width-railWidth, 66, 0, fog)
 	c.box(railWidth, y, c.width-railWidth+2, 1, 0, line)
 	icon, color := "\ue73e", sea
 	if c.problem {
@@ -208,25 +211,41 @@ func (c *canvas) footer(x, w int32) {
 		width -= 116
 		c.failureButton(x+w-110, y+16)
 	}
-	c.label(x+34, y, width, 65, 14, color, c.status)
+	status := c.status
+	if status == "Подключено" && c.session != nil {
+		status = "Готово к передаче"
+		if len(c.inbox.waiting) > 0 {
+			status = fmt.Sprintf("Входящие передачи  ·  %d", len(c.inbox.waiting))
+		}
+	}
+	if status != "" {
+		c.label(x+32, y, width, 65, 14, color, status)
+	}
 }
 func (c *canvas) sendPage(x, w int32) {
+	if c.sharedDraft != nil {
+		c.draftPage(x, w)
+		return
+	}
 	if len(c.selection) > 0 {
 		c.selectionPage(x, w)
 		return
 	}
 	if c.peer == "" || c.session.pins.get(c.peer) == "" {
-		c.heading(x, w, "Отправить", "Выберите получателя слева или добавьте устройство по QR-коду.")
-		y := int32(181)
-		h := c.height - 270
-		c.box(x, y, w, h, 18, white)
-		cx, cy := x+w/2, y+h/2-29
-		c.box(cx-68, cy-93, 136, 136, 68, 0xeffaf6)
-		c.box(cx-49, cy-74, 98, 98, 49, light)
-		c.symbol(cx-45, cy-70, 90, 90, 42, sea, "\ue8b7")
-		c.text(x+20, cy+56, w-40, 32, 20, 600, ink, "Готовы к обмену", "Segoe UI", win.DT_CENTER)
-		c.labelCenter(x+10, cy+91, w-20, 25, 14, muted, "Файлы, папки, ссылки и текст между вашими устройствами")
-		c.button(cx-113, cy+130, 226, 43, "pair", "\ue8a7", "Показать мой QR-код", sea, white, func() { c.nav(pagePair) })
+		subtitle, title, hint := "Выберите получателя в списке устройств.", "Выберите устройство слева", "После выбора можно передать файлы, папку, текст или ссылку."
+		if len(c.peers) == 0 {
+			subtitle, title, hint = "Сначала настройте обмен между устройствами.", "Добавьте устройство", "Откройте TailShare на втором устройстве и отсканируйте ваш QR-код."
+		}
+		c.heading(x, w, "Отправить", subtitle)
+		y := int32(170)
+		h := c.height - y - 87
+		c.box(x, y, w, h, 16, white)
+		cx, cy := x+w/2, y+h/2
+		c.box(cx-40, cy-119, 80, 80, 40, light)
+		c.symbol(cx-40, cy-119, 80, 80, 34, sea, "\ue724")
+		c.text(x+20, cy-20, w-40, 32, 20, 600, ink, title, "Segoe UI", win.DT_CENTER)
+		c.labelCenter(x+10, cy+18, w-20, 25, 14, muted, hint)
+		c.button(cx-113, cy+68, 226, 40, "pair", "\ue8a7", "Показать мой QR-код", sea, white, func() { c.nav(pagePair) })
 		return
 	}
 	name := c.peer
@@ -235,16 +254,43 @@ func (c *canvas) sendPage(x, w int32) {
 			name = p.name
 		}
 	}
-	c.heading(x, w-152, name, "Получатель   •   "+c.peer)
-	c.button(x+w-144, 103, 144, 40, "probe", "\ue968", "Проверить", light, sea, func() { c.queue(job{cmd: "probe", id: c.peer}) })
-	y := int32(181)
-	h := c.height - 380
-	c.box(x, y, w, h, 15, white)
-	c.bold(x+20, y+11, w-380, 40, 16, ink, "Текст или ссылка до 64 КиБ")
-	if !c.attachDraft {
-		c.button(x+w-352, y+13, 166, 36, "pasteImage", "\ue8a5", "Фото из буфера", light, sea, c.sendClipboardImage)
+	c.heading(x, w-160, name, "Получатель  ·  "+c.peer)
+	c.button(x+w-150, 97, 150, 36, "probe", "\ue968", "Проверить связь", white, ink, func() { c.queue(job{cmd: "probe", id: c.peer}) })
+	y := int32(170)
+	bw := (w - 12) / 2
+	for i, a := range []struct{ title, desc, icon string }{
+		{"Файлы и фото", "Выберите или перетащите", "\ue8a5"},
+		{"Папка", "Со всем содержимым", "\ue8b7"},
+	} {
+		left := x + int32(i)*(bw+12)
+		key := "attachment" + a.icon
+		bg := white
+		if key == c.hover || key == c.down {
+			bg = light
+		}
+		c.box(left, y, bw, 88, 14, bg)
+		tint := light
+		if i == 1 {
+			tint = 0xe4eeff
+		}
+		c.box(left+17, y+22, 44, 44, 9, tint)
+		c.attachment(left+23, y+28, i == 1)
+		if c.attachDraft {
+			a.desc = "С текстом из редактора"
+		}
+		c.bold(left+76, y+17, bw-114, 27, 16, ink, a.title)
+		c.label(left+76, y+44, bw-109, 24, 13, muted, a.desc)
+		c.symbol(left+bw-32, y+29, 20, 30, 13, muted, "\ue76c")
+		c.action(key, left, y, bw, 88, func() { c.chooseFiles(i == 1) })
 	}
-	c.button(x+w-179, y+13, 159, 36, "paste", "\ue77f", "Вставить текст", fog, sea, func() {
+	y += 100
+	h := c.height - y - 87
+	c.box(x, y, w, h, 15, white)
+	c.bold(x+20, y+11, w-355, 40, 16, ink, "Текст или ссылка")
+	if !c.attachDraft {
+		c.button(x+w-330, y+14, 150, 34, "pasteImage", "\ue91b", "Фото из буфера", white, ink, c.sendClipboardImage)
+	}
+	c.button(x+w-171, y+14, 151, 34, "paste", "\ue77f", "Вставить текст", white, ink, func() {
 		value, err := readClip()
 		if err == nil {
 			err = validateText(value)
@@ -256,82 +302,59 @@ func (c *canvas) sendPage(x, w int32) {
 		putText(c.edit, strings.ReplaceAll(strings.ReplaceAll(value, "\r\n", "\n"), "\n", "\r\n"))
 		win.SetFocus(c.edit)
 	})
-	c.field(c.edit, x+19, y+60, w-38, h-125)
+	c.field(c.edit, x+19, y+60, w-38, h-127)
 	if c.attachDraft {
-		c.button(x+19, y+h-54, 299, 40, "draft", "\ue73e", "С файлами или папкой", light, sea, c.toggleDraft)
-		c.label(x+328, y+h-54, w-348, 40, 13, muted, "Выберите вложения ниже")
+		c.button(x+19, y+h-54, 231, 38, "draft", "\ue73e", "С файлами или папкой", light, sea, c.toggleDraft)
+		c.label(x+268, y+h-54, w-286, 38, 13, muted, "Выберите файлы или папку выше")
 	} else {
-		c.button(x+19, y+h-54, 299, 40, "draft", "\ue710", "Добавить к файлам или папке", fog, ink, c.toggleDraft)
-		c.button(x+w-169, y+h-54, 150, 40, "send", "\ue724", "Отправить", sea, white, c.sendText)
-	}
-	y += h + 16
-	bw := (w - 14) / 2
-	for i, a := range []struct{ title, desc, icon string }{
-		{"Файлы и фото", "Перетащите или выберите", "\ue8a5"},
-		{"Папка", "Без упаковки в ZIP", "\ue8b7"},
-	} {
-		left := x + int32(i)*(bw+14)
-		key := "attachment" + a.icon
-		bg := white
-		if key == c.hover {
-			bg = light
-		}
-		c.box(left, y, bw, 94, 14, bg)
-		tint := light
-		if i == 1 {
-			tint = 0xe4eeff
-		}
-		c.box(left+16, y+25, 44, 44, 12, tint)
-		c.attachment(left+22, y+31, i == 1)
-		if c.attachDraft {
-			a.desc = "С содержимым редактора"
-		}
-		c.bold(left+75, y+17, bw-98, 31, 16, ink, a.title)
-		c.label(left+75, y+46, bw-85, 25, 13, muted, a.desc)
-		c.action(key, left, y, bw, 94, func() { c.chooseFiles(i == 1) })
+		c.button(x+19, y+h-54, 254, 38, "draft", "\ue723", "Добавить к файлам или папке", white, ink, c.toggleDraft)
+		c.label(x+291, y+h-54, w-458, 38, 13, muted, "До 64 КиБ")
+		c.button(x+w-158, y+h-54, 139, 38, "send", "\ue724", "Отправить", sea, white, c.sendText)
 	}
 }
 func (c *canvas) labelCenter(x, y, w, h, sz int32, color int, v string) {
 	c.text(x, y, w, h, sz, 400, color, v, "Segoe UI", win.DT_CENTER)
 }
 func (c *canvas) pairPage(x, w int32) {
-	c.heading(x, w, "Сопряжение", "Каждое устройство должно подтвердить ключ второго.")
+	c.heading(x, w, "Сопряжение", "Отсканируйте код на втором устройстве и сверьте оба отпечатка.")
 	s := c.session
-	y := int32(180)
-	h := c.height - 265
-	c.box(x, y, 245, h, 16, white)
-	c.bold(x+15, y+9, 153, 30, 16, ink, "Мой QR-код")
-	c.button(x+162, y+8, 69, 29, "fingerprint", "", "Ключ", fog, sea, func() {
+	y := int32(170)
+	h := c.height - y - 87
+	card := min(int32(344), max(int32(260), w*2/5))
+	c.box(x, y, card, h, 16, white)
+	c.bold(x+18, y+13, card-115, 30, 16, ink, "Мой QR-код")
+	c.button(x+card-90, y+12, 72, 32, "fingerprint", "", "Ключ", white, ink, func() {
 		c.modal = true
 		defer func() { c.modal = false }()
 		win.MessageBox(c.h, wide(s.id+"\n\n"+s.fp[:32]+"\n"+s.fp[32:]), wide("Мой отпечаток SHA-256"), win.MB_OK)
 	})
-	size := min(int32(226), h-132)
-	c.code(x+(245-size)/2, y+36, size)
-	c.mono(x+16, y+h-91, 213, 26, muted, s.id)
-	c.button(x+16, y+h-54, 213, 37, "copykey", "\ue8c8", "Скопировать SHA-256", light, sea, func() { c.note("Отпечаток скопирован", writeClip(s.fp)) })
-	x += 261
-	w -= 261
+	size := min(card-40, h-157)
+	c.code(x+(card-size)/2, y+52+(h-144-size)/2, size)
+	c.text(x+15, y+h-88, card-30, 24, 14, 400, muted, s.id, "Consolas", win.DT_CENTER)
+	c.button(x+18, y+h-55, card-36, 37, "copykey", "\ue8c8", "Скопировать SHA-256", white, ink, func() { c.note("Отпечаток скопирован", writeClip(s.fp)) })
+	x += card + 12
+	w -= card + 12
 	c.box(x, y, w, h, 16, white)
-	c.bold(x+17, y+11, w-34, 30, 16, ink, "Второе устройство")
-	c.button(x+17, y+48, w-34, 40, "qr", "\ue8a7", "Загрузить QR из PNG или JPEG", fog, sea, c.importQR)
+	c.bold(x+18, y+13, w-36, 30, 16, ink, "Второе устройство")
+	c.button(x+18, y+51, w-36, 37, "qr", "\ue8a5", "Загрузить QR-код из файла", light, sea, c.importQR)
+	extra := min(int32(26), (h-355)/4)
 	title := "ID узла Tailscale"
 	if s.local != nil {
 		title = "Локальный IPv4"
 	}
-	c.label(x+17, y+94, w-34, 26, 14, muted, title)
-	c.field(c.addr, x+17, y+121, w-34, 42)
-	c.label(x+17, y+167, w-34, 26, 14, muted, "Отпечаток SHA-256 или код TailShare")
-	c.field(c.key, x+17, y+190, w-34, 63)
+	c.label(x+18, y+96+extra, w-36, 24, 14, muted, title)
+	c.field(c.addr, x+18, y+124+extra, w-36, 40)
+	c.label(x+18, y+169+2*extra, w-36, 24, 14, muted, "Отпечаток SHA-256 или код TailShare")
+	c.field(c.key, x+18, y+195+2*extra, w-36, 61+extra)
 	if c.peer != "" && s.pins.get(c.peer) != "" {
-		c.button(x+17, y+258, w-34, 32, "revoke", "", "Отозвать доверие • "+c.peer, rose, red, c.revoke)
+		c.button(x+18, y+261+3*extra, w-36, 31, "revoke", "", "Отозвать доверие  ·  "+c.peer, rose, red, c.revoke)
 	}
-	c.button(x+17, y+h-54, w-34, 37, "pin", "\ue72e", "Сверить и подтвердить", sea, white, c.pin)
+	c.button(x+18, y+h-55, w-36, 37, "pin", "\ue72e", "Сверить и подтвердить", sea, white, c.pin)
 }
 func (c *canvas) networkPage(x, w int32) {
-	c.heading(x, w, "Сеть", "Переключение завершает текущие передачи. Ключи сетей хранятся отдельно.")
+	c.heading(x, w, "Сеть", "Смена сети завершит текущие передачи. Ключи сетей хранятся отдельно.")
 	if c.session != nil {
-		c.button(x+w-171, 93, 171, 39, "limits", "\ue713", "Ограничения", light, sea, c.openSettings)
+		c.button(x+w-171, 86, 171, 36, "limits", "\ue713", "Ограничения", light, sea, c.openSettings)
 	}
 	y := int32(180)
 	c.box(x, y, w, 97, 16, white)

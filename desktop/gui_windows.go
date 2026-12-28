@@ -52,9 +52,11 @@ type desktopWindow struct {
 	attachDraft                         bool
 	preview                             win.HWND
 	selection                           []string
+	sharedDraft                         *sharedDraft
 	editPos                             map[win.HWND]win.RECT
 	editShown                           map[win.HWND]bool
 	fonts                               map[fontKey]win.HFONT
+	corners                             map[cornerKey]win.HBITMAP
 	icon                                win.NOTIFYICONDATA
 	tray                                bool
 	dark                                bool
@@ -143,6 +145,7 @@ func (g *desktopWindow) hide() {
 	win.ShowWindow(g.h, win.SW_HIDE)
 	// No backing bitmap or QR image is needed while the window is hidden.
 	g.qr = nil
+	g.dropCorners()
 	if len(g.running) == 0 {
 		go debug.FreeOSMemory()
 	}
@@ -288,7 +291,7 @@ func (g *desktopWindow) keyboard(msg win.MSG) bool {
 }
 
 func windowsDesktop() { runDesktop(nil, nil) }
-func runDesktop(listener net.Listener, paths []string) {
+func runDesktop(listener net.Listener, request *shareRequest) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	// Disconnect this process only. Never hide an existing terminal window.
@@ -358,12 +361,12 @@ func runDesktop(listener net.Listener, paths []string) {
 				g.applyTheme()
 			}
 			return win.DefWindowProc(h, msg, w, l)
-		case win.WM_CTLCOLOREDIT:
+		case win.WM_CTLCOLOREDIT, win.WM_CTLCOLORSTATIC:
 			if g.editBrush == 0 {
 				return win.DefWindowProc(h, msg, w, l)
 			}
 			win.SetTextColor(win.HDC(w), colorRef(g.textColor(ink)))
-			win.SetBkColor(win.HDC(w), colorRef(g.fillColor(white)))
+			win.SetBkColor(win.HDC(w), colorRef(g.fillColor(fieldBase)))
 			return uintptr(g.editBrush)
 		case win.WM_PAINT:
 			g.paint()
@@ -463,8 +466,8 @@ func runDesktop(listener net.Listener, paths []string) {
 	win.DragAcceptFiles(g.h, true)
 	win.ShowWindow(g.h, win.SW_SHOW)
 	g.connect("")
-	if len(paths) > 0 {
-		g.stageSelection(paths)
+	if request != nil && g.stageSelection(request) {
+		signalStaged()
 	}
 	if listener != nil {
 		g.worker(func() { g.serveSelections(listener) })
@@ -489,6 +492,7 @@ func runDesktop(listener net.Listener, paths []string) {
 	g.cancelAll()
 	g.workers.Wait()
 	g.dropFonts()
+	g.dropCorners()
 }
 func (g *desktopWindow) createEdit(style uint32, limit uintptr) win.HWND {
 	h := win.CreateWindowEx(0, wide("EDIT"), nil, win.WS_CHILD|style, 0, 0, 0, 0, g.h, 0, win.GetModuleHandle(nil), nil)

@@ -112,7 +112,7 @@ func sharePeer(c net.Conn, server bool) bool {
 	return err == nil && windows.QueryFullProcessImageName(proc, 0, &path[0], &n) == nil && strings.EqualFold(exe, windows.UTF16ToString(path[:n]))
 }
 
-func forwardSelection(name string, paths []string) error {
+func forwardSelection(name string, request *shareRequest) error {
 	timeout := 5 * time.Second
 	c, err := winio.DialPipe(name, &timeout)
 	if err != nil {
@@ -122,7 +122,7 @@ func forwardSelection(name string, paths []string) error {
 	if !sharePeer(c, true) || c.SetDeadline(time.Now().Add(timeout)) != nil {
 		return errShareBusy
 	}
-	if err = json.NewEncoder(c).Encode(paths); err != nil {
+	if err = json.NewEncoder(c).Encode(request); err != nil {
 		return errShareBusy
 	}
 	var ok bool
@@ -132,16 +132,18 @@ func forwardSelection(name string, paths []string) error {
 	return nil
 }
 
-func handleSelection(ctx context.Context, c net.Conn, stage func([]string) bool) {
+func handleSelection(ctx context.Context, c net.Conn, stage func(*shareRequest) bool) {
 	defer c.Close()
 	if !sharePeer(c, false) || c.SetDeadline(time.Now().Add(5*time.Second)) != nil {
 		return
 	}
-	var paths []string
-	if json.NewDecoder(io.LimitReader(c, 256<<10)).Decode(&paths) != nil || len(paths) > 0 && explorerPaths(paths) != nil || ctx.Err() != nil {
+	var request *shareRequest
+	decoder := json.NewDecoder(io.LimitReader(c, 640<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || !request.valid() || ctx.Err() != nil {
 		return
 	}
-	_ = json.NewEncoder(c).Encode(stage(paths))
+	_ = json.NewEncoder(c).Encode(stage(request))
 }
 
 func (g *desktopWindow) serveSelections(l net.Listener) {
@@ -152,9 +154,9 @@ func (g *desktopWindow) serveSelections(l net.Listener) {
 		}
 		// Keep a margin before the forwarding process gives up at five seconds.
 		ctx, cancel := context.WithTimeout(g.ctx, 4*time.Second)
-		handleSelection(ctx, c, func(paths []string) bool {
+		handleSelection(ctx, c, func(request *shareRequest) bool {
 			done := make(chan bool, 1)
-			if !g.post(func() { done <- ctx.Err() == nil && g.stageSelection(paths) }) {
+			if !g.post(func() { done <- ctx.Err() == nil && g.stageSelection(request) }) {
 				return false
 			}
 			select {
@@ -168,17 +170,21 @@ func (g *desktopWindow) serveSelections(l net.Listener) {
 	}
 }
 
-func (g *desktopWindow) stageSelection(paths []string) bool {
+func (g *desktopWindow) stageSelection(request *shareRequest) bool {
 	if g.modal || g.closing {
 		return false
 	}
-	if len(paths) > 0 {
-		if len(g.selection) > 0 || explorerPaths(paths) != nil {
+	if request != nil {
+		if g.hasSelection() || !request.valid() {
 			return false
 		}
-		g.selection = paths
+		g.selection, g.sharedDraft = request.Paths, request.Draft
 		g.peer = ""
-		putText(g.preview, strings.Join(paths, "\r\n"))
+		preview := strings.Join(request.Paths, "\r\n")
+		if request.Draft != nil {
+			preview = strings.ReplaceAll(strings.ReplaceAll(request.Draft.Value, "\r\n", "\n"), "\n", "\r\n")
+		}
+		putText(g.preview, preview)
 		if g.session != nil {
 			g.nav(pageSend)
 		} else {
@@ -191,40 +197,69 @@ func (g *desktopWindow) stageSelection(paths []string) bool {
 
 func (g *desktopWindow) clearSelection() {
 	g.selection = nil
+	g.sharedDraft = nil
 	putText(g.preview, "")
 	g.nav(pageSend)
 }
 
 func (c *canvas) selectionPage(x, w int32) {
-	title := "Выберите получателя слева"
-	ready := c.peer != "" && c.session.pins.get(c.peer) != ""
-	if ready {
-		title = "Получатель   •   " + cleanLabel(c.peer)
-	}
-	c.heading(x, w, fmt.Sprintf("Из Проводника   •   %d", len(c.selection)), title)
-	c.field(c.preview, x, 181, w, c.height-373)
-	c.label(x, c.height-187, w, 32, 14, muted, "Папки отправятся со всем содержимым. Перед отправкой потребуется подтверждение.")
-	c.button(x, c.height-141, 133, 44, "clearSelection", "", "Отменить", fog, ink, c.clearSelection)
-	if ready {
-		c.button(x+w-210, c.height-141, 210, 44, "confirmSelection", "", "Проверить и отправить", sea, white, func() {
-			paths := c.selection
+	c.selectionCard(x, w, "Из Проводника", "\ue8b7", fmt.Sprintf("Выбрано объектов  ·  %d", len(c.selection)), "В папках будут переданы все файлы, в том числе скрытые.", func() {
+		// Keep the preview on screen if the user declines confirmation.
+		if c.queuePaths(c.selection, false, true) {
 			c.clearSelection()
-			c.queuePaths(paths, false, true)
+		}
+	})
+}
+
+func (c *canvas) selectionCard(x, w int32, source, icon, caption, hint string, confirm func()) {
+	subtitle := "Выберите доверенное устройство слева."
+	s, id := c.session, c.peer
+	pin := ""
+	if s != nil && id != "" {
+		pin = s.pins.get(id)
+	}
+	if pin != "" {
+		subtitle = "Получатель  ·  " + cleanLabel(id)
+	}
+	c.heading(x, w, source, subtitle)
+	y := int32(170)
+	h := c.height - y - 87
+	c.box(x, y, w, h, 16, white)
+	c.symbol(x+17, y+11, 28, 40, 19, sea, icon)
+	c.bold(x+54, y+11, w-74, 40, 16, ink, caption)
+	c.field(c.preview, x+18, y+58, w-36, h-169)
+	c.symbol(x+18, y+h-103, 19, 32, 15, muted, "\ue946")
+	c.label(x+45, y+h-103, w-63, 32, 14, muted, hint)
+	c.button(x+18, y+h-55, 112, 38, "clearSelection", "", "Отменить", white, ink, c.clearSelection)
+	if pin != "" {
+		c.button(x+w-238, y+h-55, 220, 38, "confirmSelection", "\ue724", "Проверить и отправить", sea, white, func() {
+			if c.closing || c.session != s || c.peer != id || s.pins.get(id) != pin {
+				return
+			}
+			if len(c.pending) >= 32 {
+				c.note("", errors.New("В очереди может быть до 32 передач"))
+				return
+			}
+			confirm()
 		})
 	}
 }
 
-func launchWindows(paths []string) error {
+func launchWindows(request *shareRequest) error {
 	name, config, err := shareEndpoint()
 	if err != nil {
 		return err
 	}
 	listener, err := winio.ListenPipe(name, config)
 	if err != nil {
-		return forwardSelection(name, paths)
+		err = forwardSelection(name, request)
+		if err == nil && request != nil {
+			signalStaged()
+		}
+		return err
 	}
 	defer listener.Close()
-	runDesktop(listener, paths)
+	runDesktop(listener, request)
 	return nil
 }
 
@@ -232,5 +267,5 @@ func shareExplorer(args []string) error {
 	if len(args) < 2 || args[0] != "--" || explorerPaths(args[1:]) != nil {
 		return errSharePath
 	}
-	return launchWindows(args[1:])
+	return launchWindows(&shareRequest{Paths: args[1:]})
 }

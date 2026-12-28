@@ -60,9 +60,9 @@ func TestGUIExplorerIPC(t *testing.T) {
 			if err != nil {
 				return
 			}
-			handleSelection(t.Context(), c, func(p []string) bool { staged <- p; return accept })
+			handleSelection(t.Context(), c, func(p *shareRequest) bool { staged <- p.Paths; return accept })
 		}()
-		err = forwardSelection(name, paths)
+		err = forwardSelection(name, &shareRequest{Paths: paths})
 		if (err == nil) != accept {
 			t.Fatalf("accept=%v: %v", accept, err)
 		}
@@ -86,7 +86,7 @@ func TestGUIExplorerSecondProcess(t *testing.T) {
 	}
 	paths := []string{`C:\work\archive`, `C:\work\résumé.txt`}
 	if parent := os.Getenv("TAILSHARE_TEST_SHARE_PID"); parent != "" {
-		if err := forwardSelection(name+"-subtest-"+parent, paths); err != nil {
+		if err := forwardSelection(name+"-subtest-"+parent, &shareRequest{Paths: paths}); err != nil {
 			t.Fatal(err)
 		}
 		return
@@ -100,7 +100,7 @@ func TestGUIExplorerSecondProcess(t *testing.T) {
 	go func() {
 		c, err := l.Accept()
 		if err == nil {
-			handleSelection(t.Context(), c, func(p []string) bool { return slices.Equal(p, paths) })
+			handleSelection(t.Context(), c, func(p *shareRequest) bool { return slices.Equal(p.Paths, paths) })
 		}
 	}()
 	exe, err := os.Executable()
@@ -116,7 +116,7 @@ func TestGUIExplorerSecondProcess(t *testing.T) {
 
 func TestExplorerIndependentSelections(t *testing.T) {
 	g := desktopWindow{selection: []string{"C:\\first.txt"}, peer: "pinned"}
-	if g.stageSelection([]string{"C:\\second.txt"}) || !slices.Equal(g.selection, []string{"C:\\first.txt"}) || g.peer != "pinned" {
+	if g.stageSelection(&shareRequest{Paths: []string{"C:\\second.txt"}}) || !slices.Equal(g.selection, []string{"C:\\first.txt"}) || g.peer != "pinned" {
 		t.Fatal("unrelated selections mixed")
 	}
 }

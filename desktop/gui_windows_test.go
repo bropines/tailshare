@@ -36,6 +36,7 @@ func TestGUIOffscreen(t *testing.T) {
 	defer runtime.UnlockOSThread()
 	g := &desktopWindow{scale: 96, width: 938, height: 612, fonts: map[fontKey]win.HFONT{}, edit: 1, key: 2, addr: 3, quota: 4, rate: 5, streams: 6, preview: 7}
 	defer g.dropFonts()
+	defer g.dropCorners()
 	g.session = &guiSession{id: "workstation", name: "Desktop", fp: strings.Repeat("a", 64), pins: &pinStore{pins: map[string]string{"phone": strings.Repeat("b", 64)}}}
 	g.peers = []guiPeer{{"phone", "Телефон", true, true}, {"notpinned", "Tablet", false, false}}
 	for i := range 10 {
@@ -60,7 +61,7 @@ func TestGUIOffscreen(t *testing.T) {
 	defer win.SelectObject(dc, old)
 	win.SelectObject(dc, win.GetStockObject(8))
 	win.SetBkMode(dc, win.TRANSPARENT)
-	for _, scale := range []int32{79, 96, 144, 192} {
+	for _, scale := range []int32{79, 96, 120, 144, 192} {
 		g.scale = scale
 		g.dark = scale == 96 || scale == 192
 		g.variable = true
@@ -72,7 +73,12 @@ func TestGUIOffscreen(t *testing.T) {
 			if len(g.actions) == 0 {
 				t.Fatal("no actions")
 			}
-			for _, a := range g.actions {
+			for i, a := range g.actions {
+				for _, prev := range g.actions[:i] {
+					if max(a.rect.Left, prev.rect.Left) < min(a.rect.Right, prev.rect.Right) && max(a.rect.Top, prev.rect.Top) < min(a.rect.Bottom, prev.rect.Bottom) {
+						t.Errorf("overlapping %q / %q at %d dpi", a.key, prev.key, scale)
+					}
+				}
 				if a.rect.Left < 0 || a.rect.Top < 0 || a.rect.Right > g.px(g.width) || a.rect.Bottom > g.px(g.height) {
 					t.Errorf("action %q out of bounds at %d dpi", a.key, scale)
 				}
@@ -125,6 +131,19 @@ func TestGUIOffscreen(t *testing.T) {
 					}
 				}
 				g.selection = nil
+				for _, d := range []*sharedDraft{{Kind: "text", Value: "one\ntwo"}, {Kind: "link", Value: "https://example.org"}} {
+					g.sharedDraft = d
+					for _, id := range []string{"", "notpinned", "phone"} {
+						g.peer = id
+						g.actions = nil
+						c.edits = map[win.HWND]win.RECT{}
+						c.render()
+						if !has("clearSelection") || has("confirmSelection") != (id == "phone") || has("send") || has("draft") || c.edits[g.preview].Right == 0 || c.edits[g.edit].Right != 0 {
+							t.Fatal("draft exposed wrong actions", id)
+						}
+					}
+				}
+				g.sharedDraft = nil
 			}
 			if page == pageInbox {
 				if slices.ContainsFunc(g.actions, func(a windowAction) bool { return strings.HasPrefix(a.key, "copyPath") }) {
@@ -165,7 +184,7 @@ func TestGUIContrast(t *testing.T) {
 	}
 	for _, dark := range []bool{false, true} {
 		g := &desktopWindow{dark: dark}
-		for _, pair := range [][2]int{{ink, white}, {muted, white}, {muted, fog}, {sea, white}, {sea, light}, {white, sea}, {red, rose}, {mint, rail2}, {dim, rail}, {white, rail2}, {ink, fog}, {sea, fog}} {
+		for _, pair := range [][2]int{{ink, white}, {muted, white}, {muted, fog}, {sea, white}, {sea, light}, {white, sea}, {red, rose}, {ink, rail2}, {muted, rail}, {muted, rail2}, {ink, fieldBase}, {0x082b26, mint}, {0x082b26, 0x54cbb5}, {ink, fog}, {sea, fog}} {
 			a, b := lum(g.textColor(pair[0])), lum(g.fillColor(pair[1]))
 			if (max(a, b)+.05)/(min(a, b)+.05) < 4.5 {
 				t.Errorf("low contrast %x / %x dark=%v", pair[0], pair[1], dark)
