@@ -14,7 +14,7 @@ import (
 
 // Count physical TCP connections, including the independent offer and finish.
 func TestChunkConnections(t *testing.T) {
-	for _, mode := range []string{"reuse", "legacy", "revoked", "lost-ack", "idle-close"} {
+	for _, mode := range []string{"reuse", "legacy", "revoked", "lost-ack", "retired", "idle-close"} {
 		t.Run(mode, func(t *testing.T) {
 			a, b := pairLimits(t, 0, -1, [2]int{1, 1})
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -32,6 +32,9 @@ func TestChunkConnections(t *testing.T) {
 			a.cfg.ValidateReuse = func(_ context.Context, _ string, c net.Conn) error {
 				if validations.Add(1) == 1 && mode == "idle-close" {
 					c.Close()
+				}
+				if mode == "retired" && validations.Load() == 1 {
+					return net.ErrClosed
 				}
 				if mode == "revoked" {
 					return ErrUntrusted
@@ -67,7 +70,7 @@ func TestChunkConnections(t *testing.T) {
 			if ev.Type != "received" || ev.Done != 3*chunkSize+1 {
 				t.Fatal(ev)
 			}
-			expected := map[string]int32{"reuse": 3, "legacy": 6, "lost-ack": 4, "idle-close": 4}[mode]
+			expected := map[string]int32{"reuse": 3, "legacy": 6, "lost-ack": 4, "idle-close": 4, "retired": 4}[mode]
 			if dials.Load() != expected {
 				t.Fatalf("got %d dials want %d", dials.Load(), expected)
 			}

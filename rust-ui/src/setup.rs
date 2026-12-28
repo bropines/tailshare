@@ -13,6 +13,7 @@ pub struct Setup {
     qr: Option<egui::TextureHandle>,
     ip: String,
     ips: Vec<String>,
+    automatic: Vec<String>,
     peers: Vec<Value>,
     id: String,
     fp: String,
@@ -59,6 +60,14 @@ impl Setup {
         let field = |key: &str| event[key].as_str().unwrap_or_default();
         match field("type") {
             "interfaces" => {
+                self.automatic = event["auto"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|ip| private(ip))
+                    .map(str::to_owned)
+                    .collect();
                 self.ips = event["ips"]
                     .as_array()
                     .into_iter()
@@ -68,8 +77,12 @@ impl Setup {
                     .map(str::to_owned)
                     .collect()
             }
+            "auto-state" if self.ip.starts_with("auto:") => {
+                self.ip = format!("auto:{}", field("ip"));
+            }
             "disconnected" | "ready" => {
                 *self = Self {
+                    automatic: std::mem::take(&mut self.automatic),
                     ips: std::mem::take(&mut self.ips),
                     ..Self::default()
                 };
@@ -108,7 +121,7 @@ impl Setup {
         if self.local.is_empty() {
             return Err(tr("Подключитесь к сети.", "Connect to a network."));
         }
-        if self.ip.is_empty() {
+        if self.ip.is_empty() || self.ip.starts_with("auto:") {
             if id.is_empty()
                 || id.len() > 128
                 || !id
@@ -226,7 +239,7 @@ impl Setup {
                     "Verify the ID and fingerprint. Add each device on the other one.",
                 ),
             );
-            let hint = if self.ip.is_empty() {
+            let hint = if self.ip.is_empty() || self.ip.starts_with("auto:") {
                 tr("ID узла Tailscale", "Tailscale node ID")
             } else {
                 tr(
@@ -358,8 +371,17 @@ impl Setup {
                     cmd = Some(json!({"cmd":"interfaces"}));
                 }
             });
+            let auto_label = local_format!(
+                "Авто · Tailscale + LAN · {}",
+                "Auto · Tailscale + LAN · {}",
+                self.ip.trim_start_matches("auto:")
+            );
             let current = if !connected {
                 tr("Нет подключения", "Not connected")
+            } else if self.ip == "auto:" {
+                tr("Авто · Tailscale · LAN недоступна", "Auto · Tailscale · LAN unavailable")
+            } else if self.ip.starts_with("auto:") {
+                &auto_label
             } else if self.ip.is_empty() {
                 "Tailscale"
             } else {
@@ -370,10 +392,17 @@ impl Setup {
                 local_format!("Сейчас · {current}", "Current · {current}"),
             );
             ui.label(tr(
-                "Включайте LAN только в доверенной сети.",
-                "Only enable LAN on a trusted network.",
+                "Авто предпочитает LAN для сопряжённых устройств и сохраняет Tailscale. Выбирайте только доверенную сеть.",
+                "Auto prefers LAN for paired devices and keeps Tailscale available. Choose only a trusted network.",
             ));
             ui.horizontal_wrapped(|ui| {
+                for ip in &self.automatic {
+                    let addr = format!("auto:{ip}");
+                    let label = local_format!("Авто · {ip}", "Auto · {ip}");
+                    if style::option(ui, &label, self.ip == addr).clicked() {
+                        cmd = Some(json!({"cmd":"connect","ip":addr}));
+                    }
+                }
                 if style::option(ui, "Tailscale", connected && self.ip.is_empty()).clicked() {
                     cmd = Some(json!({"cmd":"connect","ip":""}));
                 }
@@ -523,6 +552,28 @@ mod tests {
         }
         form.id = "lan:10.1.2.4".into();
         assert!(form.pin().is_ok());
+    }
+
+    #[test]
+    fn auto_keeps_tailnet_pairing_during_lan_loss() {
+        let ctx = egui::Context::default();
+        let mut form = ready(&ctx);
+        form.update(
+            &ctx,
+            &json!({"type":"interfaces","auto":["192.168.10.1","127.0.0.1"]}),
+        );
+        form.update(
+            &ctx,
+            &json!({"type":"ready","self":"self","ip":"auto:","fp":"1".repeat(64)}),
+        );
+        assert_eq!(form.automatic, ["192.168.10.1"]);
+        form.id = "phone".into();
+        form.fp = "a".repeat(64);
+        for ip in ["192.168.10.1", "", "192.168.10.2"] {
+            form.update(&ctx, &json!({"type":"auto-state","ip":ip}));
+            assert_eq!(form.ip, format!("auto:{ip}"));
+            assert!(form.pin().is_ok());
+        }
     }
 
     #[test]

@@ -119,7 +119,7 @@ struct MainPane: View {
                         Image(systemName: model.connected ? "checkmark.circle.fill" : "bolt.slash")
                             .foregroundStyle(model.connected ? Color.green : Color.secondary)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(model.route.isEmpty ? "Tailscale" : "LAN · " + model.route)
+                            Text(model.route.hasPrefix("auto:") ? "Tailscale + LAN" : model.route.isEmpty ? "Tailscale" : "LAN · " + model.route)
                                 .lineLimit(1).font(.callout.weight(.medium))
                             Text(model.connected ? L("Connected", "Подключено") : L("Disconnected", "Нет подключения"))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -230,7 +230,7 @@ private struct DeviceRow: View {
             }
             Spacer(minLength: 4)
             Label {
-                Text(peer.online ? L("Online", "В сети") : L("Offline", "Не в сети"))
+                Text(peer.online ? (peer.route ?? L("Online", "В сети")) : L("Offline", "Не в сети"))
             } icon: {
                 Image(systemName: peer.online ? "circle.fill" : "circle")
                     .font(.system(size: 7))
@@ -524,6 +524,9 @@ struct NetworkPane: View {
                     .foregroundStyle(.secondary)
                 ForEach(model.ips, id: \.self) { ip in
                     LabeledContent(ip) {
+                        if model.autoIPs.contains(ip) {
+                            Button(L("Auto…", "Авто…")) { model.changeNetwork("auto:" + ip) }
+                        }
                         Button(ip == model.route && model.connected ? L("Reconnect…", "Переподключить…") : L("Enable LAN…", "Включить LAN…")) {
                             model.changeNetwork(ip)
                         }

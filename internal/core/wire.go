@@ -122,6 +122,9 @@ func (e *Engine) handle(c net.Conn) {
 	if digest(conn.ConnectionState().PeerCertificates[0].Raw) != e.cfg.Pin(peer) {
 		return
 	}
+	if e.cfg.OnRoute != nil && req.RequestURI != hello {
+		e.cfg.OnRoute(peer, c, false)
+	}
 	lim.N = maxBody
 	state := "invalid"
 	var offset int64
@@ -291,7 +294,12 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 			return err
 		}
 		ch.tls = secured
-	} else if e.cfg.ValidateReuse == nil || e.cfg.ValidateReuse(ctx, peer, c) != nil {
+	} else if e.cfg.ValidateReuse == nil {
+		return ErrUntrusted
+	} else if err := e.cfg.ValidateReuse(ctx, peer, c); err != nil {
+		if err == net.ErrClosed {
+			return err
+		}
 		return ErrUntrusted
 	}
 	conn := ch.tls
@@ -300,6 +308,9 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	}
 	if pin, ok := parent.Value(expectedPin{}).(string); ok && pin != digest(conn.ConnectionState().PeerCertificates[0].Raw) {
 		return ErrUntrusted
+	}
+	if e.cfg.OnRoute != nil && path != hello {
+		e.cfg.OnRoute(peer, c, true)
 	}
 	var r io.Reader
 	if file != nil {

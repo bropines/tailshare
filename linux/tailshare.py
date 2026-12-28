@@ -137,6 +137,8 @@ def progress_text(event, stalled=False):
     text = tr("{done} of {total}", done=size_text(event["done"]), total=size_text(event["total"]))
     if stalled:
         return text + tr(" · Waiting for data…")
+    if event.get("route"):
+        text += " · " + event["route"]
     if event.get("speed", 0) > 0:
         text += " · " + size_text(event["speed"]) + tr("/s")
     if event.get("eta", 0) > 0:
@@ -582,7 +584,7 @@ class Window(Adw.ApplicationWindow):
         self.network_button.set_icon_name("network-offline-symbolic" if not connected else
                                           "network-wired-symbolic" if ip else "network-vpn-symbolic")
         self.network_button.set_tooltip_text(tr("Not connected") if not connected else
-                                             tr("Connected · ") + ("LAN " + ip if ip else "Tailscale"))
+                                             tr("Connected · ") + ("Tailscale + LAN" if ip.startswith("auto:") else "LAN " + ip if ip else "Tailscale"))
         if connected:
             self.network_button.add_css_class("accent")
         else:
@@ -659,7 +661,10 @@ class Window(Adw.ApplicationWindow):
         self.post("connect", ip=ip)
 
     def switch(self, ip):
-        if self.session:
+        if ip.startswith("auto:"):
+            self.confirm(tr("Switch networks?"), tr("Auto prefers LAN and keeps Tailscale. This subnet will see your device name and profile fingerprint. Active transfers will stop."),
+                         tr("Switch"), lambda: self.connect_to(ip))
+        elif self.session:
             self.confirm(tr("Switch networks?"), tr("Active transfers will stop. Each network has its own trust settings."),
                          tr("Switch"), lambda: self.connect_to(ip))
         else:
@@ -698,6 +703,8 @@ class Window(Adw.ApplicationWindow):
                 label += tr(" · Pairing required")
             elif not p["online"]:
                 label += tr(" · Offline")
+            if p.get("route") and p["online"]:
+                label += " · " + p["route"]
             labels.append(label)
         idx = next((i for i, p in enumerate(peers)
                     if old and p["id"] == old["id"] and p.get("fp") == old.get("fp")), None)
@@ -1179,6 +1186,10 @@ class Window(Adw.ApplicationWindow):
             folder = self.staged.pop(e.get("value"), None)
             if folder:
                 folder.cleanup()
+        elif kind == "auto-state" and self.session and not e.get("ip"):
+            self.session["ip"] = ""
+            self.connection.set_subtitle("Tailscale")
+            self.update_network()
         elif kind == "interfaces":
             for item in self.addresses:
                 self.lan.remove(item)
@@ -1189,6 +1200,8 @@ class Window(Adw.ApplicationWindow):
                 action = button(lambda i=ip: self.switch(i), label=tr("Enable LAN"))
                 active = Gtk.Image(icon_name="object-select-symbolic", tooltip_text=tr("Connected"))
                 active.add_css_class("accent")
+                if ip in (e.get("auto") or []):
+                    item.add_suffix(button(lambda i=ip: self.switch("auto:" + i), label=tr("Auto")))
                 item.add_suffix(action)
                 item.add_suffix(active)
                 self.lan_actions.append((ip, action, active))
@@ -1210,7 +1223,10 @@ class Window(Adw.ApplicationWindow):
             self.self_row.set_subtitle(fp_display(e["fp"]))
             data = GLib.Bytes.new(base64.b64decode(e["qr"]))
             self.qr.set_paintable(Gdk.Texture.new_from_bytes(data))
-            self.connection.set_subtitle(plain((e.get("ip") or "Tailscale") + " · " + e["self"]))
+            route = e.get("ip") or "Tailscale"
+            if route.startswith("auto:"):
+                route = "Tailscale + LAN · " + route[5:]
+            self.connection.set_subtitle(plain(route + " · " + e["self"]))
             self.stack.set_visible_child_name("send")
         elif kind == "peers":
             if self.session:

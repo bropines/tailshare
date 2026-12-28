@@ -152,6 +152,8 @@ RU = {
     "Apply…": "Применить…",
     "Keep the app open while receiving.": "Во время приёма оставьте приложение открытым.",
     "At least 64 KiB/s or 0 for unlimited speed": "Минимум 64 КиБ/с или 0 без ограничения",
+    "Auto": "Авто",
+    "Auto prefers LAN and keeps Tailscale. This subnet will see your device name and profile fingerprint. Active transfers will stop.": "Авто предпочитает LAN и сохраняет Tailscale. В этой подсети будут видны имя устройства и отпечаток профиля. Текущие передачи прервутся.",
     "Not connected": "Нет подключения",
     "Connected · ": "Подключено · ",
     "Minimum speed is 64 KiB/s": "Минимальная скорость — 64 КиБ/с",

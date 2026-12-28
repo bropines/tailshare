@@ -251,7 +251,7 @@ impl App {
             web: false,
         };
         if a.bridge.is_some() {
-            a.send(json!({"cmd":"connect"}));
+            a.send(json!({"cmd":"connect","ip":"resume"}));
         }
         a
     }
@@ -348,11 +348,22 @@ impl App {
             }
         }
         match s(&v, "type") {
+            "auto-state" => {
+                self.network = if s(&v, "ip").is_empty() {
+                    "Tailscale".into()
+                } else {
+                    "Tailscale + LAN".into()
+                };
+            }
             "web" => self.web = yes(&v, "running"),
             "shell" => self.shell_request(ctx, &v),
             "ready" => {
                 self.me = s(&v, "self").into();
-                self.network = if s(&v, "ip").is_empty() {
+                self.network = if s(&v, "ip") == "auto:" {
+                    "Tailscale".into()
+                } else if s(&v, "ip").starts_with("auto:") {
+                    "Tailscale + LAN".into()
+                } else if s(&v, "ip").is_empty() {
                     "Tailscale".into()
                 } else {
                     format!("LAN  ·  {}", s(&v, "ip"))
@@ -650,7 +661,11 @@ impl App {
                                             let desc = if !yes(p, "trusted") {
                                                 tr("Требуется сопряжение", "Pairing required")
                                             } else if yes(p, "online") {
-                                                tr("В сети", "Online")
+                                                if s(p, "route").is_empty() {
+                                                    tr("В сети", "Online")
+                                                } else {
+                                                    s(p, "route")
+                                                }
                                             } else {
                                                 tr("Сопряжено", "Paired")
                                             };
@@ -989,7 +1004,8 @@ impl App {
                             if ty=="started" {
                                 ui.label(tr("Ожидаем подтверждения","Waiting for approval"));
                             } else {
-                                ui.strong(format!("{} %",if done<n {(ratio*100.).floor().min(99.) as u32}else{100}));
+                                if !s(&v,"route").is_empty(){ui.label(s(&v,"route"));}
+ ui.strong(format!("{} %",if done<n {(ratio*100.).floor().min(99.) as u32}else{100}));
                                 ui.label(local_format!("{} из {}  ·  {}/с","{} of {}  ·  {}/s",amount(done),amount(n),amount(speed)));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
@@ -1015,7 +1031,7 @@ impl App {
             "connect" => (
                 tr("Переключить сеть?","Switch networks?"),
                 local_format!(
-                    "{}\n\nАктивные передачи прервутся. В локальной сети включатся обнаружение и приём запросов. Используйте только доверенную сеть.","{}\n\nActive transfers will stop. On a LAN, discovery and incoming requests will be enabled. Only use a trusted network.",
+                    "{}\n\nАктивные передачи прервутся. В режиме Авто TailShare запомнит выбранную сеть Windows и будет показывать в ней имя и отпечаток профиля TailShare. Используйте только доверенную сеть.","{}\n\nActive transfers will stop. Auto remembers this Windows network and shares your name and TailShare fingerprint on it. Only use a trusted network.",
                     if s(&cmd, "ip").is_empty() { "Tailscale" } else { s(&cmd, "ip") }
                 ),
             ),
@@ -1097,7 +1113,7 @@ impl eframe::App for App {
                 activity,
                 percent: transfer_percent(&self.active),
                 web: self.web,
-                tailscale: self.network == "Tailscale",
+                tailscale: self.network.starts_with("Tailscale"),
             });
         }
         self.material.sync(ctx);
@@ -1160,7 +1176,7 @@ impl eframe::App for App {
                         ui.horizontal_wrapped(|ui| {
                             section(ui,"\u{e774}",tr("Веб-интерфейс","Web UI"));
                             ui.colored_label(if self.web { c.accent } else { c.muted }, if self.web { tr("Работает","Running") } else { tr("Выключен","Off") });
-                            if ui.add_enabled(self.network == "Tailscale", Button::new(tr("Открыть в браузере","Open in browser"))).clicked() {
+                            if ui.add_enabled(self.network.starts_with("Tailscale"), Button::new(tr("Открыть в браузере","Open in browser"))).clicked() {
                                 self.send(json!({"cmd":"web-open"}));
                             }
                             if self.web && ui.button(tr("Остановить","Stop")).clicked() {

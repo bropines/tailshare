@@ -18,7 +18,7 @@ import (
 	"github.com/bropines/tailshare/lan"
 )
 
-// The session owns exactly one listener and one trust store. Network changes
+// Each session owns a single trust store and engine. Manual network changes
 // tear down the old session, including its pending decisions and transfers.
 type guiSession struct {
 	prefs                   settings
@@ -29,6 +29,7 @@ type guiSession struct {
 	listener                net.Listener
 	pins                    *pinStore
 	local                   *lan.Adapter
+	auto                    *autoMode
 	network                 network
 	id, fp, ip, name, inbox string
 }
@@ -51,6 +52,10 @@ func (s *guiSession) close() {
 // Called off the UI thread. The event sink never waits for the UI, even if a
 // common dialog has its own nested message loop or the desktop is locked.
 func startSession(ctx context.Context, api localAPI, ip string, listen func(string, string) (net.Listener, error), emit func(tailshare.Event) bool, failed func(error)) (*guiSession, error) {
+	return startListedSession(ctx, api, ip, nil, listen, emit, failed)
+}
+
+func startListedSession(ctx context.Context, api localAPI, ip string, listed map[string]string, listen func(string, string) (net.Listener, error), emit func(tailshare.Event) bool, failed func(error)) (*guiSession, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	s := &guiSession{ctx: ctx, stop: cancel, ip: ip}
 	ready := false
@@ -62,7 +67,7 @@ func startSession(ctx context.Context, api localAPI, ip string, listen func(stri
 	var profile string
 	var err error
 	var cfg tailshare.Config
-	if ip == "" {
+	if ip == "" || ip == "resume" || strings.HasPrefix(ip, "auto:") {
 		timeout, done := context.WithTimeout(ctx, 5*time.Second)
 		st, err := api.Status(timeout)
 		done()
@@ -126,12 +131,62 @@ func startSession(ctx context.Context, api localAPI, ip string, listen func(stri
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if ip == "resume" {
+		ip = ""
+		if s.prefs.AutoNetwork != "" {
+			ip = "auto:"
+		}
+		s.ip = ip
+	}
+	if addr, ok := strings.CutPrefix(ip, "auto:"); ok {
+		approved := s.prefs.AutoNetwork
+		if addr != "" {
+			currentIDs := trustedCandidates()
+			if !slices.Contains(autoAddresses(currentIDs), addr) {
+				return nil, errors.New("invalid Auto LAN address")
+			}
+			approved = currentIDs[addr]
+			if persistentAuto && (approved == "" || listed[addr] != approved) {
+				return nil, errors.New("unknown Windows network")
+			}
+		} else if approved == "" {
+			return nil, errors.New("no trusted network")
+		}
+		m := &autoMode{s: s, selected: addr, networkID: approved, changed: make(chan struct{}, 1)}
+		s.auto = m
+		cfg.Dial, cfg.Identify, cfg.ValidateReuse = m.dial, m.identify, m.reuse
+		cfg.OnRoute = m.record
+		original := listen
+		listen = func(proto, addr string) (net.Listener, error) {
+			ts, err := original(proto, addr)
+			if err != nil {
+				return nil, err
+			}
+			return newDual(ctx, ts), nil
+		}
+	}
 	s.listener, s.engine, err = listenAndOpen(s.network, s.local, listen, cfg)
 	if err != nil {
 		return nil, err
 	}
 	l := s.listener
+	if persistentAuto && listed != nil && s.local == nil {
+		wanted := ""
+		if s.auto != nil {
+			wanted = s.auto.networkID
+			s.ip = "auto:"
+		}
+		if s.prefs.AutoNetwork != wanted {
+			s.prefs.AutoNetwork = wanted
+			if err := s.prefs.save(dir); err != nil {
+				return nil, err
+			}
+		}
+	}
 	ready = true
+	if s.auto != nil {
+		go s.auto.watch(l.(*dualListener))
+	}
 	go func() {
 		defer l.Close()
 		err := s.engine.Serve(l)

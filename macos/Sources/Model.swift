@@ -34,6 +34,7 @@ final class Model: ObservableObject {
         }
     }
     @Published var page: Page? = .send
+    @Published var autoIPs = [String]()
     @Published var ips = [String]()
     @Published var peers = [Peer]()
     @Published var route = ""
@@ -222,7 +223,10 @@ final class Model: ObservableObject {
             refreshShared()
         }
         switch event.type {
-        case "interfaces": ips = event.ips ?? []
+        case "interfaces":
+            ips = event.ips ?? []
+            autoIPs = event.auto ?? []
+        case "auto-state": if event.ip?.isEmpty == true { route = "" }
         case "disconnected":
             clearSession()
             note = Notice("Connection closed", "Соединение закрыто")
@@ -297,7 +301,7 @@ final class Model: ObservableObject {
     }
 
     func changeNetwork(_ ip: String) {
-        let description = ip.isEmpty ? L("Use the installed Tailscale client.", "Использовать установленный Tailscale.") :
+        let description = ip.hasPrefix("auto:") ? L("Auto prefers LAN and keeps Tailscale. This subnet will see the device name and profile fingerprint.", "Авто предпочитает LAN и сохраняет Tailscale. В подсети будут видны имя и отпечаток профиля.") : ip.isEmpty ? L("Use the installed Tailscale client.", "Использовать установленный Tailscale.") :
             L("Devices on the \(ip) subnet will see your name and LAN fingerprint. Transfers use TCP 28116 and discovery uses UDP 28117.", "Соседям в подсети \(ip) будут доступны имя и отпечаток LAN. Приём по TCP 28116, обнаружение по UDP 28117.")
         if confirm(L("Connect to this network?", "Подключиться к сети?"), description + L("\nCurrent transfers will stop and your draft will be cleared.", "\nТекущие передачи прервутся, черновик будет очищен."), L("Connect", "Подключиться")) {
             connect(ip)

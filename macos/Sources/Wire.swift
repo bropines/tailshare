@@ -10,6 +10,7 @@ struct Peer: Decodable, Identifiable {
     let name: String
     let trusted: Bool
     let online: Bool
+    var route: String? = nil
     let fp: String?
     var display: String { name.isEmpty ? id : name }
     var usable: Bool { trusted && (fp?.count == 64) }
@@ -17,7 +18,8 @@ struct Peer: Decodable, Identifiable {
 
 struct Message: Decodable {
     let type: String
-    var ips: [String]?
+    var ips, auto: [String]?
+    var route: String?
     var peers: [Peer]?
     var id, peer, kind, value, name, fp, ip, qr, message, messageEn: String?
     var total, done, count, speed, eta, quota, rate: Int64?
@@ -26,7 +28,7 @@ struct Message: Decodable {
     var request: UUID?
 
     enum CodingKeys: String, CodingKey {
-        case type, ips, peers, id, peer, kind, value, name, fp, ip, qr, message, messageEn, total, done, outgoing, count, speed, eta, quota, rate
+        case type, ips, auto, route, peers, id, peer, kind, value, name, fp, ip, qr, message, messageEn, total, done, outgoing, count, speed, eta, quota, rate
         case request
         case node = "self"
     }
@@ -199,6 +201,7 @@ struct Transfer: Identifiable {
     let name: String
     let total: Int64
     var value: String?
+    var route: String?
     var done, speed, eta, count: Int64?
     var accepted = false
 
@@ -211,6 +214,7 @@ struct Transfer: Identifiable {
         self.total = max(0, event.total ?? 0)
         self.count = event.count
         self.done = event.type == "progress" ? event.done.map { min(max(0, $0), max(0, event.total ?? 0)) } : nil
+        self.route = event.route
         self.speed = event.speed
         self.eta = event.eta
         if event.type == "received" { value = event.value }
@@ -232,6 +236,7 @@ struct Transfer: Identifiable {
         } else {
             parts.append(totalLabel)
         }
+        if let route { parts.append(route) }
         if !verifying, let speed, speed > 0 {
             parts.append(byteLabel(speed) + L("/s", "/с"))
         }
@@ -319,6 +324,7 @@ struct Inbox {
                 pending[index].accepted = true
                 let total = pending[index].total
                 pending[index].done = event.done.map { min(max(0, $0), total) }
+                pending[index].route = event.route
                 pending[index].speed = event.speed
                 pending[index].eta = event.eta
             }

@@ -37,8 +37,12 @@ type Config struct {
 	Dial func(context.Context, string) (net.Conn, error)
 	// ValidateReuse opts into outgoing connection reuse for one accepted v2 job.
 	// Recheck local profile and peer policy before every subsequent PUT.
-	// A nil hook keeps fresh connections. Never read or write the connection.
+	// Return net.ErrClosed only for a retired transport. Other errors revoke reuse
+	// and fail the transfer. A nil hook keeps fresh connections. Never read or write the connection.
 	ValidateReuse func(context.Context, string, net.Conn) error
+	// OnRoute optionally observes authenticated non-probe requests. The callback
+	// must return promptly and must not read, write, close or retain the socket.
+	OnRoute func(peerID string, conn net.Conn, outgoing bool)
 	// Pin returns the trusted SHA256 leaf certificate digest in lowercase hex, or empty.
 	Pin func(peerID string) string
 	// Event must return promptly and must not call back into Engine synchronously.

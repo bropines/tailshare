@@ -11,10 +11,11 @@ import (
 )
 
 type settings struct {
-	Quota   int64             `json:"quota"`
-	Rate    int64             `json:"rate"`
-	Streams int               `json:"streams,omitempty"`
-	Apps    map[string]string `json:"apps,omitempty"`
+	AutoNetwork string            `json:"autoNetwork,omitempty"`
+	Quota       int64             `json:"quota"`
+	Rate        int64             `json:"rate"`
+	Streams     int               `json:"streams,omitempty"`
+	Apps        map[string]string `json:"apps,omitempty"`
 }
 
 func (s settings) validate() error {

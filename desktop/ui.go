@@ -56,6 +56,7 @@ type uiUpdate struct {
 	completed *outgoing
 	err       error
 	warning   bool
+	refresh   bool
 }
 
 func runUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer) error {
@@ -119,7 +120,14 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		}
 	}
 	status := func(s string) { write(uiMsg{"type": "status", "message": s}) }
-	interfaces := func() { write(uiMsg{"type": "interfaces", "ips": append([]string{}, lan.Addresses()...)}) }
+	var listed map[string]string
+	interfaces := func() {
+		listed = trustedCandidates()
+		if listed == nil {
+			listed = map[string]string{}
+		}
+		write(uiMsg{"type": "interfaces", "ips": append([]string{}, lan.Addresses()...), "auto": autoAddresses(listed)})
+	}
 	var s *guiSession
 	var q scheduler
 	var mailbox chan uiUpdate
@@ -162,7 +170,18 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		}
 		rows := []uiMsg{}
 		for _, p := range all {
-			rows = append(rows, uiMsg{"id": p.id, "name": cleanLabel(p.name), "online": p.online, "trusted": p.trusted, "fp": s.pins.get(p.id)})
+			row := uiMsg{"id": p.id, "name": cleanLabel(p.name), "online": p.online, "trusted": p.trusted, "fp": s.pins.get(p.id)}
+			if s.auto != nil {
+				row["route"] = "Tailscale"
+				if s.auto.route(p.id) != "" {
+					row["online"] = true
+					row["route"] = "LAN"
+					if p.online {
+						row["route"] = "LAN + Tailscale"
+					}
+				}
+			}
+			rows = append(rows, row)
 		}
 		if hosted && hostRecipients != nil {
 			hostRecipients(s, rows)
@@ -186,7 +205,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				return false
 			}
 		}
-		next, err := startSession(sessionCtx, api, ip, listen, func(e tailshare.Event) bool { return post(uiUpdate{e: e}) }, func(e error) { post(uiUpdate{err: e}) })
+		next, err := startListedSession(sessionCtx, api, ip, listed, listen, func(e tailshare.Event) bool { return post(uiUpdate{e: e}) }, func(e error) { post(uiUpdate{err: e}) })
 		if err != nil {
 			drop()
 			return err
@@ -202,7 +221,25 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				}
 			})
 		}
-		png, err := pairingPNG(s.id, s.fp, s.ip)
+		pairIP := s.ip
+		if s.auto != nil {
+			pairIP = ""
+			workers.Go(func() {
+				for {
+					select {
+					case <-next.ctx.Done():
+						return
+					case <-next.auto.changed:
+						select {
+						case ch <- uiUpdate{refresh: true}:
+						case <-next.ctx.Done():
+							return
+						}
+					}
+				}
+			})
+		}
+		png, err := pairingPNG(s.id, s.fp, pairIP)
 		if err != nil {
 			closeSession()
 			return err
@@ -336,7 +373,11 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 					e.Type = "cancelled"
 				}
 				history.update(e)
-				write(eventMessage(e))
+				m := eventMessage(e)
+				if s.auto != nil {
+					m["route"] = s.auto.actual(e.PeerID, e.Outgoing)
+				}
+				write(m)
 				return nil
 			}
 			return tailshare.ErrOffer
@@ -535,6 +576,11 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				write(correlated(c.Request, uiMsg{"type": "error", "message": err.Error()}))
 			}
 		case u := <-mailbox:
+			if u.refresh {
+				write(uiMsg{"type": "auto-state", "ip": s.auto.address()})
+				report(peers())
+				continue
+			}
 			if u.completed != nil {
 				q.finishJob(u.completed)
 				message := ""
@@ -565,7 +611,11 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				continue
 			}
 			history.update(e)
-			write(eventMessage(e))
+			m := eventMessage(e)
+			if s.auto != nil {
+				m["route"] = s.auto.actual(e.PeerID, e.Outgoing)
+			}
+			write(m)
 		}
 	}
 }
