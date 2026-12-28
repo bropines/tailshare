@@ -13,7 +13,9 @@ New-Item $app -ItemType Directory -Force | Out-Null
 try {
     $exe = Join-Path $app 'tailshare.exe'
     Set-Content $exe 'unmanaged'
+    Set-Content "$app\unins000.dat" 'unrelated uninstaller'
     Invoke-SetupCheck $setup $false
+    Remove-Item -LiteralPath "$app\unins000.dat"
     if ((Get-Content $exe) -ne 'unmanaged') { throw 'Overwrote portable app' }
     Remove-Item -LiteralPath $exe
     Invoke-SetupCheck $setup $true

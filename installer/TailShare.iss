@@ -56,6 +56,7 @@ en.Explorer=Add TailShare to File Explorer and Send to
 ru.Explorer=Добавить TailShare в Проводник и меню «Отправить»
 
 [Files]
+Source: "TailShare.install.ini"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\tailshare.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\tailshare-ui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "TailShare.ico"; DestDir: "{app}"; Flags: ignoreversion
@@ -100,8 +101,10 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if (FileExists(ExpandConstant('{app}\tailshare.exe')) or FileExists(ExpandConstant('{app}\tailshare-ui.exe')))
-     and not FileExists(ExpandConstant('{app}\unins000.dat')) then
+  if (FileExists(ExpandConstant('{app}\tailshare.exe')) or FileExists(ExpandConstant('{app}\tailshare-ui.exe'))
+     or FileExists(ExpandConstant('{app}\TailShare.install.ini')) or FileExists(ExpandConstant('{app}\TailShare.ico')))
+     and (GetIniString('Install', 'ID', '', ExpandConstant('{app}\TailShare.install.ini')) <>
+          'CAF61709-BE8E-4F60-878F-FA96CB27D251') then
     Result := CustomMessage('Occupied')
   else if Running then Result := CustomMessage('CloseApp');
 end;

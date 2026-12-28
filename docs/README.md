@@ -1,4 +1,5 @@
 # Документация TailShare
+[Установка](install.md) · [Подготовка релиза](release.md)
 
 [На главную](../README.md) · [Примеры](../examples/README.md) · [Как проверить изменения](../CONTRIBUTING.md)
 

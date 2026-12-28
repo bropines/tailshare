@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [review/desktop-installers-mtu]
-    paths: ['macos/**', 'installer/**', '.github/workflows/macos-check.yml']
+    paths: ['macos/**', 'installer/build-macos.sh', 'installer/install.sh', 'installer/prepare.py', '.github/workflows/macos-check.yml']
 permissions:
   contents: read
 jobs:
