@@ -87,7 +87,7 @@ from gi.repository import Gtk, Adw
 assert Gtk.get_minor_version() >= 10 and Adw.get_minor_version() >= 5' || fail 'Install PyGObject, GTK 4.10+ and libadwaita 1.5+ first.'
     tar -xzf "$stage/archive" -C "$stage" --no-same-owner
     src="$stage/$stem"
-    [ -x "$src/tailshare" ] && [ -f "$src/tailshare.py" ] && [ -f "$src/file_manager.py" ] || fail 'Incomplete GNOME bundle'
+    [ -x "$src/tailshare" ] && [ -f "$src/tailshare.py" ] && [ -f "$src/file_manager.py" ] && [ -f "$src/tailshare_i18n.py" ] || fail 'Incomplete GNOME bundle'
     printf '%s\n' io.github.bropines.tailshare >"$src/.tailshare-install"
     mkdir -p "$HOME/.local/bin"
     if exists "$link"; then ours || fail "Refusing to replace $link"; fi

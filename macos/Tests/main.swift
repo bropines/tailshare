@@ -3,6 +3,48 @@ import Foundation
 func decode(_ json: String) -> Message {
     return try! JSONDecoder().decode(Message.self, from: Data(json.utf8))
 }
+
+func testLanguage() {
+    let suite = "io.github.bropines.tailshare.tests." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    precondition(Language.read(from: defaults) == .system)
+    for choice in Language.allCases {
+        choice.save(to: defaults)
+        precondition(Language.read(from: defaults) == choice)
+    }
+    precondition(Language.system.resolved("ru-RU") == .ru)
+    precondition(Language.system.resolved("RU_BY") == .ru)
+    precondition(Language.system.resolved("fr-FR") == .en)
+    precondition(Language.system.resolved(nil) == .en)
+    precondition(Language.en.resolved("ru") == .en && Language.ru.resolved("en") == .ru)
+    Language.current = .ru
+    let paired = decode(#"{"type":"status","message":"Готово","messageEn":"Ready"}"#)
+    let received = decode(#"{"type":"received","id":"1","peer":"Desk","kind":"text","value":"Отправить"}"#)
+    let file = Transfer(decode(#"{"type":"offer","id":"f","peer":"Desk","kind":"file","name":"Фото.mov","total":1000000}"#))!
+    let result = SendResult(Transfer(received)!, message: "rejected")
+    let liveNotice = paired.notice
+    let sizeRU = byteLabel(1_000_000)
+    precondition(liveNotice.text == "Готово" && result.label == "Текст")
+    precondition(result.error == "Получатель отклонил запрос")
+    precondition(file.details.contains("Видео"))
+    Language.current = .en
+    precondition(liveNotice.text == "Ready" && paired.message == "Готово")
+    precondition(result.label == "Text" && result.error == "The recipient declined the request")
+    precondition(file.label == "Фото.mov" && file.details.contains("Video"))
+    precondition(byteLabel(1_000_000) != sizeRU)
+    precondition(Transfer(received)?.value == "Отправить")
+    precondition(MenuStatus(Inbox(), connected: true).title == "Ready to share")
+    precondition(decode(#"{"type":"status","message":"Файл сохранён"}"#).notice.text == "File saved")
+    precondition(decode(#"{"type":"error","message":"busy"}"#).notice.text == "Device busy. Try again later.")
+    let conflict = decode(#"{"type":"error","message":"pin conflict, unpin first","messageEn":"pin conflict, unpin first"}"#)
+    precondition(conflict.notice.text.contains("Revoke"))
+    precondition(SharedDraft(.text, bytes: Data("Поделиться".utf8))!.preview == "Поделиться")
+    Language.current = .ru
+    precondition(conflict.notice.text.contains("отзовите"))
+}
+testLanguage()
+print("PASS: language preferences, EN/RU live updates and unchanged payloads")
 let ready = decode(#"{"type":"ready","self":"phone","ip":"","qr":"png","fp":"abcd"}"#)
 precondition(ready.node == "phone")
 let peers = decode(#"{"type":"peers","peers":[{"id":"test","name":"Demo","trusted":false,"online":true,"fp":""}]}"#)

@@ -3,23 +3,24 @@ import UniformTypeIdentifiers
 
 @objc(ShareViewController)
 final class ShareViewController: NSViewController {
-    private let preview = NSTextField(wrappingLabelWithString: "Загрузка…")
-    private let save = NSButton(title: "Сохранить в TailShare", target: nil, action: nil)
+    private lazy var preview = NSTextField(wrappingLabelWithString: L("Loading…", "Загрузка…"))
+    private lazy var save = NSButton(title: L("Save to TailShare", "Сохранить в TailShare"), target: nil, action: nil)
     private var draft: SharedDraft?
     private var started = false
     private var closed = false
 
     override func loadView() {
-        let title = NSTextField(labelWithString: "Новый черновик TailShare")
+        Language.current = Language.read()
+        let title = NSTextField(labelWithString: L("New TailShare Draft", "Новый черновик TailShare"))
         title.font = .boldSystemFont(ofSize: 16)
         preview.maximumNumberOfLines = 5
         preview.lineBreakMode = .byTruncatingMiddle
-        let hint = NSTextField(wrappingLabelWithString: "Затем откройте TailShare, выберите устройство и подтвердите отправку. Черновик доступен один час.")
+        let hint = NSTextField(wrappingLabelWithString: L("Open TailShare, choose a device and confirm sending. The draft is available for one hour.", "Затем откройте TailShare, выберите устройство и подтвердите отправку. Черновик доступен один час."))
         hint.textColor = .secondaryLabelColor
         save.target = self
         save.action = #selector(commit)
         save.isEnabled = false
-        let cancel = NSButton(title: "Отмена", target: self, action: #selector(dismissShare))
+        let cancel = NSButton(title: L("Cancel", "Отмена"), target: self, action: #selector(dismissShare))
         cancel.keyEquivalent = "\u{1b}"
         let buttons = NSStackView(views: [cancel, save])
         let content = NSStackView(views: [title, preview, hint, buttons])
@@ -47,7 +48,7 @@ final class ShareViewController: NSViewController {
     private func display(_ value: SharedDraft?) {
         guard !closed else { return }
         draft = value
-        preview.stringValue = value?.preview ?? "Выберите один текст до 64 КиБ, веб-ссылку, фото или файл до 16 МиБ. Для папок и больших файлов используйте Finder."
+        preview.stringValue = value?.preview ?? L("Choose one text item up to 64 KiB, a web link, a photo or a file up to 16 MiB. Use Finder for folders or larger files.", "Выберите один текст до 64 КиБ, веб-ссылку, фото или файл до 16 МиБ. Для папок и больших файлов используйте Finder.")
         save.isEnabled = value != nil
     }
 
@@ -113,7 +114,7 @@ final class ShareViewController: NSViewController {
             closed = true
             extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
         } catch {
-            preview.stringValue = "Не удалось сохранить черновик. Откройте TailShare, проверьте доступ к общей папке и освободите место для новых черновиков."
+            preview.stringValue = L("Couldn’t save the draft. Open TailShare, check access to the shared folder and free up space for new drafts.", "Не удалось сохранить черновик. Откройте TailShare, проверьте доступ к общей папке и освободите место для новых черновиков.")
             save.isEnabled = false
         }
     }

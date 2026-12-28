@@ -3,6 +3,78 @@ const token = location.hash.slice(1);
 history.replaceState(null, '', '/');
 const el = id => document.getElementById(id);
 let peers = [], last = '', busy = false, epoch = 0, timer;
+const messages = {
+  title: ['TailShare · Share', 'TailShare · Обмен'],
+  local: ['Local session', 'Локальный сеанс'],
+  language: ['Language', 'Язык'],
+  auto: ['System', 'Как в системе'],
+  send: ['Send', 'Отправить'],
+  trusted: ['Trusted device', 'Доверенное устройство'],
+  pair: ['Pair devices in the TailShare app.', 'Сопряжение доступно в приложении TailShare.'],
+  kind: ['Type', 'Тип'],
+  text: ['Text', 'Текст'],
+  link: ['Link', 'Ссылка'],
+  message: ['Message', 'Сообщение'],
+  review: ['Review and send', 'Проверить и отправить'],
+  inbox: ['Incoming', 'Входящие'],
+  received: ['Received', 'Получено'],
+  privacy: ['Keep this address private. Anyone with the full link can use this session to exchange text and links.',
+            'Не публикуйте этот адрес. Любой, у кого есть полная ссылка, может обмениваться текстом и ссылками в этом сеансе.'],
+  placeholder: ['Type or paste text', 'Напишите или вставьте текст'],
+  missing: ['Open the full address provided by TailShare.', 'Откройте полный адрес из TailShare.'],
+  expired: ['Session unavailable. Open a new link from TailShare.', 'Сеанс недоступен. Откройте новый адрес из TailShare.'],
+  invalid: ['Check the recipient, message type and size.', 'Проверьте получателя, тип и размер сообщения.'],
+  network: ['Connection lost', 'Связь прервана'],
+  hidden: ['Content hidden', 'Содержимое скрыто'],
+  sharing: ['Share over Tailscale', 'Обмен через Tailscale'],
+  starting: ['Getting ready…', 'Подготовка…'],
+  host: ['Connect in the TailShare app', 'Подключитесь в приложении TailShare'],
+  tailscale: ['Connect to Tailscale', 'Подключитесь к Tailscale'],
+  refresh: ['Refresh devices', 'Обновить устройства'],
+  connect: ['Connect', 'Подключиться'],
+  select: ['Choose a recipient', 'Выберите получателя'],
+  offline: ['offline', 'офлайн'],
+  noOffers: ['No incoming requests', 'Нет запросов на приём'],
+  appOnly: ['Available in the app only', 'Доступно только в приложении'],
+  bytes: ['B', 'Б'],
+  accept: ['Accept', 'Принять'],
+  reject: ['Decline', 'Отклонить'],
+  noMessages: ['Received messages will appear here', 'Принятые сообщения появятся здесь'],
+  confirm: ['Send this message to ', 'Отправить сообщение устройству '],
+  connected: ['Connected', 'Подключено'],
+  disconnected: ['Disconnected', 'Отключено'],
+  unsupported: ['The web interface requires Tailscale.', 'Веб-интерфейс доступен только в Tailscale.'],
+  failed: ['Check your connection and verify that the device is trusted.', 'Проверьте подключение и доверие к устройству.'],
+  sent: ['Request sent', 'Запрос отправлен'],
+  delivered: ['Delivered', 'Доставлено'],
+  sending: ['Sending…', 'Отправка…']
+};
+let language, notice = 'starting';
+const tr = key => messages[key][language === 'ru' ? 1 : 0];
+function localize() {
+  const choice = el('language').value;
+  language = choice === 'auto' ? (/^ru(-|$)/i.test(navigator.language) ? 'ru' : 'en') : choice;
+  document.documentElement.lang = language;
+  for (const item of document.querySelectorAll('[data-i18n]')) item.textContent = tr(item.dataset.i18n);
+  el('value').placeholder = tr('placeholder');
+  if (last) render(JSON.parse(last));
+  else {
+    el('node').textContent = tr('sharing');
+    el('status').textContent = tr(notice);
+    el('connect').textContent = tr('connect');
+  }
+}
+try {
+  const saved = localStorage.getItem('tailshare.language');
+  if (saved === 'en' || saved === 'ru') el('language').value = saved;
+} catch { /* Storage is optional. Never persist data from the session. */ }
+el('language').onchange = () => {
+  try { localStorage.setItem('tailshare.language', el('language').value); } catch {}
+  localize();
+};
+window.addEventListener('languagechange', localize);
+localize();
+
 function text(parent, tag, value) {
   const item = document.createElement(tag);
   item.textContent = value;
@@ -10,50 +82,48 @@ function text(parent, tag, value) {
   return item;
 }
 async function request(data) {
-  if (!token) throw new Error('Откройте полный адрес из TailShare.');
+  if (!token) throw new Error('missing');
   const response = await fetch('/api', {
     method:'POST', signal: AbortSignal.timeout(8000), credentials:'omit', mode:'same-origin', redirect:'error',
     headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
     body:JSON.stringify(data)
   });
-  if (!response.ok) throw new Error(response.status === 403 ?
-    'Сеанс недоступен. Откройте новый адрес из TailShare.' :
-    'Действие недоступно. Проверьте получателя, тип и размер сообщения.');
+  if (!response.ok) throw new Error(response.status === 403 ? 'expired' : 'invalid');
   if (data.Cmd === 'state') return response.json();
 }
 function render(s) {
-  el('node').textContent = s.Self || 'Обмен через Tailscale';
-  el('status').textContent = s.Status || (s.Hosted ? 'Подключитесь в приложении TailShare' : 'Подключитесь к Tailscale');
+  el('node').textContent = s.Self || tr('sharing');
+  el('status').textContent = tr(s.Status || (s.Hosted ? 'host' : 'tailscale'));
   el('connect').disabled = s.Hosted && !s.Self;
-  el('connect').textContent = s.Self ? 'Обновить устройства' : 'Подключиться';
+  el('connect').textContent = s.Self ? tr('refresh') : tr('connect');
   el('connect').onclick = () => action({Cmd:s.Self ? 'peers' : 'connect'});
   const selected = el('peer').value;
   peers = s.Peers || [];
-  el('peer').replaceChildren(new Option('Выберите получателя',''));
+  el('peer').replaceChildren(new Option(tr('select'),''));
   for (const p of peers) {
-    el('peer').add(new Option(p.Name+' · '+p.ID+(p.Online?'':' · офлайн'),p.ID));
+    el('peer').add(new Option(p.Name+' · '+p.ID+(p.Online?'':' · '+tr('offline')),p.ID));
   }
   el('peer').value = selected;
   el('empty').hidden = peers.length > 0;
   update();
   const panel = el('offers');
   panel.replaceChildren();
-  if (!s.Offers?.length) text(panel,'p','Нет запросов на приём');
+  if (!s.Offers?.length) text(panel,'p',tr('noOffers'));
   for (const offer of s.Offers || []) {
     const row = text(panel,'article','');
     text(row,'strong',offer.Peer);
-    const kind = offer.Kind === 'text' ? 'Текст' : offer.Kind === 'link' ? 'Ссылка' : '';
-    text(row,'p',(kind || 'Доступно только в приложении')+' · '+offer.Total+' Б');
+    const kind = offer.Kind === 'text' ? tr('text') : offer.Kind === 'link' ? tr('link') : '';
+    text(row,'p',(kind || tr('appOnly'))+' · '+offer.Total+' '+tr('bytes'));
     const buttons = text(row,'div','');
     buttons.className = 'buttons';
-    if (kind) text(buttons,'button','Принять').onclick = () => action({Cmd:'accept',ID:offer.ID});
-    const reject = text(buttons,'button','Отклонить');
+    if (kind) text(buttons,'button',tr('accept')).onclick = () => action({Cmd:'accept',ID:offer.ID});
+    const reject = text(buttons,'button',tr('reject'));
     reject.className = 'secondary';
     reject.onclick = () => action({Cmd:'reject',ID:offer.ID});
   }
   const received = el('received');
   received.replaceChildren();
-  if (!s.Received?.length) text(received,'p','Принятые сообщения появятся здесь');
+  if (!s.Received?.length) text(received,'p',tr('noMessages'));
   for (const message of s.Received || []) {
     const row = text(received,'article','');
     text(row,'strong',message.Peer);
@@ -70,8 +140,10 @@ function redact(message) {
   last='';
   peers=[];
   for (const id of ['peer','offers','received']) el(id).replaceChildren();
-  el('node').textContent='Обмен через Tailscale';
-  el('status').textContent=message;
+  el('node').textContent=tr('sharing');
+  notice = ['missing','expired','invalid','hidden','network'].includes(message) ? message : 'network';
+  el('status').textContent=tr(notice);
+  el('connect').textContent=tr('connect');
   el('send').disabled=el('connect').disabled=true;
   el('connect').onclick=null;
 }
@@ -104,7 +176,7 @@ el('send').onclick = () => {
   const peer = peers.find(p=>p.ID===el('peer').value);
   if (!peer || busy) return;
   const value = el('value').value;
-  if (confirm('Отправить сообщение устройству '+peer.ID+'?\n\n'+peer.Name+'\nSHA-256 '+peer.FP)) {
+  if (confirm(tr('confirm')+peer.ID+'?\n\n'+peer.Name+'\nSHA-256 '+peer.FP)) {
     action({Cmd:el('kind').value,ID:peer.ID,FP:peer.FP,Value:value,Confirm:true});
   }
 };
@@ -122,10 +194,10 @@ async function refresh() {
   }
   schedule();
 }
-function pause() {redact('Содержимое скрыто');}
+function pause() {redact('hidden');}
 document.addEventListener('visibilitychange',()=>document.hidden ? pause() : refresh());
 window.addEventListener('pagehide',pause);
 window.addEventListener('pageshow',refresh);
-window.addEventListener('offline',()=>{redact('Связь прервана');schedule();});
+window.addEventListener('offline',()=>{redact('network');schedule();});
 window.addEventListener('online',refresh);
 refresh();

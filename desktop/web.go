@@ -183,7 +183,7 @@ func (w *webSession) apply(e webEvent) {
 	defer w.mu.Unlock()
 	s := &w.state
 	if strings.HasPrefix(e.Self, "lan:") {
-		*s = webState{Status: "Веб-интерфейс доступен только в Tailscale"}
+		*s = webState{Status: "unsupported"}
 		return
 	}
 	if e.Type != "ready" && e.Type != "disconnected" && e.Type != "error" && (s.Self == "" || strings.HasPrefix(e.Peer, "lan:")) {
@@ -191,9 +191,9 @@ func (w *webSession) apply(e webEvent) {
 	}
 	switch e.Type {
 	case "ready":
-		*s = webState{Self: e.Self, Status: "Подключено"}
+		*s = webState{Self: e.Self, Status: "connected"}
 	case "disconnected":
-		*s = webState{Status: "Отключено"}
+		*s = webState{Status: "disconnected"}
 	case "peers":
 		s.Peers = nil
 		for _, p := range e.Peers {
@@ -202,10 +202,13 @@ func (w *webSession) apply(e webEvent) {
 			}
 		}
 	case "error":
-		s.Status = "Не удалось выполнить действие. Проверьте подключение и доверие к устройству."
+		s.Status = "failed"
 	case "status":
-		if e.Message == "Доставлено" || e.Message == "Отправка…" {
-			s.Status = e.Message
+		switch e.Message {
+		case "Доставлено":
+			s.Status = "delivered"
+		case "Отправка…":
+			s.Status = "sending"
 		}
 	case "offer":
 		if len(s.Offers) < 128 {
@@ -332,7 +335,7 @@ func (w *webSession) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	}
 	status := http.StatusAccepted
 	if w.submit != nil && w.submit(c) {
-		w.state.Status = "Запрос отправлен"
+		w.state.Status = "sent"
 	} else {
 		status = http.StatusTooManyRequests
 	}

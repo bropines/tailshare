@@ -3,11 +3,17 @@ import AppKit
 import UniformTypeIdentifiers
 import ImageIO
 
-enum Page: String, CaseIterable {
-    case send = "Отправить"
-    case inbox = "Входящие"
-    case pair = "Сопряжение"
-    case network = "Сеть"
+enum Page: Hashable, CaseIterable {
+    case send, inbox, pair, network
+
+    var title: String {
+        switch self {
+        case .send: return L("Send", "Отправить")
+        case .inbox: return L("Inbox", "Входящие")
+        case .pair: return L("Pairing", "Сопряжение")
+        case .network: return L("Network", "Сеть")
+        }
+    }
 
     var icon: String {
         switch self {
@@ -21,6 +27,12 @@ enum Page: String, CaseIterable {
 
 @MainActor
 final class Model: ObservableObject {
+    @Published var language = Language.current {
+        didSet {
+            Language.current = language
+            language.save()
+        }
+    }
     @Published var page: Page? = .send
     @Published var ips = [String]()
     @Published var peers = [Peer]()
@@ -39,7 +51,7 @@ final class Model: ObservableObject {
     @Published var sharedDraft: SharedDraft?
     @Published var sharedIDs = [UUID]()
     private var submissions = ShareSubmissions()
-    @Published var note = "Подключение…"
+    @Published var note = Notice("Connecting…", "Подключение…")
     @Published var failed = false
     @Published var quotaMiB = "8192"
     @Published var rateKiB = "0"
@@ -64,7 +76,7 @@ final class Model: ObservableObject {
     @discardableResult
     func send(_ command: Command) -> Bool {
         guard client?.send(command) == true else {
-            note = "Не удалось поставить команду в очередь. Проверьте размер данных и подключение."
+            note = Notice("Couldn’t queue the command. Check the data size and connection.", "Не удалось поставить команду в очередь. Проверьте размер данных и подключение.")
             failed = true
             return false
         }
@@ -78,7 +90,7 @@ final class Model: ObservableObject {
             if let draft = sharedDraft, !sharedIDs.contains(draft.id) { sharedDraft = nil }
         } catch {
             failed = true
-            note = "Черновики из меню «Поделиться» недоступны."
+            note = Notice("Drafts from the Share menu are unavailable.", "Черновики из меню «Поделиться» недоступны.")
         }
     }
 
@@ -87,7 +99,7 @@ final class Model: ObservableObject {
         guard let item = store.read(id) else {
             try? store.remove(id)
             refreshShared()
-            note = "Черновик повреждён или срок его действия истёк."
+            note = Notice("The draft is damaged or has expired.", "Черновик повреждён или срок его действия истёк.")
             failed = true
             return
         }
@@ -98,7 +110,7 @@ final class Model: ObservableObject {
     func discardShared() {
         guard let item = sharedDraft, let store = ShareStore.current else { return }
         do { try store.remove(item.id) }
-        catch { failed = true; note = "Не удалось удалить общий черновик." }
+        catch { failed = true; note = Notice("Couldn’t delete the shared draft.", "Не удалось удалить общий черновик.") }
         sharedDraft = nil
         refreshShared()
     }
@@ -106,12 +118,12 @@ final class Model: ObservableObject {
     func sendShared() {
         guard let item = sharedDraft, let peer = selected else { return }
         let current = session
-        guard confirm("Отправить на «\(peer.display)»?", "Получатель — \(peer.id)\n" + String(item.preview.prefix(256)), "Отправить"),
+        guard confirm(L("Send to “\(peer.display)”?", "Отправить на «\(peer.display)»?"), L("Recipient — \(peer.id)\n", "Получатель — \(peer.id)\n") + String(item.preview.prefix(256)), L("Send", "Отправить")),
               session == current, selected?.id == peer.id, selected?.fp == peer.fp, sharedDraft?.id == item.id else { return }
         guard let checked = ShareStore.current?.read(item.id), checked.kind == item.kind,
               checked.name == item.name, checked.bytes == item.bytes else {
             failed = true
-            note = "Срок черновика истёк или его содержимое изменилось."
+            note = Notice("The draft has expired or changed.", "Срок черновика истёк или его содержимое изменилось.")
             sharedDraft = nil
             refreshShared()
             return
@@ -123,27 +135,27 @@ final class Model: ObservableObject {
                 guard let self, self.submissions.abort(request) else { return }
                 self.refreshShared()
                 self.failed = true
-                self.note = "Сбой отправки команды. Черновик сохранён."
+                self.note = Notice("Couldn’t send the command. Your draft was saved.", "Сбой отправки команды. Черновик сохранён.")
             }
             guard client?.send(command, onFailure: writeFailed) == true else { writeFailed(); return }
             sharedDraft = nil
             sharedIDs.removeAll { $0 == item.id }
         } catch {
             failed = true
-            note = "Не удалось подготовить черновик. Проверьте содержимое и свободное место."
+            note = Notice("Couldn’t prepare the draft. Check its contents and available disk space.", "Не удалось подготовить черновик. Проверьте содержимое и свободное место.")
         }
     }
 
     func confirmFinderSelection() {
         guard let selection = finderSelection, let peer = selected else { return }
         let current = session
-        let detail = "Объектов из Finder — \(selection.urls.count), папок — \(selection.folders.count). Все папки включаются целиком.\nПолучатель — \(peer.id)"
-        guard confirm("Отправить на «\(peer.display)»?", detail, "Отправить"),
+        let detail = L("Finder items — \(selection.urls.count), including \(selection.folders.count) folders. Each folder includes all of its contents.\nRecipient — \(peer.id)", "Объектов из Finder — \(selection.urls.count), папок — \(selection.folders.count). Все папки включаются целиком.\nПолучатель — \(peer.id)")
+        guard confirm(L("Send to “\(peer.display)”?", "Отправить на «\(peer.display)»?"), detail, L("Send", "Отправить")),
               current == session, finderSelection?.id == selection.id,
               selected?.id == peer.id, selected?.fp == peer.fp else { return }
         guard let command = selection.command(for: peer) else {
             failed = true
-            note = "Выделение изменилось или стало недоступным. Выберите объекты заново."
+            note = Notice("The selection has changed or is no longer available. Select the items again.", "Выделение изменилось или стало недоступным. Выберите объекты заново.")
             return
         }
         if send(command) { finderSelection = nil }
@@ -170,7 +182,7 @@ final class Model: ObservableObject {
         clearSession()
         route = ip
         failed = false
-        note = "Подключение…"
+        note = Notice("Connecting…", "Подключение…")
         if client != nil {
             send(Command("connect", ip: ip))
             return
@@ -187,7 +199,7 @@ final class Model: ObservableObject {
                         model.close()
                         model.clearSession()
                         model.failed = true
-                        model.note = "Сетевой процесс остановлен. Повторите подключение."
+                        model.note = Notice("The network helper stopped. Reconnect to continue.", "Сетевой процесс остановлен. Повторите подключение.")
                         model.page = .network
                     }
                 }
@@ -196,7 +208,7 @@ final class Model: ObservableObject {
             send(Command("connect", ip: ip))
         } catch {
             failed = true
-            note = "Не удалось запустить встроенный клиент. Проверьте сборку приложения."
+            note = Notice("Couldn’t start the bundled helper. Check the app installation.", "Не удалось запустить встроенный клиент. Проверьте сборку приложения.")
             page = .network
         }
     }
@@ -213,7 +225,7 @@ final class Model: ObservableObject {
         case "interfaces": ips = event.ips ?? []
         case "disconnected":
             clearSession()
-            note = "Соединение закрыто"
+            note = Notice("Connection closed", "Соединение закрыто")
         case "clipboard-imported":
             // Clean up only the exact staging folders created by this window.
             if let path = event.value, let directory = staged.removeValue(forKey: path) {
@@ -222,7 +234,7 @@ final class Model: ObservableObject {
         case "finished" where event.outgoing == true:
             inbox.update(event)
             failed = !(event.message ?? "").isEmpty
-            note = failed ? (event.message ?? "") : "Доставлено"
+            note = failed ? event.notice : Notice("Delivered", "Доставлено")
         case "ready":
             clearSession()
             node = event.node ?? ""
@@ -231,7 +243,7 @@ final class Model: ObservableObject {
             quotaMiB = String((event.quota ?? (8 << 30)) >> 20)
             rateKiB = String((event.rate ?? 0) >> 10)
             qr = event.qr.flatMap { Data(base64Encoded: $0) }.flatMap { NSImage(data: $0) }
-            note = "Готов к обмену"
+            note = Notice("Ready to share", "Готов к обмену")
             failed = false
         case "peers":
             let previous = selected
@@ -244,15 +256,16 @@ final class Model: ObservableObject {
             partner = event.id ?? ""
             fingerprint = event.fp ?? ""
             pairCode = ""
-            note = "Сверьте отпечаток с экраном другого устройства."
+            note = Notice("Compare the fingerprint with the one on the other device.", "Сверьте отпечаток с экраном другого устройства.")
             failed = false
         case "status", "error":
-            note = event.message ?? ""
+            note = event.notice
+            let raw = event.message ?? ""
             failed = event.type == "error"
             if failed && !connected {
-                if route.isEmpty && (note.contains("tailscaled.sock") ||
-                    note.contains("local Tailscale daemon") || note == "Tailscale is not connected") {
-                    note = "Запустите Tailscale и войдите в сеть или выберите локальный адрес для обмена по LAN."
+                if route.isEmpty && (raw.contains("tailscaled.sock") ||
+                    raw.contains("local Tailscale daemon") || raw == "Tailscale is not connected") {
+                    note = Notice("Open Tailscale and sign in, or choose a local address to share over LAN.", "Запустите Tailscale и войдите в сеть или выберите локальный адрес для обмена по LAN.")
                 }
                 page = .network
             }
@@ -260,15 +273,15 @@ final class Model: ObservableObject {
             inbox.update(event)
             if event.type == "received" {
                 failed = false
-                note = "Получено во входящих"
+                note = Notice("Received in Inbox", "Получено во входящих")
             }
             if event.type == "failed" {
                 failed = true
-                note = "Не удалось завершить приём."
+                note = Notice("Couldn’t finish receiving the transfer.", "Не удалось завершить приём.")
             }
             if event.type == "offer" {
                 NSApp.requestUserAttention(.informationalRequest)
-                note = "Ожидает подтверждения во входящих"
+                note = Notice("A request in Inbox needs your approval.", "Ожидает подтверждения во входящих")
                 failed = false
             }
         }
@@ -278,15 +291,15 @@ final class Model: ObservableObject {
         let prompt = NSAlert()
         prompt.messageText = title
         prompt.informativeText = detail
-        prompt.addButton(withTitle: "Отмена")
+        prompt.addButton(withTitle: L("Cancel", "Отмена"))
         prompt.addButton(withTitle: positive)
         return prompt.runModal() == .alertSecondButtonReturn
     }
 
     func changeNetwork(_ ip: String) {
-        let description = ip.isEmpty ? "Использовать установленный Tailscale." :
-            "Соседям в подсети \(ip) будут доступны имя и отпечаток LAN. Приём по TCP 28116, обнаружение по UDP 28117."
-        if confirm("Подключиться к сети?", description + "\nТекущие передачи прервутся, черновик будет очищен.", "Подключиться") {
+        let description = ip.isEmpty ? L("Use the installed Tailscale client.", "Использовать установленный Tailscale.") :
+            L("Devices on the \(ip) subnet will see your name and LAN fingerprint. Transfers use TCP 28116 and discovery uses UDP 28117.", "Соседям в подсети \(ip) будут доступны имя и отпечаток LAN. Приём по TCP 28116, обнаружение по UDP 28117.")
+        if confirm(L("Connect to this network?", "Подключиться к сети?"), description + L("\nCurrent transfers will stop and your draft will be cleared.", "\nТекущие передачи прервутся, черновик будет очищен."), L("Connect", "Подключиться")) {
             connect(ip)
         }
     }
@@ -296,12 +309,12 @@ final class Model: ObservableObject {
         let digest = fingerprint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard connected, id != node, !id.isEmpty, fp != digest, digest.count == 64,
               digest.allSatisfy({ $0.isHexDigit }) else {
-            note = "Укажите ID другого устройства и его отпечаток из 64 символов."
+            note = Notice("Enter the other device’s ID and its 64-character fingerprint.", "Укажите ID другого устройства и его отпечаток из 64 символов.")
             failed = true
             return
         }
         let current = fp
-        if confirm("Доверять этому устройству?", "Сверьте ID и весь отпечаток на другом устройстве.\n\n\(id)\n\(digest.prefix(32))\n\(digest.suffix(32))", "Доверять"), fp == current {
+        if confirm(L("Trust this device?", "Доверять этому устройству?"), L("Verify the ID and the entire fingerprint on the other device.\n\n\(id)\n\(digest.prefix(32))\n\(digest.suffix(32))", "Сверьте ID и весь отпечаток на другом устройстве.\n\n\(id)\n\(digest.prefix(32))\n\(digest.suffix(32))"), L("Trust", "Доверять")), fp == current {
             send(Command("pin", id: id, fp: digest))
         }
     }
@@ -320,7 +333,7 @@ final class Model: ObservableObject {
     func chooseQR() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.png, .jpeg]
-        panel.prompt = "Прочитать QR-код"
+        panel.prompt = L("Read QR Code", "Прочитать QR-код")
         let current = session
         if panel.runModal() == .OK, session == current, let url = panel.url {
             send(Command("decode-image", value: url.path))
@@ -337,40 +350,40 @@ final class Model: ObservableObject {
         panel.canChooseFiles = !folder
         panel.allowsMultipleSelection = !folder
         panel.resolvesAliases = false
-        panel.prompt = "Выбрать"
+        panel.prompt = L("Select", "Выбрать")
         if let part {
-            panel.message = "В этот же набор войдёт " + part.description + " из редактора."
+            panel.message = L("This batch will include the \(part.description) from the editor.", "В этот же набор войдёт \(part.description) из редактора.")
         }
         guard panel.runModal() == .OK, session == current,
               selected?.id == item.id, selected?.fp == item.fp else { return }
         let paths = panel.urls
         guard paths.count <= 4096, let frame = try? JSONEncoder().encode(paths.map(\.path)), frame.count <= 500 << 10 else {
             failed = true
-            note = "Выберите до 4096 файлов с путями до 500 КиБ в сумме."
+            note = Notice("Select up to 4,096 files with at most 500 KiB of paths in total.", "Выберите до 4096 файлов с путями до 500 КиБ в сумме.")
             return
         }
-        let what = folder ? "Содержимое папки «\(paths.first?.lastPathComponent ?? "")» будет передано без архива." : "Выбрано файлов — \(paths.count)."
+        let what = folder ? L("All contents of “\(paths.first?.lastPathComponent ?? "")” will be sent without creating an archive.", "Содержимое папки «\(paths.first?.lastPathComponent ?? "")» будет передано без архива.") : L("Files selected — \(paths.count).", "Выбрано файлов — \(paths.count).")
         let command: Command
         var detail = what
         if let part {
             if paths.contains(where: { $0.lastPathComponent.lowercased() == part.filename }) {
                 failed = true
-                note = "Для черновика используется имя «\(part.filename)». Переименуйте одноимённый файл или отправьте его отдельно."
+                note = Notice("The draft uses the name “\(part.filename)”. Rename the conflicting file or send it separately.", "Для черновика используется имя «\(part.filename)». Переименуйте одноимённый файл или отправьте его отдельно.")
                 return
             }
             guard let bundle = part.bundle(to: item, paths: paths.map(\.path)) else {
                 failed = true
-                note = "Для набора выберите до 4095 файлов. Пути и черновик должны поместиться в 512 КиБ JSON."
+                note = Notice("Choose up to 4,095 files. Paths and the draft must fit in 512 KiB of JSON.", "Для набора выберите до 4095 файлов. Пути и черновик должны поместиться в 512 КиБ JSON.")
                 return
             }
             command = bundle
-            detail += "\nВ набор также войдёт \(part.description) из редактора в файле «\(part.filename)». Получатель подтвердит всё один раз."
+            detail += L("\nThe batch also includes the \(part.description) from the editor as “\(part.filename)”. The recipient approves everything once.", "\nВ набор также войдёт \(part.description) из редактора в файле «\(part.filename)». Получатель подтвердит всё один раз.")
         } else if paths.count > 1 {
             command = Command("files", id: item.id, fp: item.fp, paths: paths.map(\.path))
         } else if let path = paths.first {
             command = Command(folder ? "folder" : "file", id: item.id, fp: item.fp, value: path.path)
         } else { return }
-        guard confirm("Отправить на «\(item.display)»?", "\(detail)\nПолучатель — \(item.id)", "Отправить"),
+        guard confirm(L("Send to “\(item.display)”?", "Отправить на «\(item.display)»?"), L("\(detail)\nRecipient — \(item.id)", "\(detail)\nПолучатель — \(item.id)"), L("Send", "Отправить")),
               session == current, selected?.id == item.id, selected?.fp == item.fp,
               !includeDraft || part == draftPart else { return }
         send(command)
@@ -379,8 +392,8 @@ final class Model: ObservableObject {
     func save(_ item: Transfer) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "TailShare-" + String(item.id.prefix(8))
-        panel.message = item.kind == "batch" ? "Укажите имя новой папки для полученного набора." :
-            "Выберите новое имя. Уже существующий файл не будет заменён."
+        panel.message = item.kind == "batch" ? L("Choose a new folder name for the received batch.", "Укажите имя новой папки для полученного набора.") :
+            L("Choose a new name. Existing files won’t be overwritten.", "Выберите новое имя. Уже существующий файл не будет заменён.")
         let current = session
         if panel.runModal() == .OK, session == current, let path = panel.url?.path {
             send(Command("save", id: item.id, value: path))
@@ -389,12 +402,12 @@ final class Model: ObservableObject {
 
     func applyLimits() {
         guard let command = limits(quotaMiB: quotaMiB, rateKiB: rateKiB) else {
-            note = "Квота от 1 до 8 388 608 МиБ. Скорость от 64 до 1 073 741 824 КиБ/с или 0."
+            note = Notice("Enter 1 to 8,388,608 MiB for the quota and 64 to 1,073,741,824 KiB/s or 0 for the upload limit.", "Квота от 1 до 8 388 608 МиБ. Скорость от 64 до 1 073 741 824 КиБ/с или 0.")
             failed = true
             return
         }
         let current = session
-        if confirm("Применить лимиты?", "Клиент переподключится. Передачи прервутся, черновик и история сеанса будут очищены.", "Применить"),
+        if confirm(L("Apply limits?", "Применить лимиты?"), L("The client will reconnect. Transfers will stop and your draft and session history will be cleared.", "Клиент переподключится. Передачи прервутся, черновик и история сеанса будут очищены."), L("Apply", "Применить")),
            current == session { send(command) }
     }
 
@@ -412,18 +425,18 @@ final class Model: ObservableObject {
               let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
               png.count <= 64 << 20 else {
             failed = true
-            note = "Нужно изображение до 32 мегапикселей и 64 МиБ в буфере."
+            note = Notice("Copy an image up to 32 megapixels and 64 MiB to the clipboard.", "Нужно изображение до 32 мегапикселей и 64 МиБ в буфере.")
             return
         }
         let prompt = NSAlert()
-        prompt.messageText = "Отправить изображение?"
+        prompt.messageText = L("Send image?", "Отправить изображение?")
         prompt.informativeText = "\(peer.id) · \(w) × \(h) · PNG"
         let preview = NSImageView(frame: NSRect(x: 0, y: 0, width: 300, height: 150))
         preview.image = NSImage(cgImage: image, size: NSSize(width: w, height: h))
         preview.imageScaling = .scaleProportionallyDown
         prompt.accessoryView = preview
-        prompt.addButton(withTitle: "Отмена")
-        prompt.addButton(withTitle: "Отправить")
+        prompt.addButton(withTitle: L("Cancel", "Отмена"))
+        prompt.addButton(withTitle: L("Send", "Отправить"))
         guard prompt.runModal() == .alertSecondButtonReturn, current == session,
               selected?.id == peer.id, selected?.fp == peer.fp else { return }
         let files = FileManager.default
@@ -437,7 +450,7 @@ final class Model: ObservableObject {
         } catch {
             if let own = staged.removeValue(forKey: path.path) { try? files.removeItem(at: own) }
             failed = true
-            note = "Не удалось подготовить изображение."
+            note = Notice("Couldn’t prepare the image.", "Не удалось подготовить изображение.")
         }
     }
 
@@ -449,7 +462,7 @@ final class Model: ObservableObject {
         let key = "TailShare.Open." + scheme
         let apps = workspace.urlsForApplications(toOpen: url)
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 28))
-        picker.addItem(withTitle: "Как в системе")
+        picker.addItem(withTitle: L("System Default", "Как в системе"))
         for app in apps {
             let item = NSMenuItem(title: app.lastPathComponent, action: nil, keyEquivalent: "")
             item.toolTip = app.path
@@ -459,7 +472,7 @@ final class Model: ObservableObject {
             picker.selectItem(at: index + 1)
         }
         let prompt = NSAlert()
-        prompt.messageText = "Открыть ссылку?"
+        prompt.messageText = L("Open link?", "Открыть ссылку?")
         let preview = NSTextView.scrollableTextView()
         preview.frame = NSRect(x: 0, y: 36, width: 360, height: 95)
         if let text = preview.documentView as? NSTextView {
@@ -472,9 +485,9 @@ final class Model: ObservableObject {
         panel.addSubview(picker)
         prompt.accessoryView = panel
         prompt.showsSuppressionButton = true
-        prompt.suppressionButton?.title = "Запомнить выбор для \(scheme) в TailShare"
-        prompt.addButton(withTitle: "Отмена")
-        prompt.addButton(withTitle: "Открыть")
+        prompt.suppressionButton?.title = L("Remember my choice for \(scheme) in TailShare", "Запомнить выбор для \(scheme) в TailShare")
+        prompt.addButton(withTitle: L("Cancel", "Отмена"))
+        prompt.addButton(withTitle: L("Open", "Открыть"))
         guard prompt.runModal() == .alertSecondButtonReturn, session == current else { return }
         let index = picker.indexOfSelectedItem
         guard (0...apps.count).contains(index) else { return }
@@ -485,14 +498,14 @@ final class Model: ObservableObject {
         if index == 0 {
             if !workspace.open(url) {
                 failed = true
-                note = "Нет подходящего приложения для этой ссылки."
+                note = Notice("No app can open this link.", "Нет подходящего приложения для этой ссылки.")
             }
         } else {
             workspace.open([url], withApplicationAt: apps[index-1], configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
                 guard error != nil else { return }
                 DispatchQueue.main.async {
                     self?.failed = true
-                    self?.note = "Открыть ссылку не удалось."
+                    self?.note = Notice("Couldn’t open the link.", "Открыть ссылку не удалось.")
                 }
             }
         }
@@ -501,7 +514,7 @@ final class Model: ObservableObject {
     func copy(_ value: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(value, forType: .string)
-        note = "Скопировано в буфер обмена"
+        note = Notice("Copied to the clipboard", "Скопировано в буфер обмена")
         failed = false
     }
 }
@@ -526,7 +539,7 @@ final class FinderDelegate: NSObject, NSApplicationDelegate {
                         error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         let items = board.pasteboardItems ?? []
         guard (1...4096).contains(items.count) else {
-            error.pointee = "Выберите от 1 до 4096 объектов."
+            error.pointee = L("Select 1 to 4,096 items.", "Выберите от 1 до 4096 объектов.") as NSString
             return
         }
         let urls = items.compactMap { item -> URL? in
@@ -534,7 +547,7 @@ final class FinderDelegate: NSObject, NSApplicationDelegate {
             return URL(string: raw)
         }
         if urls.count != items.count || !present(urls) {
-            error.pointee = "Проверьте выделение и незавершённый выбор в TailShare."
+            error.pointee = L("Check your selection and any pending selection in TailShare.", "Проверьте выделение и незавершённый выбор в TailShare.") as NSString
         }
     }
 
@@ -555,18 +568,18 @@ final class FinderDelegate: NSObject, NSApplicationDelegate {
         Self.showWindow()
         model.page = .send
         guard model.finderSelection == nil, model.sharedDraft == nil, NSApp.modalWindow == nil else {
-            model.note = "Сначала отправьте или отмените текущее выделение."
+            model.note = Notice("Send or clear your current selection first.", "Сначала отправьте или отмените текущее выделение.")
             model.failed = true
             return false
         }
         guard let selection = FinderSelection(urls) else {
-            model.note = "Выберите доступные локальные файлы и папки без ссылок и псевдонимов."
+            model.note = Notice("Choose available local files and folders without symbolic links or aliases.", "Выберите доступные локальные файлы и папки без ссылок и псевдонимов.")
             model.failed = true
             return false
         }
         model.recipient = ""
         model.finderSelection = selection
-        model.note = "Выберите получателя для отправки из Finder."
+        model.note = Notice("Choose a recipient for the items from Finder.", "Выберите получателя для отправки из Finder.")
         model.failed = false
         return true
     }

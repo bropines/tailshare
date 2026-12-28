@@ -21,6 +21,10 @@ var errMissingUI = errors.New("Не найден интерфейс TailShare. �
 var errFailedUI = errors.New("Не удалось запустить интерфейс TailShare. Проверьте, что оба EXE из одной сборки и подходят для этой версии Windows")
 
 func init() {
+	if !windowsRussian() {
+		errMissingUI = errors.New("TailShare could not find its interface. Extract both tailshare.exe and tailshare-ui.exe to the same local folder.")
+		errFailedUI = errors.New("TailShare could not start its interface. Check that both EXE files are from the same build and support this version of Windows.")
+	}
 	launchShare = shareExplorer
 	launchDesktop = func() {
 		if err := launchWindows(nil); err != nil {

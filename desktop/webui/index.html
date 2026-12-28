@@ -1,23 +1,25 @@
 <!doctype html>
-<html lang="ru"><head>
+<html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TailShare · Обмен</title>
+<title data-i18n="title">TailShare · Share</title>
 <link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
 </head><body>
-<header><b>TailShare</b><span>Локальная сессия</span></header>
+<header><b>TailShare</b><span data-i18n="local">Local session</span>
+<label class="languages"><span data-i18n="language">Language</span>
+<select id="language"><option value="auto" data-i18n="auto">System</option><option value="en" lang="en">English</option><option value="ru" lang="ru">Русский</option></select></label></header>
 <main>
-<section class="session"><div><h1 id="node">Обмен через Tailscale</h1><p role="status" id="status">Подготовка…</p></div><button id="connect" disabled>Подключиться</button></section>
+<section class="session"><div><h1 id="node"></h1><p role="status" id="status"></p></div><button id="connect" disabled></button></section>
 <div class="columns">
-<section><h2>Отправить</h2>
-<label for="peer">Доверенное устройство</label><select id="peer"></select>
-<p id="empty">Сопряжение доступно в приложении TailShare.</p>
-<label for="kind">Тип</label>
-<select id="kind"><option value="text">Текст</option><option value="send">Ссылка</option></select>
-<label for="value">Сообщение</label><textarea rows="7" placeholder="Напишите или вставьте текст" id="value" autocomplete="off" spellcheck="false"></textarea>
-<button id="send" disabled>Проверить и отправить</button>
+<section><h2 data-i18n="send">Send</h2>
+<label for="peer" data-i18n="trusted">Trusted device</label><select id="peer"></select>
+<p id="empty" data-i18n="pair">Pair devices in the TailShare app.</p>
+<label for="kind" data-i18n="kind">Type</label>
+<select id="kind"><option value="text" data-i18n="text">Text</option><option value="send" data-i18n="link">Link</option></select>
+<label for="value" data-i18n="message">Message</label><textarea rows="7" id="value" autocomplete="off" spellcheck="false"></textarea>
+<button id="send" disabled data-i18n="review">Review and send</button>
 </section>
-<div><section><h2>Входящие</h2><div id="offers"></div></section>
-<section><h2>Получено</h2><div id="received"></div></section></div>
+<div><section><h2 data-i18n="inbox">Incoming</h2><div id="offers"></div></section>
+<section><h2 data-i18n="received">Received</h2><div id="received"></div></section></div>
 </div>
-<footer>Адрес этой страницы даёт доступ к обмену. Сохраните его в тайне. В браузере доступны текст и ссылки.</footer>
+<footer data-i18n="privacy">Keep this address private. Anyone with the full link can use this session to exchange text and links.</footer>
 </main></body></html>

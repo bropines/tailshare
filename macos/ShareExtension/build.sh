@@ -12,7 +12,7 @@ plutil -lint "$extension/Contents/Info.plist"
 xcrun swiftc -swift-version 5 -parse-as-library -O -application-extension \
     -module-name TailShareShare -target "$arch-apple-macosx13.0" \
     -sdk "$(xcrun --sdk macosx --show-sdk-path)" -Xlinker -e -Xlinker _NSExtensionMain \
-    Sources/SharedDraft.swift ShareExtension/ShareViewController.swift \
+    Sources/Language.swift Sources/SharedDraft.swift ShareExtension/ShareViewController.swift \
     -o "$extension/Contents/MacOS/TailShareShare"
 lipo "$extension/Contents/MacOS/TailShareShare" -verify_arch "$arch"
 [ "$mode" != check ] || exit 0

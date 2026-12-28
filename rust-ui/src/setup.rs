@@ -1,4 +1,5 @@
 //! Pairing and network forms. Only backend events establish a session or trust.
+use crate::locale::{local_format, tr};
 use crate::style;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use eframe::egui::{self, RichText, TextEdit, Ui};
@@ -105,7 +106,7 @@ impl Setup {
         let id = self.id.trim();
         let fp = self.fp.trim().to_ascii_lowercase();
         if self.local.is_empty() {
-            return Err("Подключитесь к сети.");
+            return Err(tr("Подключитесь к сети.", "Connect to a network."));
         }
         if self.ip.is_empty() {
             if id.is_empty()
@@ -114,25 +115,38 @@ impl Setup {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             {
-                return Err("Укажите ID узла Tailscale.");
+                return Err(tr(
+                    "Укажите ID узла Tailscale.",
+                    "Enter the Tailscale node ID.",
+                ));
             }
         } else if !id.strip_prefix("lan:").is_some_and(private) {
-            return Err("Укажите ID вида lan:192.168.1.5.");
+            return Err(tr(
+                "Укажите ID вида lan:192.168.1.5.",
+                "Enter an ID such as lan:192.168.1.5.",
+            ));
         }
         if fp.len() != 64 || !fp.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("Нужны все 64 шестнадцатеричных символа отпечатка.");
+            return Err(tr(
+                "Нужны все 64 шестнадцатеричных символа отпечатка.",
+                "Enter all 64 hexadecimal digits of the fingerprint.",
+            ));
         }
         if id == self.local || fp == self.fingerprint {
-            return Err("Это ваше устройство.");
+            return Err(tr("Это ваше устройство.", "This is your own device."));
         }
         for p in &self.peers {
             if p["id"] == id && p["fp"] == fp {
-                return Err("Устройство уже добавлено.");
+                return Err(tr(
+                    "Устройство уже добавлено.",
+                    "This device has already been added.",
+                ));
             }
             if p["id"] == id || p["fp"] == fp {
-                return Err(
+                return Err(tr(
                     "ID или отпечаток уже связан с другим устройством. Проверьте оба значения.",
-                );
+                    "The ID or fingerprint is already linked to another device. Check both values.",
+                ));
             }
         }
         Ok(json!({"cmd":"pin","id":id,"fp":fp}))
@@ -140,9 +154,10 @@ impl Setup {
 
     pub fn pairing(&mut self, ui: &mut Ui) -> Option<Value> {
         if self.local.is_empty() {
-            ui.label(
+            ui.label(tr(
                 "Для сопряжения подключитесь к Tailscale или локальной сети в разделе «Настройки».",
-            );
+                "To pair devices, connect to Tailscale or a local network in Settings.",
+            ));
             return None;
         }
         let mut cmd = None;
@@ -153,13 +168,21 @@ impl Setup {
                     ui.image((texture.id(), egui::Vec2::splat(192.)));
                 }
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| style::section(ui, "\u{e770}", "Это устройство"));
-                    ui.label("Отсканируйте QR-код на втором устройстве.");
                     ui.horizontal(|ui| {
-                        if ui.button("Копировать ID").clicked() {
+                        style::section(ui, "\u{e770}", tr("Это устройство", "This device"))
+                    });
+                    ui.label(tr(
+                        "Отсканируйте QR-код на втором устройстве.",
+                        "Scan this QR code on the other device.",
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Копировать ID", "Copy ID")).clicked() {
                             ui.ctx().copy_text(self.local.clone());
                         }
-                        if ui.button("Копировать SHA-256").clicked() {
+                        if ui
+                            .button(tr("Копировать SHA-256", "Copy SHA-256"))
+                            .clicked()
+                        {
                             ui.ctx().copy_text(self.fingerprint.clone());
                         }
                     });
@@ -178,11 +201,14 @@ impl Setup {
         style::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                style::section(ui, "\u{e710}", "Добавить устройство");
+                style::section(ui, "\u{e710}", tr("Добавить устройство", "Add device"));
                 #[cfg(windows)]
-                if ui.button("Открыть QR из файла").clicked() {
+                if ui
+                    .button(tr("Открыть QR из файла", "Open QR code from file"))
+                    .clicked()
+                {
                     if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("QR-код", &["png", "jpg", "jpeg"])
+                        .add_filter(tr("QR-код", "QR code"), &["png", "jpg", "jpeg"])
                         .pick_file()
                     {
                         self.id.clear();
@@ -195,12 +221,18 @@ impl Setup {
             });
             ui.colored_label(
                 style::palette(ui.ctx()).muted,
-                "Сверьте ID и отпечаток. Добавьте устройства друг у друга.",
+                tr(
+                    "Сверьте ID и отпечаток. Добавьте устройства друг у друга.",
+                    "Verify the ID and fingerprint. Add each device on the other one.",
+                ),
             );
             let hint = if self.ip.is_empty() {
-                "ID узла Tailscale"
+                tr("ID узла Tailscale", "Tailscale node ID")
             } else {
-                "ID устройства, например lan:192.168.1.5"
+                tr(
+                    "ID устройства, например lan:192.168.1.5",
+                    "Device ID, for example lan:192.168.1.5",
+                )
             };
             ui.add(
                 TextEdit::singleline(&mut self.id)
@@ -212,13 +244,13 @@ impl Setup {
                 TextEdit::singleline(&mut self.fp)
                     .margin(egui::Margin::symmetric(10, 7))
                     .font(egui::TextStyle::Monospace)
-                    .hint_text("Отпечаток SHA-256")
+                    .hint_text(tr("Отпечаток SHA-256", "SHA-256 fingerprint"))
                     .desired_width(f32::INFINITY),
             );
             let pin = self.pin();
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled_ui(pin.is_ok(), |ui| style::primary(ui, "Добавить"))
+                    .add_enabled_ui(pin.is_ok(), |ui| style::primary(ui, tr("Добавить", "Add")))
                     .inner
                     .clicked()
                 {
@@ -234,15 +266,25 @@ impl Setup {
         style::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                style::section(ui, "\u{e72e}", "Доверенные устройства в этой сети");
-                if ui.button("Обновить").clicked() {
+                style::section(
+                    ui,
+                    "\u{e72e}",
+                    tr(
+                        "Доверенные устройства в этой сети",
+                        "Trusted devices on this network",
+                    ),
+                );
+                if ui.button(tr("Обновить", "Refresh")).clicked() {
                     cmd = Some(json!({"cmd":"peers"}));
                 }
             });
             if self.peers.is_empty() {
                 ui.colored_label(
                     style::palette(ui.ctx()).muted,
-                    "Нет доверенных устройств в списке.",
+                    tr(
+                        "Нет доверенных устройств в списке.",
+                        "No trusted devices yet.",
+                    ),
                 );
             }
             for p in &self.peers {
@@ -259,7 +301,8 @@ impl Setup {
                         });
                         if ui
                             .button(
-                                RichText::new("Отозвать").color(style::palette(ui.ctx()).danger),
+                                RichText::new(tr("Отозвать", "Revoke"))
+                                    .color(style::palette(ui.ctx()).danger),
                             )
                             .clicked()
                         {
@@ -307,13 +350,16 @@ impl Setup {
         style::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                style::section(ui, "\u{e839}", "Подключение");
-                if ui.button("Обновить адреса").clicked() {
+                style::section(ui, "\u{e839}", tr("Подключение", "Connection"));
+                if ui
+                    .button(tr("Обновить адреса", "Refresh addresses"))
+                    .clicked()
+                {
                     cmd = Some(json!({"cmd":"interfaces"}));
                 }
             });
             let current = if !connected {
-                "Нет подключения"
+                tr("Нет подключения", "Not connected")
             } else if self.ip.is_empty() {
                 "Tailscale"
             } else {
@@ -321,9 +367,12 @@ impl Setup {
             };
             ui.colored_label(
                 style::palette(ui.ctx()).accent,
-                format!("Сейчас · {current}"),
+                local_format!("Сейчас · {current}", "Current · {current}"),
             );
-            ui.label("Включайте LAN только в доверенной сети.");
+            ui.label(tr(
+                "Включайте LAN только в доверенной сети.",
+                "Only enable LAN on a trusted network.",
+            ));
             ui.horizontal_wrapped(|ui| {
                 if style::option(ui, "Tailscale", connected && self.ip.is_empty()).clicked() {
                     cmd = Some(json!({"cmd":"connect","ip":""}));
@@ -337,39 +386,45 @@ impl Setup {
             if self.ips.is_empty() {
                 ui.colored_label(
                     style::palette(ui.ctx()).muted,
-                    "Нет локальных адресов. Обновите список после подключения.",
+                    tr(
+                        "Нет локальных адресов. Обновите список после подключения.",
+                        "No local addresses. Refresh the list after connecting.",
+                    ),
                 );
             }
             ui.colored_label(
                 style::palette(ui.ctx()).muted,
-                "Смена сети или лимитов прервёт текущие передачи.",
+                tr(
+                    "Смена сети или лимитов прервёт текущие передачи.",
+                    "Changing networks or limits interrupts active transfers.",
+                ),
             );
         });
         if connected {
             style::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| style::section(ui, "\u{e9d9}", "Лимиты передачи"));
+                ui.horizontal(|ui| style::section(ui, "\u{e9d9}", tr("Лимиты передачи","Transfer limits")));
                 let units = self.units();
                 let labels = [
                     if units[0] == 1 {
-                        "Квота, байт"
+                        tr("Квота, байт","Quota, bytes")
                     } else {
-                        "Квота, МиБ"
+                        tr("Квота, МиБ","Quota, MiB")
                     },
                     if units[1] == 1 {
-                        "Скорость, байт/с"
+                        tr("Скорость, байт/с","Speed, bytes/s")
                     } else {
-                        "Скорость, КиБ/с"
+                        tr("Скорость, КиБ/с","Speed, KiB/s")
                     },
-                    "Потоки",
+                    tr("Потоки","Streams"),
                 ];
                 egui::Grid::new("limits")
                     .spacing([18., 10.])
                     .show(ui, |ui| {
                         for (i, hint) in [
-                            "От 1 МиБ до 8 ТиБ",
-                            "0 без ограничений",
-                            "0 автоматически, до 32",
+                            tr("От 1 МиБ до 8 ТиБ","1 MiB to 8 TiB"),
+                            tr("0 без ограничений","0 for unlimited"),
+                            tr("0 автоматически, до 32","0 for automatic, up to 32"),
                         ]
                         .iter()
                         .enumerate()
@@ -384,7 +439,7 @@ impl Setup {
                 if settings.is_none() {
                     ui.colored_label(
                         style::palette(ui.ctx()).danger,
-                        "Проверьте целые числа и диапазоны. Скорость от 64 КиБ/с до 1 ТиБ/с или 0.",
+                        tr("Проверьте целые числа и диапазоны. Скорость от 64 КиБ/с до 1 ТиБ/с или 0.","Check integer values and ranges. Speed must be 64 KiB/s to 1 TiB/s, or 0."),
                     );
                 }
                 let [quota, rate, streams] = self.saved;
@@ -392,7 +447,7 @@ impl Setup {
                     s["quota"] != quota || s["rate"] != rate || s["streams"] != streams
                 });
                 if ui
-                    .add_enabled_ui(changed, |ui| style::primary(ui, "Сохранить лимиты"))
+                    .add_enabled_ui(changed, |ui| style::primary(ui, tr("Сохранить лимиты","Save limits")))
                     .inner
                     .clicked()
                 {

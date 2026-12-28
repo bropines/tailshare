@@ -19,16 +19,85 @@ struct Message: Decodable {
     let type: String
     var ips: [String]?
     var peers: [Peer]?
-    var id, peer, kind, value, name, fp, ip, qr, message: String?
+    var id, peer, kind, value, name, fp, ip, qr, message, messageEn: String?
     var total, done, count, speed, eta, quota, rate: Int64?
     var outgoing: Bool?
     var node: String?
     var request: UUID?
 
     enum CodingKeys: String, CodingKey {
-        case type, ips, peers, id, peer, kind, value, name, fp, ip, qr, message, total, done, outgoing, count, speed, eta, quota, rate
+        case type, ips, peers, id, peer, kind, value, name, fp, ip, qr, message, messageEn, total, done, outgoing, count, speed, eta, quota, rate
         case request
         case node = "self"
+    }
+
+    // Keep message untouched for delivery semantics and older helpers.
+    var notice: Notice {
+        let raw = message ?? ""
+        if let translated = Notice.transferError(raw) { return translated }
+        switch raw {
+        case "Соединение закрыто": return Notice("Connection closed", raw)
+        case "Отправка…": return Notice("Sending…", raw)
+        case "Доставлено": return Notice("Delivered", raw)
+        case "Файл сохранён": return Notice("File saved", raw)
+        case "Очередь заполнена": return Notice("Queue full", raw)
+        case "Отменено до начала отправки": return Notice("Canceled before sending", raw)
+        case "Подключитесь к сети": return Notice("Connect to a network", raw)
+        default:
+            let fallback = Notice("The operation failed. Check your connection and try again.",
+                                  "Операция не удалась. Проверьте подключение и повторите попытку.")
+            let russian = raw.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) }
+            if let messageEn, !messageEn.isEmpty, !russian || raw != messageEn {
+                return Notice(messageEn, russian ? raw : fallback.ru)
+            }
+            return russian ? Notice(fallback.en, raw) : fallback
+        }
+    }
+}
+
+extension Notice {
+    static func transferError(_ raw: String) -> Notice? {
+        switch raw {
+        case "context canceled": return Notice("Transfer canceled", "Отправка прервана")
+        case "context deadline exceeded", "expired": return Notice("Request timed out", "Время ожидания истекло")
+        case "untrusted peer": return Notice("Check trust for this device", "Проверьте доверие к устройству")
+        case "rejected": return Notice("The recipient declined the request", "Получатель отклонил запрос")
+        case "invalid or changed file": return Notice("Check that the source file is available", "Проверьте, доступен ли исходный файл")
+        case "busy": return Notice("Device busy. Try again later.", "Устройство занято. Повторите попытку позже.")
+        case "invalid link": return Notice("Invalid link", "Недопустимая ссылка")
+        case "unknown or inactive offer": return Notice("This request is no longer active", "Этот запрос уже недействителен")
+        case "tailshare closed": return Notice("TailShare disconnected", "TailShare отключён")
+        case "unexpected protocol response": return Notice("Unexpected response from the device", "Неожиданный ответ устройства")
+        case "invalid TailShare pairing code": return Notice("Invalid TailShare pairing code", "Неверный код сопряжения TailShare")
+        case "that is your own fingerprint": return Notice("This is your own fingerprint", "Это отпечаток вашего устройства")
+        case "expected peer ID and full SHA-256 fingerprint": return Notice("Enter the peer ID and full SHA-256 fingerprint", "Введите ID устройства и полный отпечаток SHA-256")
+        case "peer has no pin": return Notice("Pair this device first", "Сначала выполните сопряжение")
+        case "pin conflict, unpin first": return Notice("Fingerprint changed. Revoke the old trust first.", "Отпечаток изменился. Сначала отзовите прежнее доверие.")
+        case "fingerprint already belongs to another peer": return Notice("This fingerprint belongs to another device", "Этот отпечаток принадлежит другому устройству")
+        case "invalid trust entry", "invalid trust store": return Notice("Invalid trust settings", "Повреждены настройки доверия")
+        case "unknown or expired Tailscale peer": return Notice("Unknown or expired Tailscale device", "Устройство Tailscale неизвестно или срок его действия истёк")
+        case "Tailscale peer address changed": return Notice("The Tailscale device address changed", "Адрес устройства Tailscale изменился")
+        case "Tailscale profile or address changed, restart TailShare":
+            return Notice("Tailscale profile or address changed. Restart TailShare.", "Профиль или адрес Tailscale изменился. Перезапустите TailShare.")
+        case "no usable Tailscale address": return Notice("No usable Tailscale address", "Нет доступного адреса Tailscale")
+        case "invalid LAN peer or local fingerprint": return Notice("Invalid LAN device or local fingerprint", "Неверное устройство LAN или локальный отпечаток")
+        case "listener stopped": return Notice("The receiver stopped", "Приём остановлен")
+        case "no active operation": return Notice("No transfer in progress", "Нет активных передач")
+        case "queue full", "queue capacity is 32": return Notice("The transfer queue is full", "Очередь передач заполнена")
+        case "unsupported transfer": return Notice("Unsupported transfer", "Этот тип передачи не поддерживается")
+        case "invalid inbox directory", "inbox directory must be private": return Notice("Check the inbox folder and permissions", "Проверьте папку входящих и права доступа к ней")
+        case "invalid folder", "choose a regular folder with a portable name": return Notice("Choose a folder with a portable name", "Выберите папку с допустимым именем")
+        case "source changed, select it again", "folder changed", "folder contents changed", "batch changed", "missing batch", "invalid or missing entry":
+            return Notice("Selection changed. Choose the items again.", "Выделение изменилось. Выберите объекты заново.")
+        case "destination inside source": return Notice("Choose a location outside the source folder", "Выберите место вне исходной папки")
+        case "special file or link in selected folder", "expected a regular file, not a symlink or directory":
+            return Notice("Choose regular files without symbolic links", "Выберите обычные файлы без символических ссылок")
+        case "unsafe, duplicate or excessive batch entries", "unsafe, duplicate or excessive folder entries":
+            return Notice("Check for unsafe or duplicate names and the item count", "Проверьте имена, повторы и количество объектов")
+        case "expected PNG up to 32 megapixels", "clipboard PNG exceeds 64 MiB":
+            return Notice("Choose an image up to 32 megapixels and 64 MiB", "Выберите изображение до 32 мегапикселей и 64 МиБ")
+        default: return nil
+        }
     }
 }
 
@@ -44,7 +113,7 @@ struct DraftPart: Encodable, Equatable {
         self.value = value
     }
 
-    var description: String { kind == "link" ? "ссылка" : "текст" }
+    var description: String { kind == "link" ? L("link", "ссылка") : L("text", "текст") }
     var filename: String { "001-\(kind).txt" }
 
     func bundle(to peer: Peer, paths: [String]) -> Command? {
@@ -113,12 +182,12 @@ func limits(quotaMiB: String, rateKiB: String) -> Command? {
 // This hint is for display only. Never infer launch permissions from a file name.
 func fileCategory(_ name: String) -> String? {
     switch (name as NSString).pathExtension.lowercased() {
-    case "vcf", "vcard": return "Контакты"
-    case "ics", "ical", "ifb", "vcs": return "Календарь"
-    case "mp3", "m4a", "m4b", "aac", "wav", "flac", "aiff", "opus", "ogg", "oga", "caf": return "Аудио"
-    case "mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "ogv": return "Видео"
-    case "gpx", "kml", "kmz", "geojson", "geo": return "Геоданные"
-    case "txt", "md", "markdown", "rtf", "org": return "Заметка"
+    case "vcf", "vcard": return L("Contacts", "Контакты")
+    case "ics", "ical", "ifb", "vcs": return L("Calendar", "Календарь")
+    case "mp3", "m4a", "m4b", "aac", "wav", "flac", "aiff", "opus", "ogg", "oga", "caf": return L("Audio", "Аудио")
+    case "mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "ogv": return L("Video", "Видео")
+    case "gpx", "kml", "kmz", "geojson", "geo": return L("Location", "Геоданные")
+    case "txt", "md", "markdown", "rtf", "org": return L("Note", "Заметка")
     default: return nil
     }
 }
@@ -157,44 +226,47 @@ struct Transfer: Identifiable {
         var parts = [String]()
         if isFile && kind != "batch", let category = fileCategory(name) { parts.append(category) }
         if !peer.isEmpty { parts.append(peer) }
-        let totalLabel = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+        let totalLabel = byteLabel(total)
         if let done {
-            parts.append(ByteCountFormatter.string(fromByteCount: done, countStyle: .file) + " из " + totalLabel)
+            parts.append(byteLabel(done) + L(" of ", " из ") + totalLabel)
         } else {
             parts.append(totalLabel)
         }
         if !verifying, let speed, speed > 0 {
-            parts.append(ByteCountFormatter.string(fromByteCount: speed, countStyle: .file) + "/с")
+            parts.append(byteLabel(speed) + L("/s", "/с"))
         }
         if !verifying, let eta, eta > 0 {
-            parts.append(String(format: "осталось %lld:%02lld", eta / 60, eta % 60))
+            parts.append(String(format: L("%lld:%02lld left", "осталось %lld:%02lld"), eta / 60, eta % 60))
         }
         return parts.joined(separator: " · ")
     }
-    var label: String {
-        if kind == "batch" || kind == "bundle" { return "Набор файлов" + (count.map { " · \($0) шт." } ?? "") }
-        if isFile { return name.isEmpty ? "Файл" : name }
-        return kind == "link" ? "Ссылка" : "Текст"
+    var label: String { Self.label(kind: kind, name: name, count: count) }
+    static func label(kind: String, name: String, count: Int64?) -> String {
+        if kind == "batch" || kind == "bundle" { return L("File batch", "Набор файлов") + (count.map { L(" · \($0) items", " · \($0) шт.") } ?? "") }
+        if kind == "file" || kind == "image" { return name.isEmpty ? L("File", "Файл") : name }
+        return kind == "link" ? L("Link", "Ссылка") : L("Text", "Текст")
     }
 }
 
 // Retain the result separately from the transient status bar. No message bodies,
 // source paths or commands are needed to distinguish concurrent sends.
 struct SendResult: Identifiable {
-    let id, label, peer: String
-    let error: String?
+    let id, peer: String
+    private let kind, name: String
+    private let count: Int64?
+    private let failure: Notice?
+    var label: String { Transfer.label(kind: kind, name: name, count: count) }
+    var error: String? { failure?.text }
     init(_ item: Transfer, message: String?) {
         id = item.id
-        label = item.label
+        kind = item.kind
+        name = item.isFile ? item.name : ""
+        count = item.count
         peer = item.peer
-        switch message {
-        case nil, "": error = nil
-        case "context canceled": error = "Отправка прервана"
-        case "context deadline exceeded", "expired": error = "Время ожидания истекло"
-        case "untrusted peer": error = "Проверьте доверие к устройству"
-        case "rejected": error = "Получатель отклонил запрос"
-        case "invalid or changed file": error = "Проверьте, доступен ли исходный файл"
-        default: error = "Доставка не подтверждена"
+        if let message, !message.isEmpty {
+            failure = Notice.transferError(message) ?? Notice("Delivery unconfirmed", "Доставка не подтверждена")
+        } else {
+            failure = nil
         }
     }
 }
@@ -268,19 +340,19 @@ struct MenuStatus {
     init(_ inbox: Inbox, connected: Bool) {
         if !connected {
             symbol = "bolt.slash"
-            title = "Нет подключения"
+            title = L("Disconnected", "Нет подключения")
         } else if inbox.awaitingConsent > 0 {
             symbol = "tray.and.arrow.down.fill"
-            title = "Ждут ответа · \(inbox.awaitingConsent)"
+            title = L("Awaiting approval · \(inbox.awaitingConsent)", "Ждут ответа · \(inbox.awaitingConsent)")
         } else if inbox.verifying {
             symbol = "hourglass"
-            title = "Проверка передачи"
+            title = L("Verifying transfer", "Проверка передачи")
         } else if inbox.activeCount > 0 {
             symbol = "arrow.up.arrow.down.circle.fill"
-            title = "Активные передачи · \(inbox.activeCount)"
+            title = L("Active transfers · \(inbox.activeCount)", "Активные передачи · \(inbox.activeCount)")
         } else {
             symbol = "arrow.left.arrow.right"
-            title = "Готов к обмену"
+            title = L("Ready to share", "Готов к обмену")
         }
     }
 }

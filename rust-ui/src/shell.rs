@@ -1,5 +1,6 @@
 //! Windows notification area. The shell thread owns all Win32 resources.
 //! Only typed actions are forwarded to the GUI thread.
+use crate::locale::tr;
 use eframe::egui;
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -25,16 +26,17 @@ pub enum Activity {
 impl Activity {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Offline => "Нет подключения",
-            Self::Ready => "Готов к обмену",
-            Self::Transfer => "Идёт передача",
-            Self::Request => "Запрос на приём",
+            Self::Offline => tr("Нет подключения", "Not connected"),
+            Self::Ready => tr("Готов к обмену", "Ready to share"),
+            Self::Transfer => tr("Идёт передача", "Transfer in progress"),
+            Self::Request => tr("Запрос на приём", "Incoming request"),
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrayState {
+    pub russian: bool,
     pub activity: Activity,
     pub web: bool,
     pub tailscale: bool,
@@ -119,7 +121,11 @@ pub struct Tray;
 #[cfg(not(windows))]
 impl Tray {
     pub fn for_window(_: &eframe::CreationContext<'_>) -> Result<Self, String> {
-        Err("Трей доступен в Windows".into())
+        Err(tr(
+            "Трей доступен в Windows",
+            "The system tray is available on Windows",
+        )
+        .into())
     }
     pub fn poll(&self) -> Option<TrayAction> {
         None
@@ -140,6 +146,7 @@ pub fn wake_window() {}
 #[cfg(windows)]
 mod native {
     use super::{egui, icon, Activity, TrayAction, TrayState, STYLE_CHANGED};
+    use crate::locale::tr;
     use std::{
         cell::Cell,
         mem::{size_of, zeroed},
@@ -241,7 +248,11 @@ mod native {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
             let handle = cc.window_handle().map_err(|e| e.to_string())?;
             let RawWindowHandle::Win32(win) = handle.as_raw() else {
-                return Err("Не удалось определить окно TailShare".into());
+                return Err(tr(
+                    "Не удалось определить окно TailShare",
+                    "Could not identify the TailShare window",
+                )
+                .into());
             };
             let tray = Self::new(cc.egui_ctx.clone())?;
             MAIN_WINDOW.store(win.hwnd.get() as usize, Ordering::Release);
@@ -379,7 +390,11 @@ mod native {
                     ..zeroed()
                 };
                 if RegisterClassW(&class) == 0 {
-                    return Err("Не удалось создать класс окна трея".into());
+                    return Err(tr(
+                        "Не удалось создать класс окна трея",
+                        "Could not register the tray window class",
+                    )
+                    .into());
                 }
                 TASKBAR.set(RegisterWindowMessageW(w!("TaskbarCreated")));
                 let hwnd = CreateWindowExW(
@@ -402,11 +417,19 @@ mod native {
                     state: TrayState::default(),
                 };
                 if hwnd.is_null() {
-                    return Err("Не удалось создать окно трея".into());
+                    return Err(tr(
+                        "Не удалось создать окно трея",
+                        "Could not create the tray window",
+                    )
+                    .into());
                 }
                 shell.icon = Self::render_icon(shell.state.activity);
                 if shell.icon.is_null() || !shell.install() {
-                    return Err("Не удалось добавить значок в трей".into());
+                    return Err(tr(
+                        "Не удалось добавить значок в трей",
+                        "Could not add the tray icon",
+                    )
+                    .into());
                 }
                 Ok(shell)
             }
@@ -467,7 +490,7 @@ mod native {
                 "TailShare · {}{}",
                 self.state.activity.label(),
                 if self.state.web {
-                    " · Веб-интерфейс включён"
+                    tr(" · Веб-интерфейс включён", " · Web UI on")
                 } else {
                     ""
                 }
@@ -524,9 +547,24 @@ mod native {
                 let caption = wide::<96>(&format!("TailShare · {}", self.state.activity.label()));
                 AppendMenuW(menu, MF_DISABLED | MF_GRAYED, 0, caption.as_ptr());
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                AppendMenuW(menu, MF_STRING, 1, w!("Открыть TailShare"));
-                AppendMenuW(menu, MF_STRING, 5, w!("Входящие"));
-                AppendMenuW(menu, MF_STRING, 6, w!("Настройки"));
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    1,
+                    wide::<64>(tr("Открыть TailShare", "Open TailShare")).as_ptr(),
+                );
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    5,
+                    wide::<64>(tr("Входящие", "Inbox")).as_ptr(),
+                );
+                AppendMenuW(
+                    menu,
+                    MF_STRING,
+                    6,
+                    wide::<64>(tr("Настройки", "Settings")).as_ptr(),
+                );
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 AppendMenuW(
                     menu,
@@ -536,13 +574,18 @@ mod native {
                         MF_GRAYED
                     },
                     3,
-                    w!("Открыть в браузере"),
+                    wide::<64>(tr("Открыть в браузере", "Open in browser")).as_ptr(),
                 );
                 if self.state.web {
-                    AppendMenuW(menu, MF_STRING, 4, w!("Остановить веб-интерфейс"));
+                    AppendMenuW(
+                        menu,
+                        MF_STRING,
+                        4,
+                        wide::<64>(tr("Остановить веб-интерфейс", "Stop web UI")).as_ptr(),
+                    );
                 }
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                AppendMenuW(menu, MF_STRING, 2, w!("Выйти"));
+                AppendMenuW(menu, MF_STRING, 2, wide::<64>(tr("Выйти", "Exit")).as_ptr());
                 SetMenuDefaultItem(menu, 1, 0);
                 let mut at = POINT {
                     x: w as i16 as i32,

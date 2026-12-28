@@ -2,52 +2,70 @@
 
 # TailShare
 
-**Передавайте файлы, папки, фотографии, текст и ссылки между своими устройствами.**
+**Send files, folders, photos, text and links between your devices.**
 
-[Установка](docs/install.md) · [Начать](#первый-обмен) · [Клиенты](#клиенты) · [CLI](desktop/CLI.md) · [Go SDK](SDK.md) · [Примеры](examples/README.md) · [Документация](docs/README.md)
+**English** · [Русский](README.ru.md)
+
+[Download](https://github.com/bropines/tailshare/releases/latest) · [Install](docs/install.md) · [First transfer](#first-transfer) · [CLI](#command-line) · [Go SDK](#go-sdk)
 
 </div>
 
-TailShare работает поверх уже установленного Tailscale или напрямую в локальной сети. На Android он встраивается в TailSocks и принимает данные даже в режиме **только SOCKS без TUN**. На компьютере второй VPN-демон не нужен.
-
-| При отправке | При получении |
-| --- | --- |
-| Ссылки и небольшие файлы могут пройти раньше большой передачи | Получатель видит отправителя и решает, принять ли предложение |
-| К файлам можно добавить подпись и ссылку | Получатель увидит их как отдельные текстовые файлы в том же каталоге |
-| Папка передаётся вместе с вложенными и пустыми каталогами | Одно подтверждение на весь пакет, контроль целостности по SHA‑256 |
-| После короткого обрыва недостающие блоки отправляются повторно | Ссылки и файлы открываются только по действию пользователя |
-
-## Клиенты
-
-| Платформа | Интерфейс | Как запустить |
-| --- | --- | --- |
-| [Windows](docs/windows.md) | Rust, egui и системный трей | Соберите оба EXE и откройте `tailshare.exe` |
-| [Браузер](docs/web.md) | Локальная страница для текста и ссылок | `tailshare web` либо «Открыть в браузере» из трея Windows |
-| [Android](docs/integration.md) | В составе TailSocks | В сборке с интеграцией откройте **Настройки → Общий доступ → TailShare** |
-| [Linux](linux/README.md) | GTK 4 и libadwaita | [Сборка пакета GNOME](linux/build.sh) для x86‑64 |
-| [macOS](macos/README.md) | SwiftUI | Соберите приложение на Mac для Apple Silicon или Intel |
-| [Терминал](desktop/CLI.md) | Команды, JSON, stdin/stdout | Соберите Go-клиент по инструкции ниже |
+TailShare uses an existing Tailscale connection or a direct connection over your LAN. On Android, sharing is built into [TailSocks](https://github.com/bropines/tailsocks) and works in SOCKS-only mode with no TUN interface.
 
 <table>
-<tr><td width="33%"><a href="docs/screens/windows-fluent-list.png"><img alt="Отправка в Windows" src="docs/screens/windows-fluent-list.png"></a></td><td width="33%"><a href="docs/screens/linux-progress.png"><img alt="Передача и проверка в GNOME" src="docs/screens/linux-progress.png"></a></td><td width="33%"><a href="docs/screens/macos-send.png"><img alt="Окно отправки на macOS" src="docs/screens/macos-send.png"></a></td></tr>
+<tr><td width="33%"><a href="docs/screens/windows-send-en.png"><img alt="Send files on Windows" src="docs/screens/windows-send-en.png"></a></td><td width="33%"><a href="docs/screens/linux-send-en.png"><img alt="Choose a recipient in GNOME" src="docs/screens/linux-send-en.png"></a></td><td width="33%"><a href="docs/screens/macos-send.png"><img alt="Choose a recipient on macOS" src="docs/screens/macos-send.png"></a></td></tr>
 <tr><th>Windows</th><th>GNOME</th><th>macOS</th></tr>
 </table>
 
-В предпросмотре egui для Windows и на снимках других клиентов показаны демонстрационные данные. Клиенты в разработке. Каталог `dist` создаётся локально при сборке.
+The previews use sample data. Desktop clients and the browser interface support English and Russian from v0.3.1.
 
-## Отправка из файлового менеджера
+## Choose a client
 
-| Платформа | Как открыть выделение в TailShare |
+| Platform | Getting started |
 | --- | --- |
-| [Проводник](docs/windows.md#отправка-из-проводника) | После `tailshare.exe shell install` используйте «Отправить → TailShare» или пункт для отдельного файла и папки |
-| [GNOME Files](linux/README.md) | После `python3 file_manager.py install` используйте «Открыть с помощью» или сценарий Nautilus |
-| [Finder](macos/README.md) | «Службы → Отправить через TailShare…» или «Открыть с помощью» |
+| Windows 10 and 11 x64 | Run the installer or extract the [portable ZIP](https://github.com/bropines/tailshare/releases/latest/download/TailShare-Portable-x64.zip) and open `tailshare.exe`. Keep both EXE files together. |
+| Linux x86‑64 | Install the [GNOME client](linux/README.md) with GTK 4 and libadwaita. |
+| macOS 13+ | Choose arm64 for Apple Silicon or x86_64 for Intel. |
+| Android | In a TailSocks build with TailShare, open **Settings → Sharing → TailShare**. |
+| Browser | Run `tailshare web` and open the private URL on the same computer to exchange text and links. |
+| Terminal | Run `tailshare --help` for commands, JSON output and stdin/stdout support. |
 
-Проверьте список, выберите получателя и подтвердите отправку. Выделение файлов само по себе передачу не запускает.
+[Installation, updates and signing information](docs/install.md)
 
-## Попробовать за минуту
+## First transfer
 
-Для демо достаточно Go 1.23. Два участника обменяются текстом через loopback. Установка Tailscale и доступ к другим устройствам не нужны.
+1. Start Tailscale on both devices, or start SOCKS in TailSocks on Android. Enable TailShare. For a direct local transfer, choose LAN and verify the network on both devices.
+2. Open **Pairing**. Verify the other device's QR code or compare its ID and SHA‑256 fingerprint. Repeat on the second device. In the interactive console use `peers` and `pin`.
+3. Select a recipient and send a link such as `https://example.org/`. Check the sender on the other device and accept the request. Opening a received link is a separate action.
+
+For two-way transfers, allow TCP 28116 between the two devices in your tailnet policy and local firewall. Keep the port off the public internet. Keep `identity.pem` private.
+
+To share from the file manager, use **Send to → TailShare** in Explorer after `tailshare.exe shell install`, **Open With** or the Nautilus script in GNOME Files, or **Services** in Finder. Review the selection and confirm the recipient before sending.
+
+## Large transfers
+
+- The default inbox quota is **8 GiB**. Raise it on the receiver before a larger transfer. Exporting a copy needs additional space.
+- A file or batch can be up to **1 TiB**. A directory tree can contain up to 4,096 entries, including empty directories. One approval covers the batch.
+- File transfers use **4 MiB** blocks, SHA‑256 verification and 1–32 adaptive parallel requests. Short interruptions trigger retries of missing blocks. Small files and links can pass a large transfer in progress.
+- Captions and links added to a file batch arrive as separate text files. TailShare uses its own mutually authenticated TLS protocol. The [LocalSend experiment](experiments/localsend/README.md) runs separately.
+
+## Command line
+
+After pairing, use the device ID from `peers`. Each send writes a JSON receipt to stdout. Progress goes to stderr.
+
+```sh
+tailshare peers
+PEER='PHONE_ID'
+tailshare probe --peer "$PEER" --timeout 15s
+tailshare send --peer "$PEER" --progress file README.md
+printf 'Hello from the laptop!\n' | tailshare send --peer "$PEER" text -
+```
+
+[CLI reference](desktop/CLI.md) · [Python and PowerShell examples](examples/README.md)
+
+## Go SDK
+
+Try a text transfer between two local endpoints with Go 1.23 or later. No account or other device is required.
 
 ```sh
 git clone https://github.com/bropines/tailshare.git
@@ -55,13 +73,15 @@ cd tailshare
 go run ./examples/loopback
 ```
 
-Ответьте `y`, чтобы принять сообщение. Нажмите Enter, чтобы отклонить. [Код демо](examples/loopback/main.go) показывает, как создать два экземпляра SDK, закрепить ключи и обработать согласие.
+Type `y` to accept or press Enter to decline. The [example](examples/loopback/main.go) shows how to create endpoints, pin keys and handle consent.
 
-## Первый обмен
+To embed the standard-library-only SDK in your Go module, run `go get github.com/bropines/tailshare@v0.3.1`. The host supplies transport, peer identification, trust policy and consent UI.
 
-Соберите клиент из корня репозитория. [Модуль desktop](desktop/go.mod) требует Go 1.27.5. Версия Go для SDK ниже.
+### Build the desktop client
 
-**Windows · PowerShell**
+Use Go 1.27.5 for the [desktop module](desktop/go.mod). For Windows, install Rust as well.
+
+**Windows PowerShell**
 
 ```powershell
 cargo build --locked --release --manifest-path rust-ui/Cargo.toml --target-dir dist/cargo
@@ -70,49 +90,11 @@ go -C desktop build -trimpath -o ../dist/tailshare.exe .
 .\dist\tailshare.exe
 ```
 
-**Linux и macOS · терминал**
+**Linux and macOS console**
 
 ```sh
 go -C desktop build -trimpath -o ../dist/tailshare .
 ./dist/tailshare listen
 ```
 
-1. **Подключитесь.** Запустите Tailscale на компьютере и SOCKS в TailSocks на телефоне. Включите обмен через TailShare. Для сети без Tailscale на компьютере используйте [отдельный режим LAN](docs/lan.md).
-2. **Сверьте оба устройства.** В Windows откройте «Сопряжение». Отсканируйте QR-код телефоном, затем загрузите QR телефона в Windows или введите ID и отпечаток вручную. В консоли используйте [команды peers и pin](desktop/README.md#первый-обмен-в-консоли).
-3. **Отправьте ссылку.** Выберите получателя, нажмите «Проверить», затем отправьте `https://example.org/`. Подтвердите приём на другом устройстве.
-
-В режиме Tailscale политика сети и локальный firewall должны разрешать входящий TCP 28116 между выбранными устройствами. Для передачи в обе стороны проверьте оба направления. Не открывайте порт в интернет. Никому не передавайте файл `identity.pem`.
-
-## Автоматизация
-
-После сопряжения выберите идентификатор из `peers`. Один вызов `send` выдаёт одну квитанцию JSON. Прогресс идёт в stderr.
-
-```sh
-./dist/tailshare peers
-PEER='PHONE_ID'
-./dist/tailshare probe --peer "$PEER" --timeout 15s
-./dist/tailshare send --peer "$PEER" --progress file README.md
-printf 'Привет с ноутбука!\n' | ./dist/tailshare send --peer "$PEER" text -
-```
-
-[Python и PowerShell](examples/README.md) · [Приём в файл или stdout](desktop/CLI.md#разовый-приём) · [Управление процессом через NDJSON](desktop/CLI.md#длительный-сеанс-ndjson)
-
-## Лимиты и совместимость
-
-[Типы данных и смешанные наборы](docs/content.md)
-
-- **8 ГиБ** — стандартная квота входящих. Перед большой передачей увеличьте её на получателе. Для экспорта копии понадобится дополнительное место.
-- **1 ТиБ** — предел файла или пакета. В одном дереве до 4096 объектов, включая каталоги.
-- **4 МиБ** — размер полного блока. Число одновременных запросов меняется автоматически в пределах 1–32. Верхний предел можно уменьшить.
-- **10 ГиБ** переданы в обе стороны между Windows и Android с принудительным обрывом соединений. [Замеры и ограничения WSA](docs/P6-validation.md) описывают условия опыта.
-- Клиенты используют собственный протокол с взаимной проверкой TLS. [Эксперимент с LocalSend](experiments/localsend/README.md) запускается отдельно.
-
-## Для разработчиков
-
-```sh
-go get github.com/bropines/tailshare@v0.0.0-20261228074718-0c3867b3d285
-```
-
-Выполняйте эту команду в модуле своего приложения. Корневой SDK использует только стандартную библиотеку Go. Приложение предоставляет транспорт, сопоставление соединений с устройствами, политику доверия и интерфейс согласия.
-
-[Встраивание SDK](SDK.md) · [Архитектура](docs/architecture.md) · [Протокол](docs/protocol.md) · [Интеграция Android](docs/integration.md) · [Сборка и тестирование](CONTRIBUTING.md)
+[SDK](SDK.md) · [Architecture](docs/architecture.md) · [Protocol](docs/protocol.md) · [Android integration](docs/integration.md) · [Build and test](CONTRIBUTING.md) · [More documentation in Russian](docs/README.md)

@@ -27,18 +27,23 @@ struct TailShareApp: App {
         .defaultSize(width: 940, height: 650)
         .commands {
             SidebarCommands()
-            CommandMenu("Обмен") {
-                Button("Отправить файлы…") { model.chooseFiles(folder: false) }
+            CommandMenu(LocalizedStringKey(L("Transfer", "Обмен"))) {
+                Button(L("Send Files…", "Отправить файлы…")) { model.chooseFiles(folder: false) }
                     .keyboardShortcut("o")
                     .disabled(model.selected == nil || model.finderSelection != nil)
-                Button("Отправить папку…") { model.chooseFiles(folder: true) }
+                Button(L("Send Folder…", "Отправить папку…")) { model.chooseFiles(folder: true) }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                     .disabled(model.selected == nil || model.finderSelection != nil)
                 Divider()
-                Button("Входящие") { model.page = .inbox }.keyboardShortcut("i")
-                Button("Сопряжение") { model.page = .pair }.keyboardShortcut("k")
+                Button(L("Inbox", "Входящие")) { model.page = .inbox }.keyboardShortcut("i")
+                Button(L("Pairing", "Сопряжение")) { model.page = .pair }.keyboardShortcut("k")
                 Divider()
-                Toggle("Показывать в строке меню", isOn: $showMenuBarExtra)
+                Picker(L("Language", "Язык"), selection: $model.language) {
+                    ForEach(Language.allCases, id: \.self) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                Toggle(L("Show in Menu Bar", "Показывать в строке меню"), isOn: $showMenuBarExtra)
             }
         }
 
@@ -50,11 +55,11 @@ struct TailShareApp: App {
                     FinderDelegate.showWindow()
                     if NSApp.modalWindow == nil { model.page = page }
                 } label: {
-                    Label(page.rawValue, systemImage: page.icon)
+                    Label(page.title, systemImage: page.icon)
                 }
             }
             Divider()
-            Button("Завершить TailShare") { NSApp.terminate(nil) }
+            Button(L("Quit TailShare", "Завершить TailShare")) { NSApp.terminate(nil) }
         } label: {
             Image(systemName: menuStatus.symbol)
                 .accessibilityLabel("TailShare · " + menuStatus.title)
@@ -71,12 +76,12 @@ private enum AccentChoice: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .system: return "Системный"
-        case .blue: return "Синий"
-        case .teal: return "Бирюзовый"
-        case .purple: return "Фиолетовый"
-        case .pink: return "Розовый"
-        case .orange: return "Оранжевый"
+        case .system: return L("System", "Системный")
+        case .blue: return L("Blue", "Синий")
+        case .teal: return L("Teal", "Бирюзовый")
+        case .purple: return L("Purple", "Фиолетовый")
+        case .pink: return L("Pink", "Розовый")
+        case .orange: return L("Orange", "Оранжевый")
         }
     }
 
@@ -100,7 +105,7 @@ struct MainPane: View {
         NavigationSplitView {
             List(selection: $model.page) {
                 ForEach(Page.allCases, id: \.self) { page in
-                    Label(page.rawValue, systemImage: page.icon)
+                    Label(page.title, systemImage: page.icon)
                         .badge(page == .inbox ? model.inbox.awaitingConsent : 0)
                         .tag(page)
                 }
@@ -116,14 +121,14 @@ struct MainPane: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(model.route.isEmpty ? "Tailscale" : "LAN · " + model.route)
                                 .lineLimit(1).font(.callout.weight(.medium))
-                            Text(model.connected ? "Подключено" : "Нет подключения")
+                            Text(model.connected ? L("Connected", "Подключено") : L("Disconnected", "Нет подключения"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }.contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).padding(14).help("Открыть настройки сети")
+                .buttonStyle(.plain).padding(14).help(L("Open network settings", "Открыть настройки сети"))
             }
         } detail: {
             VStack(spacing: 0) {
@@ -137,43 +142,45 @@ struct MainPane: View {
                 HStack(spacing: 10) {
                     Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle")
                         .foregroundStyle(model.failed ? Color.orange : Color.secondary)
-                    Text(model.note).lineLimit(2).font(.callout).textSelection(.enabled).help(model.note)
+                    Text(model.note.text).lineLimit(2).font(.callout).textSelection(.enabled).help(model.note.text)
                     Spacer()
                     if model.inbox.verifying {
-                        Label("Проверка", systemImage: "doc.badge.clock")
-                            .font(.callout).help("Ожидаем проверки и подтверждения доставки")
+                        Label(L("Verifying", "Проверка"), systemImage: "doc.badge.clock")
+                            .font(.callout).help(L("Waiting for verification and delivery confirmation", "Ожидаем проверки и подтверждения доставки"))
                     }
                     if let progress = model.inbox.progress, progress < 1 {
                         ProgressView(value: progress).frame(width: 100)
-                            .accessibilityLabel("Общий прогресс отправки")
+                            .accessibilityLabel(L("Overall upload progress", "Общий прогресс отправки"))
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)
             }
-            .navigationTitle((model.page ?? .send).rawValue)
+            .navigationTitle((model.page ?? .send).title)
             .toolbar {
                 Button {
                     model.refreshShared()
                     model.send(Command("interfaces"))
                     if model.connected { model.send(Command("peers")) }
-                } label: { Label("Обновить", systemImage: "arrow.clockwise") }
+                } label: { Label(L("Refresh", "Обновить"), systemImage: "arrow.clockwise") }
                 .keyboardShortcut("r")
-                .help("Обновить список устройств и сетей")
+                .help(L("Refresh devices and networks", "Обновить список устройств и сетей"))
                 Menu {
-                    Picker("Цвет акцента", selection: $accent) {
+                    Picker(L("Accent color", "Цвет акцента"), selection: $accent) {
                         ForEach(AccentChoice.allCases, id: \.self) { choice in
                             Text(choice.title).tag(choice)
                         }
                     }.pickerStyle(.inline)
                 } label: {
-                    Label("Цвет акцента", systemImage: "paintpalette")
-                }.help("Цвет акцента · " + accent.title)
+                    Label(L("Accent color", "Цвет акцента"), systemImage: "paintpalette")
+                }.help(L("Accent color · ", "Цвет акцента · ") + accent.title)
                 Button { model.send(Command("cancel")) } label: {
-                    Label("Прервать отправку", systemImage: "stop.circle")
-                }.disabled(model.inbox.outgoing.isEmpty).help("Прервать все отправки")
+                    Label(L("Cancel transfer", "Прервать отправку"), systemImage: "stop.circle")
+                }.disabled(model.inbox.outgoing.isEmpty).help(L("Cancel all outgoing transfers", "Прервать все отправки"))
             }
         }
         .tint(accent.color)
+        .environment(\.locale, Language.locale)
+        .id(model.language)
     }
 }
 
@@ -185,21 +192,21 @@ private struct TransferProgress: View {
         if item.verifying {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small).accessibilityHidden(true)
-                Text(outgoing ? "Все данные отправлены. Ждём подтверждения получателя…"
-                              : "Все данные получены. Проверяем и сохраняем…")
+                Text(outgoing ? L("All data sent. Waiting for the recipient to confirm…", "Все данные отправлены. Ждём подтверждения получателя…")
+                              : L("All data received. Verifying and saving…", "Все данные получены. Проверяем и сохраняем…"))
                     .font(.callout)
             }
         } else if let fraction = item.fraction {
             HStack(spacing: 10) {
                 ProgressView(value: fraction)
-                    .accessibilityLabel(outgoing ? "Отправка" : "Приём")
+                    .accessibilityLabel(outgoing ? L("Sending", "Отправка") : L("Receiving", "Приём"))
                 Text("\(min(99, Int(fraction * 100)))%")
                     .monospacedDigit().font(.caption).foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
         } else {
             ProgressView().progressViewStyle(.linear)
-                .accessibilityLabel(outgoing ? "Подготовка отправки" : "Приём")
+                .accessibilityLabel(outgoing ? L("Preparing to send", "Подготовка отправки") : L("Receiving", "Приём"))
         }
     }
 }
@@ -223,7 +230,7 @@ private struct DeviceRow: View {
             }
             Spacer(minLength: 4)
             Label {
-                Text(peer.online ? "В сети" : "Не в сети")
+                Text(peer.online ? L("Online", "В сети") : L("Offline", "Не в сети"))
             } icon: {
                 Image(systemName: peer.online ? "circle.fill" : "circle")
                     .font(.system(size: 7))
@@ -231,12 +238,12 @@ private struct DeviceRow: View {
             }
             .font(.caption).foregroundStyle(.secondary).fixedSize()
             if selected {
-                Label("Выбрано", systemImage: "checkmark.circle.fill")
+                Label(L("Selected", "Выбрано"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.tint).font(.callout.weight(.medium)).fixedSize()
             } else {
-                Button(peer.usable ? "Выбрать" : "Сопрячь…", action: choose)
+                Button(peer.usable ? L("Select", "Выбрать") : L("Pair…", "Сопрячь…"), action: choose)
                     .buttonStyle(.bordered).fixedSize()
-                    .help(peer.usable ? "Выбрать получателя" : "Сверить отпечаток устройства")
+                    .help(peer.usable ? L("Choose recipient", "Выбрать получателя") : L("Verify the device fingerprint", "Сверить отпечаток устройства"))
             }
         }.padding(.vertical, 2)
     }
@@ -247,13 +254,13 @@ struct SendPane: View {
     @FocusState private var editing: Bool
     var body: some View {
         Form {
-            Section("Устройство") {
+            Section(L("Device", "Устройство")) {
                 if model.peers.isEmpty {
-                    Label(model.connected ? "Добавьте устройство по QR-коду или отпечатку." :
-                        "Для отправки подключитесь к Tailscale или выберите локальную сеть.",
+                    Label(model.connected ? L("Add a device using its QR code or fingerprint.", "Добавьте устройство по QR-коду или отпечатку.") :
+                        L("Connect to Tailscale or choose a local network to send.", "Для отправки подключитесь к Tailscale или выберите локальную сеть."),
                         systemImage: model.connected ? "qrcode" : "network")
                         .foregroundStyle(.secondary)
-                    Button(model.connected ? "Добавить устройство…" : "Выбрать сеть…") {
+                    Button(model.connected ? L("Add Device…", "Добавить устройство…") : L("Choose Network…", "Выбрать сеть…")) {
                         model.page = model.connected ? .pair : .network
                     }.buttonStyle(.borderedProminent)
                 } else {
@@ -263,7 +270,7 @@ struct SendPane: View {
                 }
             }
             if let selection = model.finderSelection {
-                Section("Из Finder · \(selection.urls.count)") {
+                Section(L("From Finder · \(selection.urls.count)", "Из Finder · \(selection.urls.count)")) {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 6) {
                             ForEach(selection.urls, id: \.path) { url in
@@ -275,41 +282,41 @@ struct SendPane: View {
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(height: min(CGFloat(selection.urls.count) * 44, 170))
-                    Text(model.selected.map { "Получатель — " + $0.display } ?? "Выберите получателя выше.")
+                    Text(model.selected.map { L("To — ", "Получатель — ") + $0.display } ?? L("Choose a recipient above.", "Выберите получателя выше."))
                     HStack {
-                        Button("Отменить выбор") { model.finderSelection = nil }
+                        Button(L("Clear Selection", "Отменить выбор")) { model.finderSelection = nil }
                         Spacer()
-                        Button("Отправить выделенное…") { model.confirmFinderSelection() }
+                        Button(L("Send Selection…", "Отправить выделенное…")) { model.confirmFinderSelection() }
                             .disabled(model.selected == nil).buttonStyle(.borderedProminent)
                     }
                 }
             } else if let item = model.sharedDraft {
-                Section("Из меню «Поделиться»") {
+                Section(L("From the Share menu", "Из меню «Поделиться»")) {
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: item.kind == .link ? "link" : item.kind == .file ? "doc" : "text.alignleft")
                             .font(.title2).foregroundStyle(.tint)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(item.kind == .link ? "Веб-ссылка" : item.kind == .file ? "Файл" : "Текст")
+                            Text(item.kind == .link ? L("Web link", "Веб-ссылка") : item.kind == .file ? L("File", "Файл") : L("Text", "Текст"))
                                 .font(.headline)
                             ScrollView {
                                 Text(verbatim: item.preview).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                             }.frame(height: item.preview.count > 120 || item.preview.contains("\n") ? 100 : 42)
                         }
                     }
-                    Text(model.selected.map { "Получатель — " + $0.display } ?? "Выберите получателя выше.")
+                    Text(model.selected.map { L("To — ", "Получатель — ") + $0.display } ?? L("Choose a recipient above.", "Выберите получателя выше."))
                     HStack {
-                        Button("Удалить", role: .destructive) { model.discardShared() }
-                        Button("Позже") { model.sharedDraft = nil }
+                        Button(L("Delete", "Удалить"), role: .destructive) { model.discardShared() }
+                        Button(L("Later", "Позже")) { model.sharedDraft = nil }
                         Spacer()
-                        Button("Отправить черновик…") { model.sendShared() }
+                        Button(L("Send Draft…", "Отправить черновик…")) { model.sendShared() }
                             .disabled(model.selected == nil).buttonStyle(.borderedProminent)
                     }
                 }
             } else {
                 if !model.sharedIDs.isEmpty {
-                    Section("Поделиться · \(model.sharedIDs.count)") {
+                    Section(L("Shared drafts · \(model.sharedIDs.count)", "Поделиться · \(model.sharedIDs.count)")) {
                         ForEach(model.sharedIDs, id: \.self) { id in
-                            Button("Просмотреть черновик №\((model.sharedIDs.firstIndex(of: id) ?? 0) + 1)…") {
+                            Button(L("Preview draft #\((model.sharedIDs.firstIndex(of: id) ?? 0) + 1)…", "Просмотреть черновик №\((model.sharedIDs.firstIndex(of: id) ?? 0) + 1)…")) {
                                 model.previewShared(id)
                             }
                         }
@@ -318,19 +325,19 @@ struct SendPane: View {
                 composer
             }
             if !model.inbox.outgoing.isEmpty {
-                Section("Отправляются") {
+                Section(L("Sending", "Отправляются")) {
                     ForEach(model.inbox.outgoing) { item in
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(item.label).lineLimit(1)
                                 Spacer()
-                                Button("Прервать") { model.send(Command("cancel", id: item.id, outgoing: true)) }
+                                Button(L("Cancel", "Прервать")) { model.send(Command("cancel", id: item.id, outgoing: true)) }
                             }
                             TransferProgress(item: item, outgoing: true)
                             if item.done != nil {
                                 Text(item.details).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                             } else {
-                                Text(item.peer + " · Подготовка или ожидание подтверждения")
+                                Text(item.peer + L(" · Preparing or waiting for approval", " · Подготовка или ожидание подтверждения"))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -338,7 +345,7 @@ struct SendPane: View {
                 }
             }
             if !model.inbox.results.isEmpty {
-                Section("Результаты отправки") {
+                Section(L("Transfer results", "Результаты отправки")) {
                     ForEach(model.inbox.results) { result in
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Image(systemName: result.error == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -349,28 +356,28 @@ struct SendPane: View {
                                 Text(result.peer).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text(result.error ?? "Доставлено")
+                            Text(result.error ?? L("Delivered", "Доставлено"))
                                 .font(.callout).multilineTextAlignment(.trailing)
                         }.textSelection(.enabled)
                     }
-                    Button("Очистить список") { model.inbox.results.removeAll() }
+                    Button(L("Clear List", "Очистить список")) { model.inbox.results.removeAll() }
                 }
             }
         }.formStyle(.grouped)
     }
 
     private var composer: some View {
-        Section(model.selected.map { "Получатель — " + $0.display } ?? "Выберите получателя") {
+        Section(model.selected.map { L("To — ", "Получатель — ") + $0.display } ?? L("Choose a recipient", "Выберите получателя")) {
             HStack(spacing: 10) {
-                Button { model.chooseFiles(folder: false) } label: { Label("Файлы и фото…", systemImage: "doc.badge.plus") }
-                Button { model.chooseFiles(folder: true) } label: { Label("Папка…", systemImage: "folder.badge.plus") }
-                Button { model.sendClipboardImage() } label: { Label("Фото из буфера…", systemImage: "photo") }
+                Button { model.chooseFiles(folder: false) } label: { Label(L("Files and Photos…", "Файлы и фото…"), systemImage: "doc.badge.plus") }
+                Button { model.chooseFiles(folder: true) } label: { Label(L("Folder…", "Папка…"), systemImage: "folder.badge.plus") }
+                Button { model.sendClipboardImage() } label: { Label(L("Clipboard Image…", "Фото из буфера…"), systemImage: "photo") }
             }.buttonStyle(.bordered).disabled(model.selected == nil)
             VStack(spacing: 10) {
                 HStack {
-                    Picker("Содержимое", selection: $model.asLink) {
-                        Text("Текст").tag(false)
-                        Text("Ссылка").tag(true)
+                    Picker(L("Content", "Содержимое"), selection: $model.asLink) {
+                        Text(L("Text", "Текст")).tag(false)
+                        Text(L("Link", "Ссылка")).tag(true)
                     }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 200)
                     Spacer()
                     Button {
@@ -379,41 +386,41 @@ struct SendPane: View {
                             editing = true
                         }
                     } label: {
-                        Label("Вставить из буфера", systemImage: "doc.on.clipboard")
+                        Label(L("Paste from Clipboard", "Вставить из буфера"), systemImage: "doc.on.clipboard")
                     }.buttonStyle(.borderless)
                 }
                 draftEditor
             }.padding(.vertical, 4)
             HStack(spacing: 10) {
-                Text("\(model.draft.utf8.count) / \(model.asLink ? 16384 : 65536) Б")
+                Text(L("\(model.draft.utf8.count) / \(model.asLink ? 16384 : 65536) B", "\(model.draft.utf8.count) / \(model.asLink ? 16384 : 65536) Б"))
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                    .accessibilityLabel("Размер черновика")
-                    .accessibilityValue("\(model.draft.utf8.count) из \(model.asLink ? 16384 : 65536) байт")
+                    .accessibilityLabel(L("Draft size", "Размер черновика"))
+                    .accessibilityValue(L("\(model.draft.utf8.count) of \(model.asLink ? 16384 : 65536) bytes", "\(model.draft.utf8.count) из \(model.asLink ? 16384 : 65536) байт"))
                 Spacer()
-                Menu("Отправить вместе…") {
-                    Button("С файлами или фото…") { model.chooseFiles(folder: false, includeDraft: true) }
-                    Button("С папкой…") { model.chooseFiles(folder: true, includeDraft: true) }
+                Menu(L("Send Together…", "Отправить вместе…")) {
+                    Button(L("With Files or Photos…", "С файлами или фото…")) { model.chooseFiles(folder: false, includeDraft: true) }
+                    Button(L("With a Folder…", "С папкой…")) { model.chooseFiles(folder: true, includeDraft: true) }
                 }
                 .fixedSize()
                 .disabled(model.selected == nil || model.draftPart == nil)
-                .help("Включить черновик и выбранные файлы в один запрос")
+                .help(L("Send the draft and selected files in one request", "Включить черновик и выбранные файлы в один запрос"))
                 Button {
                     guard let peer = model.selected, let part = model.draftPart else { return }
                     model.send(Command(model.asLink ? "send" : "text", id: peer.id, fp: peer.fp, value: part.value))
                 } label: {
-                    Label("Отправить", systemImage: "paperplane.fill")
+                    Label(L("Send", "Отправить"), systemImage: "paperplane.fill")
                 }.keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.large).help("Отправить черновик (⌘↩)")
+                    .controlSize(.large).help(L("Send draft (⌘↩)", "Отправить черновик (⌘↩)"))
                     .disabled(model.selected == nil || model.draftPart == nil)
             }
             if !model.draft.isEmpty && model.draftPart == nil {
-                Text(model.asLink ? "Проверьте адрес. Максимальная длина ссылки — 16 КиБ."
-                                  : "Текст должен занимать до 64 КиБ в UTF-8 и не содержать нулевых символов.")
+                Text(model.asLink ? L("Check the address. Links can be up to 16 KiB.", "Проверьте адрес. Максимальная длина ссылки — 16 КиБ.")
+                                  : L("Text must be at most 64 KiB in UTF-8 and contain no null characters.", "Текст должен занимать до 64 КиБ в UTF-8 и не содержать нулевых символов."))
                     .font(.caption).foregroundStyle(.orange)
             }
             if model.asLink {
-                Text("Поддерживаются HTTP(S), tg, discord, spotify, zoommtg и steam с адресом после //.")
+                Text(L("Use HTTP(S), tg, discord, spotify, zoommtg or steam with an address after //.", "Поддерживаются HTTP(S), tg, discord, spotify, zoommtg и steam с адресом после //."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -434,12 +441,12 @@ struct SendPane: View {
             }
             .overlay(alignment: .topLeading) {
                 if model.draft.isEmpty {
-                    Text(model.asLink ? "https://example.org" : "Напишите сообщение…")
+                    Text(model.asLink ? "https://example.org" : L("Write a message…", "Напишите сообщение…"))
                         .foregroundStyle(.secondary).padding(.leading, 14).padding(.top, 8)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            .accessibilityLabel(model.asLink ? "Ссылка" : "Текст")
+            .accessibilityLabel(model.asLink ? L("Link", "Ссылка") : L("Text", "Текст"))
     }
 }
 
@@ -447,44 +454,44 @@ struct PairPane: View {
     @ObservedObject var model: Model
     var body: some View {
         Form {
-            Section("Этот Mac") {
+            Section(L("This Mac", "Этот Mac")) {
                 HStack(spacing: 18) {
                     if let image = model.qr {
                         Image(nsImage: image).interpolation(.none).resizable()
-                            .frame(width: 180, height: 180).accessibilityLabel("QR-код этого Mac")
+                            .frame(width: 180, height: 180).accessibilityLabel(L("QR code for this Mac", "QR-код этого Mac"))
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Text(model.node).font(.headline).textSelection(.enabled)
                         Text(model.fp).font(.callout.monospaced()).textSelection(.enabled)
                         Button { model.copy(model.fp) } label: {
-                            Label("Скопировать отпечаток", systemImage: "doc.on.doc")
+                            Label(L("Copy Fingerprint", "Скопировать отпечаток"), systemImage: "doc.on.doc")
                         }.disabled(model.fp.isEmpty)
                     }
                 }
             }
-            Section("Другое устройство") {
+            Section(L("Other device", "Другое устройство")) {
                 Button { model.chooseQR() } label: {
-                    Label("Выбрать изображение QR-кода…", systemImage: "qrcode.viewfinder")
+                    Label(L("Choose QR Code Image…", "Выбрать изображение QR-кода…"), systemImage: "qrcode.viewfinder")
                 }
                 HStack {
-                    TextField("Код", text: $model.pairCode, prompt: Text("tailshare://pair?…"))
-                    Button("Прочитать") { model.send(Command("decode", value: model.pairCode)) }
+                    TextField(L("Code", "Код"), text: $model.pairCode, prompt: Text("tailshare://pair?…"))
+                    Button(L("Read", "Прочитать")) { model.send(Command("decode", value: model.pairCode)) }
                         .disabled(!model.pairCode.hasPrefix("tailshare://pair?"))
                 }
                 TextField("ID", text: $model.partner)
                 TextField("SHA-256", text: $model.fingerprint)
                 Button { model.pin() } label: {
-                    Label("Проверить и добавить…", systemImage: "checkmark.shield")
+                    Label(L("Verify and Add…", "Проверить и добавить…"), systemImage: "checkmark.shield")
                 }.buttonStyle(.borderedProminent)
                     .disabled(model.partner.isEmpty || model.fingerprint.isEmpty)
             }
-            Section("Доверенные устройства") {
+            Section(L("Trusted devices", "Доверенные устройства")) {
                 ForEach(model.peers.filter { $0.trusted }) { peer in
                     HStack {
                         Text(peer.id).textSelection(.enabled)
                         Spacer()
-                        Button("Отозвать доверие…", role: .destructive) {
-                            if model.confirm("Отозвать доверие?", peer.id, "Отозвать") {
+                        Button(L("Revoke Trust…", "Отозвать доверие…"), role: .destructive) {
+                            if model.confirm(L("Revoke trust?", "Отозвать доверие?"), peer.id, L("Revoke", "Отозвать")) {
                                 model.send(Command("unpin", id: peer.id))
                             }
                         }
@@ -499,38 +506,38 @@ struct NetworkPane: View {
     @ObservedObject var model: Model
     var body: some View {
         Form {
-            Section("Частная сеть") {
+            Section(L("Private network", "Частная сеть")) {
                 LabeledContent {
-                    Button(model.route.isEmpty && model.connected ? "Переподключить…" : "Подключить…") {
+                    Button(model.route.isEmpty && model.connected ? L("Reconnect…", "Переподключить…") : L("Connect…", "Подключить…")) {
                         model.changeNetwork("")
                     }
                 } label: {
                     if model.route.isEmpty && model.connected {
-                        Label("Tailscale подключён", systemImage: "checkmark.circle.fill")
+                        Label(L("Tailscale connected", "Tailscale подключён"), systemImage: "checkmark.circle.fill")
                     } else {
-                        Label("Установленный Tailscale", systemImage: "network")
+                        Label(L("Installed Tailscale client", "Установленный Tailscale"), systemImage: "network")
                     }
                 }
             }
-            Section("Локальная сеть") {
-                Text("Выберите адрес этого Mac. Для LAN используется отдельный отпечаток. Включайте обнаружение только в знакомой сети.")
+            Section(L("Local network", "Локальная сеть")) {
+                Text(L("Choose this Mac’s address. LAN uses a separate fingerprint. Only enable discovery on a network you trust.", "Выберите адрес этого Mac. Для LAN используется отдельный отпечаток. Включайте обнаружение только в знакомой сети."))
                     .foregroundStyle(.secondary)
                 ForEach(model.ips, id: \.self) { ip in
                     LabeledContent(ip) {
-                        Button(ip == model.route && model.connected ? "Переподключить…" : "Включить LAN…") {
+                        Button(ip == model.route && model.connected ? L("Reconnect…", "Переподключить…") : L("Enable LAN…", "Включить LAN…")) {
                             model.changeNetwork(ip)
                         }
                     }
                 }
-                if model.ips.isEmpty { Text("Нет доступных частных адресов IPv4.").foregroundStyle(.secondary) }
-                Button("Обновить адреса") { model.send(Command("interfaces")) }
+                if model.ips.isEmpty { Text(L("No private IPv4 addresses available.", "Нет доступных частных адресов IPv4.")).foregroundStyle(.secondary) }
+                Button(L("Refresh Addresses", "Обновить адреса")) { model.send(Command("interfaces")) }
             }
-            Section("Лимиты профиля") {
-                TextField("Входящие, МиБ", text: $model.quotaMiB)
-                TextField("Отправка, КиБ/с", text: $model.rateKiB)
-                Text("Скорость общая для исходящих файлов. Укажите 0, чтобы снять ограничение.")
+            Section(L("Profile limits", "Лимиты профиля")) {
+                TextField(L("Inbox, MiB", "Входящие, МиБ"), text: $model.quotaMiB)
+                TextField(L("Upload, KiB/s", "Отправка, КиБ/с"), text: $model.rateKiB)
+                Text(L("All outgoing files share this limit. Enter 0 for unlimited uploads.", "Скорость общая для исходящих файлов. Укажите 0, чтобы снять ограничение."))
                     .font(.caption).foregroundStyle(.secondary)
-                Button("Применить лимиты…") { model.applyLimits() }.buttonStyle(.borderedProminent)
+                Button(L("Apply Limits…", "Применить лимиты…")) { model.applyLimits() }.buttonStyle(.borderedProminent)
             }.disabled(!model.connected)
         }.formStyle(.grouped)
     }
@@ -543,29 +550,29 @@ struct InboxPane: View {
             if model.inbox.pending.isEmpty && model.inbox.history.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "tray").font(.system(size: 36)).foregroundStyle(.secondary)
-                    Text("Входящих пока нет").font(.title3.bold())
-                    Text("Перед каждой передачей вы сможете подтвердить приём или отказаться.")
+                    Text(L("Your inbox is empty", "Входящих пока нет")).font(.title3.bold())
+                    Text(L("You can accept or decline each incoming request.", "Перед каждой передачей вы сможете подтвердить приём или отказаться."))
                         .foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }.frame(maxWidth: .infinity).padding(32)
             }
             if !model.inbox.pending.isEmpty {
-                Section("Запросы и передача") {
+                Section(L("Requests and transfers", "Запросы и передача")) {
                     ForEach(model.inbox.pending) { item in
                         VStack(alignment: .leading, spacing: 10) {
                             metadata(item)
                             if item.accepted {
                                 TransferProgress(item: item, outgoing: false)
-                                Button("Прервать") { model.send(Command("cancel", id: item.id)) }
+                                Button(L("Cancel", "Прервать")) { model.send(Command("cancel", id: item.id)) }
                             } else {
                                 HStack {
-                                    Button("Отклонить", role: .destructive) {
+                                    Button(L("Decline", "Отклонить"), role: .destructive) {
                                         model.send(Command("reject", id: item.id))
                                     }
                                     Spacer()
                                     Button {
                                         model.send(Command("accept", id: item.id))
                                     } label: {
-                                        Label("Принять", systemImage: "tray.and.arrow.down")
+                                        Label(L("Accept", "Принять"), systemImage: "tray.and.arrow.down")
                                     }.buttonStyle(.borderedProminent).controlSize(.large)
                                 }
                             }
@@ -574,18 +581,18 @@ struct InboxPane: View {
                 }
             }
             if !model.inbox.history.isEmpty {
-                Section("Получено в этом сеансе") {
+                Section(L("Received this session", "Получено в этом сеансе")) {
                     ForEach(model.inbox.history) { item in
                         VStack(alignment: .leading, spacing: 10) {
                             metadata(item)
                             if item.isFile {
-                                Button(item.kind == "batch" ? "В новую папку…" : "Сохранить копию…") { model.save(item) }
+                                Button(item.kind == "batch" ? L("Save to New Folder…", "В новую папку…") : L("Save a Copy…", "Сохранить копию…")) { model.save(item) }
                             } else if let value = item.value {
                                 Text(verbatim: value).textSelection(.enabled)
                                 HStack {
-                                    Button("Скопировать") { model.copy(value) }
+                                    Button(L("Copy", "Скопировать")) { model.copy(value) }
                                     if item.kind == "link", linkURL(value) != nil {
-                                        Button("Открыть…") { model.openLink(value) }
+                                        Button(L("Open…", "Открыть…")) { model.openLink(value) }
                                     }
                                 }
                             }

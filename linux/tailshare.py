@@ -2,6 +2,7 @@
 """Native Linux shell for the TailShare companion. Only stdio connects the two."""
 import base64
 import json
+import os
 from pathlib import Path
 import queue
 import re
@@ -14,6 +15,14 @@ import time
 from urllib.parse import urlsplit
 import unicodedata
 
+from tailshare_i18n import LANGUAGE, OPTIONS, load_choice, save_choice, service_message, size_text, tr
+
+# Set the language of in-process GTK controls before the toolkit starts.
+# Applications launched for links keep the desktop's own language preference.
+DESKTOP_LANGUAGE = os.environ.get("LANGUAGE")
+if __name__ == "__main__":
+    os.environ["LANGUAGE"] = LANGUAGE
+
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
@@ -21,7 +30,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, GObject, Pango
 
 HERE = Path(__file__).resolve().parent
 APP = "io.github.bropines.TailShare"
-KINDS = {"batch": "Набор файлов", "file": "Файл", "image": "Изображение", "link": "Ссылка", "text": "Текст"}
+KINDS = {"batch": tr("File bundle"), "file": tr("File"), "image": tr("Image"), "link": tr("Link"), "text": tr("Text")}
 PIN = re.compile("[0-9a-f]{64}")
 V = Gtk.Orientation.VERTICAL
 
@@ -63,12 +72,12 @@ def preference(scheme, app_id=None):
 FILE_LABELS = {
     suffix: label
     for label, extensions in (
-        ("Контакты", "vcf vcard"),
-        ("Календарь", "ics ifb vcs"),
-        ("Аудио", "aac aiff flac m4a mp3 oga ogg opus wav wma"),
-        ("Видео", "3gp avi m4v mkv mov mp4 mpeg mpg webm wmv"),
-        ("Геоданные", "geojson gpx kml kmz"),
-        ("Заметка", "md markdown org rst txt"),
+        (tr("Contacts"), "vcf vcard"),
+        (tr("Calendar"), "ics ifb vcs"),
+        (tr("Audio"), "aac aiff flac m4a mp3 oga ogg opus wav wma"),
+        (tr("Video"), "3gp avi m4v mkv mov mp4 mpeg mpg webm wmv"),
+        (tr("Location"), "geojson gpx kml kmz"),
+        (tr("Note"), "md markdown org rst txt"),
     )
     for suffix in extensions.split()
 }
@@ -111,29 +120,30 @@ def command_frame(cmd, **fields):
 
 
 def title_of(event):
-    title = event.get("name") or KINDS.get(event.get("kind"), "Передача")
+    title = event.get("name") or KINDS.get(event.get("kind"), tr("Transfer"))
     if event.get("kind") == "batch" and event.get("count"):
-        title = f"Набор файлов · {event['count']} шт."
+        title = (tr("File bundle · 1 item") if event["count"] == 1
+                 else tr("File bundle · {count} items", count=event["count"]))
     return plain(title)
 
 
 def progress_text(event, stalled=False):
     if event.get("type") == "started":
-        return "Подготовка или ожидание подтверждения"
+        return tr("Preparing or waiting for approval")
     if event.get("total", 0) <= 0:
-        return "Ожидание подтверждения" if event.get("outgoing") else "Приём…"
+        return tr("Waiting for approval") if event.get("outgoing") else tr("Receiving…")
     if event["done"] >= event["total"]:
-        return "Ожидание подтверждения доставки…" if event.get("outgoing") else "Проверка и сохранение…"
-    text = f"{GLib.format_size(event['done'])} из {GLib.format_size(event['total'])}"
+        return tr("Waiting for delivery confirmation…") if event.get("outgoing") else tr("Verifying and saving…")
+    text = tr("{done} of {total}", done=size_text(event["done"]), total=size_text(event["total"]))
     if stalled:
-        return text + " · Ожидание данных…"
+        return text + tr(" · Waiting for data…")
     if event.get("speed", 0) > 0:
-        text += " · " + GLib.format_size(event["speed"]) + "/с"
+        text += " · " + size_text(event["speed"]) + tr("/s")
     if event.get("eta", 0) > 0:
         m, s = divmod(event["eta"], 60)
         h, m = divmod(m, 60)
         eta = f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
-        text += " · осталось " + eta
+        text += tr(" · remaining ") + eta
     return text
 
 
@@ -181,7 +191,7 @@ class TransferRow(Adw.PreferencesRow):
         details.append(self.detail)
         self.spinner = Gtk.Spinner()
         box.append(self.spinner)
-        self.cancel = button(cancel, icon="process-stop-symbolic", tip="Отменить передачу", style="flat")
+        self.cancel = button(cancel, icon="process-stop-symbolic", tip=tr("Cancel transfer"), style="flat")
         box.append(self.cancel)
 
     def update(self, event):
@@ -191,7 +201,7 @@ class TransferRow(Adw.PreferencesRow):
             self.set_title(name)
             self.name.set_label(name)
             self.name.set_tooltip_text(name)
-            self.cancel.set_tooltip_text("Отменить передачу · " + name)
+            self.cancel.set_tooltip_text(tr("Cancel transfer · ") + name)
             self.bar.update_property([Gtk.AccessibleProperty.LABEL], [name])
         total, done = event.get("total", 0), event.get("done", 0)
         self.transferring = total > 0 and done < total
@@ -318,18 +328,18 @@ class Window(Adw.ApplicationWindow):
         title = Adw.ViewSwitcherTitle(stack=self.stack, title="TailShare")
         header = Adw.HeaderBar(title_widget=title)
         header.pack_start(button(self.refresh, icon="view-refresh-symbolic",
-                                 tip="Обновить устройства и сети (Ctrl+R)", style="flat"))
+                                 tip=tr("Refresh devices and networks (Ctrl+R)"), style="flat"))
         self.network_button = button(lambda: self.stack.set_visible_child_name("network"),
-                                     icon="network-offline-symbolic", tip="Сеть", style="flat")
+                                     icon="network-offline-symbolic", tip=tr("Network"), style="flat")
         header.pack_end(self.network_button)
         shell.add_top_bar(header)
         bar = Adw.ViewSwitcherBar(stack=self.stack)
         title.bind_property("title-visible", bar, "reveal", GObject.BindingFlags.SYNC_CREATE)
         shell.add_bottom_bar(bar)
         self.send_ui()
-        self.inbox_page, inbox = self.page("inbox", "Входящие", "folder-download-symbolic")
-        self.empty = Adw.StatusPage(title="Пока нет передач", icon_name="folder-download-symbolic",
-                                    description="Здесь появятся запросы от доверенных устройств.")
+        self.inbox_page, inbox = self.page("inbox", tr("Inbox"), "folder-download-symbolic")
+        self.empty = Adw.StatusPage(title=tr("No transfers yet"), icon_name="folder-download-symbolic",
+                                    description=tr("Requests from trusted devices will appear here."))
         inbox.append(self.empty)
         self.inbox = Gtk.Box(orientation=V, spacing=12)
         inbox.append(self.inbox)
@@ -341,7 +351,7 @@ class Window(Adw.ApplicationWindow):
             self.bridge = Bridge(backend, self.event)
             self.connect_to("")
         except OSError:
-            self.connection.set_subtitle("Не удалось запустить локальный модуль TailShare")
+            self.connection.set_subtitle(tr("Could not start the local TailShare service"))
             self.stack.set_visible_child_name("network")
 
     def page(self, name, title, icon):
@@ -352,24 +362,24 @@ class Window(Adw.ApplicationWindow):
         return self.stack.add_titled_with_icon(scroll, name, title, icon), box
 
     def send_ui(self):
-        _, page = self.page("send", "Передача", "mail-send-symbolic")
+        _, page = self.page("send", tr("Transfer"), "mail-send-symbolic")
         page.set_margin_top(16)
         page.set_spacing(14)
-        group = Adw.PreferencesGroup(title="Получатель")
-        self.target = Adw.ComboRow(title="Устройство", use_subtitle=True)
+        group = Adw.PreferencesGroup(title=tr("Recipient"))
+        self.target = Adw.ComboRow(title=tr("Device"), use_subtitle=True)
         self.target_icon = Gtk.Image(icon_name="computer-symbolic")
         self.target.add_prefix(self.target_icon)
         self.target.connect("notify::selected", self.selected)
-        self.manage = button(self.manage_peer, label="Сопряжение", tip="Проверить устройство и доверие", style="flat")
+        self.manage = button(self.manage_peer, label=tr("Pairing"), tip=tr("Check device and trust settings"), style="flat")
         group.set_header_suffix(self.manage)
         group.add(self.target)
         page.append(group)
         self.selection = None
         self.selection_group = Adw.PreferencesGroup(visible=False)
-        self.selection_row = row("Из «Файлов»", icon="folder-symbolic")
+        self.selection_row = row(tr("From Files"), icon="folder-symbolic")
         self.selection_row.add_suffix(button(self.discard_selection, icon="window-close-symbolic",
-                                             tip="Сбросить выбор", style="flat"))
-        self.review_button = button(self.review_selection, label="Проверить…", style="suggested-action")
+                                             tip=tr("Clear selection"), style="flat"))
+        self.review_button = button(self.review_selection, label=tr("Review…"), style="suggested-action")
         self.selection_row.add_suffix(self.review_button)
         self.selection_group.add(self.selection_row)
         page.append(self.selection_group)
@@ -381,46 +391,46 @@ class Window(Adw.ApplicationWindow):
         page.append(self.guide)
         self.compose = Gtk.Box(orientation=V, spacing=14)
         page.append(self.compose)
-        files = Adw.PreferencesGroup(title="Файлы")
+        files = Adw.PreferencesGroup(title=tr("Files"))
         for folder, title, icon, desc in [
-            (False, "Файлы и фотографии", "mail-attachment-symbolic", "Одно подтверждение"),
-            (True, "Папка", "folder-symbolic", "Целиком, без архива"),
+            (False, tr("Files and photos"), "mail-attachment-symbolic", tr("One approval for all items")),
+            (True, tr("Folder"), "folder-symbolic", tr("Entire folder without compression")),
         ]:
             item = row(title, desc, icon)
-            choose = button(lambda f=folder: self.files(f), icon="go-next-symbolic", tip="Выбрать", style="flat")
+            choose = button(lambda f=folder: self.files(f), icon="go-next-symbolic", tip=tr("Choose"), style="flat")
             item.add_suffix(choose)
             item.set_activatable_widget(choose)
             files.add(item)
-        clipboard = row("Изображение из буфера", "Проверить и отправить в PNG", "edit-paste-symbolic")
-        preview = button(self.paste_image, icon="go-next-symbolic", tip="Посмотреть", style="flat")
+        clipboard = row(tr("Clipboard image"), tr("Preview and send as PNG"), "edit-paste-symbolic")
+        preview = button(self.paste_image, icon="go-next-symbolic", tip=tr("Preview"), style="flat")
         clipboard.add_suffix(preview)
         clipboard.set_activatable_widget(preview)
         files.add(clipboard)
         self.compose.append(files)
-        message = Adw.PreferencesGroup(title="Сообщение")
-        message.set_header_suffix(button(self.paste, label="Вставить из буфера", style="flat"))
+        message = Adw.PreferencesGroup(title=tr("Message"))
+        message.set_header_suffix(button(self.paste, label=tr("Paste from clipboard"), style="flat"))
         self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=14, right_margin=14,
                                  top_margin=12, bottom_margin=12, accepts_tab=False)
-        self.text.update_property([Gtk.AccessibleProperty.LABEL], ["Сообщение"])
+        self.text.update_property([Gtk.AccessibleProperty.LABEL], [tr("Message")])
         self.text.get_buffer().connect("changed", self.changed)
         area = Gtk.ScrolledWindow(child=self.text, min_content_height=84)
         card = Gtk.Overlay(child=area, overflow=Gtk.Overflow.HIDDEN)
         card.add_css_class("card")
-        self.placeholder = Gtk.Label(label="Напишите сообщение", can_target=False,
+        self.placeholder = Gtk.Label(label=tr("Write a message"), can_target=False,
                                      xalign=0, valign=Gtk.Align.START, margin_start=14, margin_top=12)
         self.placeholder.add_css_class("dim-label")
         card.add_overlay(self.placeholder)
         message.add(card)
         self.compose.append(message)
         controls = Gtk.Box(spacing=10)
-        self.link = Gtk.CheckButton(label="Ссылка", hexpand=True)
+        self.link = Gtk.CheckButton(label=tr("Link"), hexpand=True)
         controls.append(self.link)
         self.link.connect("toggled", lambda _: self.changed(self.text.get_buffer()))
         self.add_files = Gtk.MenuButton(valign=Gtk.Align.CENTER, icon_name="mail-attachment-symbolic",
-                                        tooltip_text="Отправить вместе с вложениями", sensitive=False)
+                                        tooltip_text=tr("Send with attachments"), sensitive=False)
         self.add_files.add_css_class("circular")
         controls.append(self.add_files)
-        self.send = button(self.send_text, label="Отправить", style="suggested-action")
+        self.send = button(self.send_text, label=tr("Send"), style="suggested-action")
         self.send.add_css_class("pill")
         self.send.set_sensitive(False)
         controls.append(self.send)
@@ -435,10 +445,10 @@ class Window(Adw.ApplicationWindow):
         def attach(folder):
             choices.popdown()
             self.files(folder, with_message=True)
-        self.attach.append(button(lambda: attach(False), label="С файлами…", style="flat"))
-        self.attach.append(button(lambda: attach(True), label="С папкой…", style="flat"))
-        self.transfer = row("Исходящие передачи")
-        self.transfer.add_suffix(button(lambda: self.post("cancel"), label="Отменить все"))
+        self.attach.append(button(lambda: attach(False), label=tr("With files…"), style="flat"))
+        self.attach.append(button(lambda: attach(True), label=tr("With a folder…"), style="flat"))
+        self.transfer = row(tr("Outgoing transfers"))
+        self.transfer.add_suffix(button(lambda: self.post("cancel"), label=tr("Cancel all")))
         transfers = Adw.PreferencesGroup(visible=False)
         transfers.add(self.transfer)
         self.transfers = transfers
@@ -453,31 +463,31 @@ class Window(Adw.ApplicationWindow):
             self.manage_peer()
 
     def pair_ui(self):
-        _, page = self.page("pair", "Доверие", "security-high-symbolic")
-        self.identity = Adw.PreferencesGroup(title="Это устройство")
+        _, page = self.page("pair", tr("Trust"), "security-high-symbolic")
+        self.identity = Adw.PreferencesGroup(title=tr("This device"))
         self.qr = Gtk.Picture(height_request=218, width_request=218, halign=Gtk.Align.CENTER,
-                              alternative_text="QR-код для сопряжения")
+                              alternative_text=tr("Pairing QR code"))
         self.identity.add(self.qr)
         self.qr.set_margin_top(12)
-        self.self_row = row("Идентификатор")
+        self.self_row = row(tr("Device ID"))
         self.self_row.add_suffix(button(lambda: self.copy(self.session["fp"]), icon="edit-copy-symbolic",
-                                        tip="Скопировать отпечаток", style="flat"))
+                                        tip=tr("Copy fingerprint"), style="flat"))
         self.identity.add(self.self_row)
         page.append(self.identity)
-        self.pair = Adw.PreferencesGroup(title="Другое устройство",
-            description="Сверьте отпечатки на обоих экранах. Для обмена добавьте доверие с обеих сторон.")
+        self.pair = Adw.PreferencesGroup(title=tr("Other device"),
+            description=tr("Compare the fingerprints on both screens. Both devices must trust each other."))
         page.append(self.pair)
-        load = row("QR-код", "Открыть изображение для проверки", "image-x-generic-symbolic")
-        pick = button(self.scan, icon="document-open-symbolic", tip="Открыть изображение QR-кода", style="flat")
+        load = row(tr("QR code"), tr("Open an image to verify"), "image-x-generic-symbolic")
+        pick = button(self.scan, icon="document-open-symbolic", tip=tr("Open a QR code image"), style="flat")
         load.add_suffix(pick)
         load.set_activatable_widget(pick)
         self.pair.add(load)
-        self.peer_id = Adw.EntryRow(title="ID устройства или lan:IPv4")
-        self.pin = Adw.EntryRow(title="Отпечаток SHA-256 или код TailShare")
+        self.peer_id = Adw.EntryRow(title=tr("Device ID or lan:IPv4"))
+        self.pin = Adw.EntryRow(title=tr("SHA-256 fingerprint or TailShare code"))
         self.pair.add(self.peer_id)
         self.pair.add(self.pin)
-        self.trust = button(self.review, label="Проверить и добавить…", style="suggested-action")
-        self.unpin = button(self.forget, label="Отозвать доверие…", style="destructive-action")
+        self.trust = button(self.review, label=tr("Review and add…"), style="suggested-action")
+        self.unpin = button(self.forget, label=tr("Revoke trust…"), style="destructive-action")
         actions = Gtk.Box(orientation=V, spacing=8, halign=Gtk.Align.CENTER, margin_top=16)
         for btn in (self.trust, self.unpin):
             btn.add_css_class("pill")
@@ -498,39 +508,61 @@ class Window(Adw.ApplicationWindow):
                                  (valid and (not trusted or trusted.get("fp") != fp.lower())))
 
     def network_ui(self):
-        _, page = self.page("network", "Сеть", "network-wired-symbolic")
-        group = Adw.PreferencesGroup(title="Подключение")
+        _, page = self.page("network", tr("Network"), "network-wired-symbolic")
+        group = Adw.PreferencesGroup(title=tr("Connection"))
         self.connection = row("TailShare", icon="network-transmit-receive-symbolic")
         group.add(self.connection)
-        tail = row("Tailscale", "Через установленную службу", "network-vpn-symbolic")
-        self.connect_tail = button(lambda: self.switch(""), label="Подключить")
+        tail = row("Tailscale", tr("Use the installed service"), "network-vpn-symbolic")
+        self.connect_tail = button(lambda: self.switch(""), label=tr("Connect"))
         tail.add_suffix(self.connect_tail)
-        self.tail_active = Gtk.Image(icon_name="object-select-symbolic", tooltip_text="Подключено", visible=False)
+        self.tail_active = Gtk.Image(icon_name="object-select-symbolic", tooltip_text=tr("Connected"), visible=False)
         self.tail_active.add_css_class("accent")
         tail.add_suffix(self.tail_active)
         group.add(tail)
         page.append(group)
-        self.lan = Adw.PreferencesGroup(title="Локальная сеть",
-            description="Выберите частный IPv4-адрес. Устройства в подсети смогут узнать имя и отпечаток LAN. "
-                        "Используются TCP 28116 и UDP 28117.")
+        self.lan = Adw.PreferencesGroup(title=tr("Local network"),
+            description=tr("Choose a private IPv4 address. Devices on the subnet can discover your name and "
+                           "LAN fingerprint. Uses TCP 28116 and UDP 28117."))
         page.append(self.lan)
-        limits = Adw.PreferencesGroup(title="Лимиты профиля",
-            description="На все исходящие файлы вместе. 0 снимает ограничение скорости.")
+        limits = Adw.PreferencesGroup(title=tr("Profile limits"),
+            description=tr("Applies to all outgoing files combined. Set to 0 for unlimited speed."))
         self.quota = Adw.SpinRow.new_with_range(1, 8 << 20, 1)
-        self.quota.set_title("Входящие, МиБ")
+        self.quota.set_title(tr("Inbox, MiB"))
         self.rate = Adw.SpinRow.new_with_range(0, 1 << 30, 64)
-        self.rate.set_title("Отправка, КиБ/с")
+        self.rate.set_title(tr("Upload, KiB/s"))
         limits.add(self.quota)
         limits.add(self.rate)
-        self.apply = button(self.apply_limits, label="Применить…", style="suggested-action")
+        self.apply = button(self.apply_limits, label=tr("Apply…"), style="suggested-action")
         limits.set_header_suffix(self.apply)
         for spin in (self.quota, self.rate):
             spin.connect("notify::value", self.update_limits)
         page.append(limits)
         self.limits = limits
-        note = Gtk.Label(label="Во время приёма оставьте приложение открытым.", wrap=True)
+        language = Adw.PreferencesGroup(description=tr("Language changes apply next time you open TailShare."))
+        self.language = Adw.ComboRow(title=tr("Language"), model=Gtk.StringList.new(
+            [tr("System"), "English", "Русский"]))
+        self.language.add_prefix(Gtk.Image(icon_name="preferences-desktop-locale-symbolic"))
+        self.language_choice = load_choice()
+        self.language.set_selected(OPTIONS.index(self.language_choice))
+        self.language.connect("notify::selected", self.change_language)
+        language.add(self.language)
+        page.append(language)
+        note = Gtk.Label(label=tr("Keep the app open while receiving."), wrap=True)
         note.add_css_class("dim-label")
         page.append(note)
+
+    def change_language(self, combo, *_):
+        choice = OPTIONS[combo.get_selected()]
+        if choice == self.language_choice:
+            return
+        try:
+            save_choice(choice)
+        except OSError:
+            combo.set_selected(OPTIONS.index(self.language_choice))
+            self.toast(tr("Could not save the language preference"))
+            return
+        self.language_choice = choice
+        self.toast(tr("Language changes apply next time you open TailShare."))
 
     def update_limits(self, *_):
         rate = int(self.rate.get_value())
@@ -539,7 +571,7 @@ class Window(Adw.ApplicationWindow):
             self.rate.remove_css_class("error")
         else:
             self.rate.add_css_class("error")
-        self.apply.set_tooltip_text(None if valid else "Минимум 64 КиБ/с или 0 без ограничения")
+        self.apply.set_tooltip_text(None if valid else tr("At least 64 KiB/s or 0 for unlimited speed"))
         dirty = self.session and (int(self.quota.get_value()) != self.session.get("quota", 8 << 30) >> 20
                                   or rate != self.session.get("rate", 0) >> 10)
         self.apply.set_sensitive(bool(dirty and valid))
@@ -549,8 +581,8 @@ class Window(Adw.ApplicationWindow):
         ip = self.session.get("ip", "") if connected else ""
         self.network_button.set_icon_name("network-offline-symbolic" if not connected else
                                           "network-wired-symbolic" if ip else "network-vpn-symbolic")
-        self.network_button.set_tooltip_text("Нет подключения" if not connected else
-                                             "Подключено · " + ("LAN " + ip if ip else "Tailscale"))
+        self.network_button.set_tooltip_text(tr("Not connected") if not connected else
+                                             tr("Connected · ") + ("LAN " + ip if ip else "Tailscale"))
         if connected:
             self.network_button.add_css_class("accent")
         else:
@@ -564,11 +596,12 @@ class Window(Adw.ApplicationWindow):
     def apply_limits(self):
         quota, rate = int(self.quota.get_value()), int(self.rate.get_value())
         if 0 < rate < 64:
-            self.toast("Минимальная скорость — 64 КиБ/с")
+            self.toast(tr("Minimum speed is 64 KiB/s"))
             return
-        self.confirm("Изменить лимиты?", "Для применения потребуется переподключение. "
-                     "Текущие передачи прервутся, черновик и история сеанса будут очищены.",
-                     "Применить", lambda: self.post("settings", quota=quota << 20, rate=rate << 10))
+        self.confirm(tr("Change limits?"),
+                     tr("Applying these settings reconnects TailShare. Active transfers will stop, "
+                        "and your draft and session history will be cleared."),
+                     tr("Apply"), lambda: self.post("settings", quota=quota << 20, rate=rate << 10))
 
     def close_bridge(self, *_):
         self.stop_timer()
@@ -583,14 +616,14 @@ class Window(Adw.ApplicationWindow):
 
     def post(self, cmd, **fields):
         if not self.bridge or not self.bridge.post(cmd, **fields):
-            self.toast("Не удалось поставить команду в очередь. Проверьте размер данных и подключение.")
+            self.toast(tr("Could not queue the command. Check the data size and connection."))
             return False
         return True
 
     def disconnected(self):
         self.generation += 1
         self.session = None
-        self.self_row.set_title("Идентификатор")
+        self.self_row.set_title(tr("Device ID"))
         self.self_row.set_subtitle("")
         self.link.set_active(False)
         self.text.get_buffer().set_text("")
@@ -606,7 +639,8 @@ class Window(Adw.ApplicationWindow):
         self.qr.set_paintable(None)
         self.identity.set_sensitive(False)
         self.pair.set_sensitive(False)
-        self.connection.set_subtitle("Нет соединения")
+        self.connection.set_subtitle(tr("Disconnected"))
+        self.connection.set_tooltip_text(None)
         self.update_network()
         self.update_limits()
         self.transfer.set_visible(False)
@@ -621,13 +655,13 @@ class Window(Adw.ApplicationWindow):
 
     def connect_to(self, ip):
         self.disconnected()
-        self.connection.set_subtitle("Подключение…")
+        self.connection.set_subtitle(tr("Connecting…"))
         self.post("connect", ip=ip)
 
     def switch(self, ip):
         if self.session:
-            self.confirm("Сменить сеть?", "Текущие передачи прервутся. У каждой сети свои настройки доверия.",
-                         "Переключить", lambda: self.connect_to(ip))
+            self.confirm(tr("Switch networks?"), tr("Active transfers will stop. Each network has its own trust settings."),
+                         tr("Switch"), lambda: self.connect_to(ip))
         else:
             self.connect_to(ip)
 
@@ -645,7 +679,7 @@ class Window(Adw.ApplicationWindow):
             dialog.set_extra_child(Gtk.ScrolledWindow(child=label, max_content_height=180,
                                                        propagate_natural_height=True,
                                                        hscrollbar_policy=Gtk.PolicyType.NEVER))
-        dialog.add_response("no", "Отмена")
+        dialog.add_response("no", tr("Cancel"))
         dialog.add_response("yes", yes)
         dialog.set_default_response("no")
         dialog.set_close_response("no")
@@ -661,9 +695,9 @@ class Window(Adw.ApplicationWindow):
             if label != p["id"]:
                 label += " · " + plain(p["id"])
             if not p["trusted"]:
-                label += " · Требуется сопряжение"
+                label += tr(" · Pairing required")
             elif not p["online"]:
-                label += " · Не в сети"
+                label += tr(" · Offline")
             labels.append(label)
         idx = next((i for i, p in enumerate(peers)
                     if old and p["id"] == old["id"] and p.get("fp") == old.get("fp")), None)
@@ -673,9 +707,9 @@ class Window(Adw.ApplicationWindow):
         if stale:
             # Adw.ComboRow ignores INVALID_LIST_POSITION when populated.
             # Keep its forced first item empty until an explicit selection.
-            labels.insert(0, "Выберите получателя")
+            labels.insert(0, tr("Choose a recipient"))
             self.peers = [{}] + peers
-        self.target.set_model(Gtk.StringList.new(labels or ["Устройства не найдены" if self.session else "Нет подключения"]))
+        self.target.set_model(Gtk.StringList.new(labels or [tr("No devices found") if self.session else tr("Not connected")]))
         self.target.set_selected(0 if stale else (idx or 0))
         self.reselect = stale
         self.target.set_sensitive(bool(peers))
@@ -713,26 +747,26 @@ class Window(Adw.ApplicationWindow):
         else:
             icon = "channel-secure-symbolic" if online else "network-offline-symbolic"
         self.target_icon.set_from_icon_name(icon)
-        self.target.set_title("Доверенное устройство" if ready else "Устройство")
+        self.target.set_title(tr("Trusted device") if ready else tr("Device"))
         self.guide.set_visible(not ready)
         if ready:
             return
         self.guide_action.set_visible(True)
         if not self.session:
             self.guide.set_icon_name("network-offline-symbolic")
-            self.guide.set_title("Нет подключения")
-            self.guide.set_description("Выберите Tailscale или локальную сеть.")
-            self.guide_action.set_label("Выбрать сеть")
+            self.guide.set_title(tr("Not connected"))
+            self.guide.set_description(tr("Choose Tailscale or a local network."))
+            self.guide_action.set_label(tr("Choose network"))
         elif not current and any(self.peers):
             self.guide.set_icon_name("computer-symbolic")
-            self.guide.set_title("Выберите получателя")
-            self.guide.set_description("Укажите устройство в списке выше.")
+            self.guide.set_title(tr("Choose a recipient"))
+            self.guide.set_description(tr("Select a device from the list above."))
             self.guide_action.set_visible(False)
         else:
             self.guide.set_icon_name("security-high-symbolic")
-            self.guide.set_title("Сопрягите устройства" if current else "Добавьте устройство")
-            self.guide.set_description("Сверьте отпечатки на обоих устройствах для первого обмена.")
-            self.guide_action.set_label("Перейти к сопряжению")
+            self.guide.set_title(tr("Pair your devices") if current else tr("Add a device"))
+            self.guide.set_description(tr("Compare the fingerprints on both devices before your first transfer."))
+            self.guide_action.set_label(tr("Go to pairing"))
 
     def manage_peer(self):
         self.clear_pair()
@@ -753,23 +787,25 @@ class Window(Adw.ApplicationWindow):
 
     def confirm_pin(self, peer, fp):
         if not PIN.fullmatch(fp) or not re.fullmatch(r"[a-zA-Z0-9._:-]{1,132}", peer):
-            self.toast("Проверьте ID и полный отпечаток SHA-256")
+            self.toast(tr("Check the ID and the full SHA-256 fingerprint"))
             return
         def trust():
             self.peer_id.set_text(peer)
             self.pin.set_text(fp)
             self.post("pin", id=peer, fp=fp)
-        self.confirm("Доверять устройству?", f"{peer}\n\nСверьте все группы цифр и букв на втором экране.\n\n{fp_display(fp)}",
-                     "Доверять", trust)
+        self.confirm(tr("Trust this device?"),
+                     tr("{peer}\n\nCompare every group of letters and digits with the other screen.\n\n{fingerprint}",
+                        peer=peer, fingerprint=fp_display(fp)),
+                     tr("Trust device"), trust)
 
     def forget(self):
         peer = self.peer_id.get_text().strip()
         if any(p and p["id"] == peer and p["trusted"] for p in self.peers):
-            self.confirm("Отозвать доверие?", plain(peer), "Отозвать", lambda: self.post("unpin", id=peer))
+            self.confirm(tr("Revoke trust?"), plain(peer), tr("Revoke"), lambda: self.post("unpin", id=peer))
 
     def copy(self, value):
         self.get_clipboard().set(value)
-        self.toast("Скопировано")
+        self.toast(tr("Copied"))
 
     def paste(self):
         version, peer = self.generation, self.recipient()
@@ -781,9 +817,9 @@ class Window(Adw.ApplicationWindow):
                 if value and len(value.encode()) <= 65536:
                     self.text.get_buffer().set_text(value)
                 else:
-                    self.toast("Нужен текст размером до 64 КиБ")
+                    self.toast(tr("Use text up to 64 KiB"))
             except GLib.Error:
-                self.toast("В буфере нет текста")
+                self.toast(tr("No text on the clipboard"))
         self.get_clipboard().read_text_async(None, received)
 
     def cleanup_images(self):
@@ -807,20 +843,20 @@ class Window(Adw.ApplicationWindow):
     def review_image(self, peer, texture):
         if (texture is None or max(texture.get_width(), texture.get_height()) > 32768 or
                 texture.get_width() * texture.get_height() > 32 << 20):
-            self.toast("Нужно изображение до 32 мегапикселей")
+            self.toast(tr("Choose an image up to 32 megapixels"))
             return
         version = self.generation
-        dialog = Adw.AlertDialog(heading="Отправить изображение?", body=plain(peer["id"]), body_use_markup=False)
+        dialog = Adw.AlertDialog(heading=tr("Send this image?"), body=plain(peer["id"]), body_use_markup=False)
         dialog.set_extra_child(Gtk.Picture(paintable=texture, height_request=160, can_shrink=True))
-        dialog.add_response("no", "Отмена")
-        dialog.add_response("yes", "Отправить")
+        dialog.add_response("no", tr("Cancel"))
+        dialog.add_response("yes", tr("Send"))
         dialog.set_default_response("no")
         dialog.set_close_response("no")
         def submit(_, response):
             if response != "yes" or version != self.generation or self.recipient() != peer:
                 return
             if len(self.staged) >= 4:
-                self.toast("Дождитесь обработки предыдущих изображений")
+                self.toast(tr("Wait for the previous images to finish processing"))
                 return
             try:
                 data = texture.save_to_png_bytes()
@@ -836,24 +872,24 @@ class Window(Adw.ApplicationWindow):
                     if str(path) not in self.staged:
                         folder.cleanup()
             except (OSError, ValueError, GLib.Error):
-                self.toast("Не удалось подготовить PNG размером до 64 МиБ")
+                self.toast(tr("Could not prepare a PNG of up to 64 MiB"))
         dialog.connect("response", submit)
         dialog.present(self)
 
     def open_link(self, value):
         scheme = link_scheme(value)
         if not scheme:
-            self.toast("Не удалось проверить ссылку")
+            self.toast(tr("Could not verify the link"))
             return
         apps = [app for app in Gio.AppInfo.get_all_for_type("x-scheme-handler/" + scheme)
                 if app.supports_uris() and app.get_id()]
         saved = preference(scheme)
-        picker = Adw.ComboRow(title="Открыть в", use_subtitle=True)
-        picker.set_model(Gtk.StringList.new(["Как в системе"] + [plain(a.get_display_name()) for a in apps]))
+        picker = Adw.ComboRow(title=tr("Open with"), use_subtitle=True)
+        picker.set_model(Gtk.StringList.new([tr("System default")] + [plain(a.get_display_name()) for a in apps]))
         picker.set_selected(next((i for i, app in enumerate(apps, 1) if app.get_id() == saved), 0))
         choices = Adw.PreferencesGroup()
         choices.add(picker)
-        remember = Adw.SwitchRow(title=f"Запомнить для {scheme} в TailShare")
+        remember = Adw.SwitchRow(title=tr("Remember this choice for {scheme} in TailShare", scheme=scheme))
         choices.add(remember)
         # Plain text, with the entire URL accessible before opening.
         preview = Gtk.Label(label=value, selectable=True, wrap=True,
@@ -862,10 +898,10 @@ class Window(Adw.ApplicationWindow):
         box.append(Gtk.ScrolledWindow(child=preview, max_content_height=180, propagate_natural_height=True,
                                       hscrollbar_policy=Gtk.PolicyType.NEVER))
         box.append(choices)
-        dialog = Adw.AlertDialog(heading="Открыть ссылку?")
+        dialog = Adw.AlertDialog(heading=tr("Open this link?"))
         dialog.set_extra_child(box)
-        dialog.add_response("no", "Отмена")
-        dialog.add_response("yes", "Открыть")
+        dialog.add_response("no", tr("Cancel"))
+        dialog.add_response("yes", tr("Open"))
         dialog.set_default_response("no")
         dialog.set_close_response("no")
         version = self.generation
@@ -877,34 +913,38 @@ class Window(Adw.ApplicationWindow):
                 return
             try:
                 ctx = self.get_display().get_app_launch_context()
+                if DESKTOP_LANGUAGE is None:
+                    ctx.unsetenv("LANGUAGE")
+                else:
+                    ctx.setenv("LANGUAGE", DESKTOP_LANGUAGE)
                 if idx:
                     apps[idx - 1].launch_uris([value], ctx)
                 else:
                     Gio.AppInfo.launch_default_for_uri(value, ctx)
             except GLib.Error:
-                self.toast("Нет подходящего приложения или запуск не удался")
+                self.toast(tr("No suitable app found or the app failed to launch"))
                 return
             if remember.get_active():
                 try:
                     preference(scheme, apps[idx - 1].get_id() if idx else "")
                 except (OSError, GLib.Error):
-                    self.toast("Не удалось сохранить выбор")
+                    self.toast(tr("Could not save your choice"))
         dialog.connect("response", launch)
         dialog.present(self)
 
     def changed(self, buf):
         count = buf.get_char_count()
         link = self.link.get_active()
-        self.placeholder.set_label("Вставьте ссылку" if link else "Напишите сообщение")
+        self.placeholder.set_label(tr("Paste a link") if link else tr("Write a message"))
         self.placeholder.set_visible(count == 0)
         error = ""
         if count:
             if link:
                 if count > 16384 or not link_scheme(buf.get_text(*buf.get_bounds(), False)):
-                    error = "Укажите ссылку с поддерживаемой схемой, например https://example.org, до 16 КиБ."
+                    error = tr("Enter a supported link up to 16 KiB, such as https://example.org.")
             # A Unicode code point occupies at most four UTF-8 bytes.
             elif count > 65536 or (count > 16384 and len(buf.get_text(*buf.get_bounds(), False).encode()) > 65536):
-                error = "Максимальный размер текста — 64 КиБ."
+                error = tr("Maximum text size is 64 KiB.")
         self.draft_error.set_label(error)
         self.draft_error.set_visible(bool(error))
         for control in (self.send, self.attach, self.add_files):
@@ -917,11 +957,11 @@ class Window(Adw.ApplicationWindow):
             return None
         if self.link.get_active():
             if not link_scheme(value):
-                self.toast("Нужна ссылка HTTP(S), tg, discord, spotify, zoommtg или steam до 16 КиБ")
+                self.toast(tr("Enter an HTTP(S), tg, discord, spotify, zoommtg or steam link up to 16 KiB"))
                 return None
             return {"kind": "link", "value": value}
         if len(value.encode()) > 65536 or "\x00" in value:
-            self.toast("Максимальный размер текста — 64 КиБ, без нулевых символов")
+            self.toast(tr("Maximum text size is 64 KiB, with no null characters"))
             return None
         return {"kind": "text", "value": value}
 
@@ -941,14 +981,14 @@ class Window(Adw.ApplicationWindow):
                     return
                 paths = [item.get_path() for item in f] if method == "open_multiple" else [f.get_path()]
                 if len(paths) > 4096 or not all(paths) or len(json.dumps(paths, ensure_ascii=False).encode()) > 500 << 10:
-                    self.toast("Выберите до 4096 локальных файлов с путями до 500 КиБ в сумме")
+                    self.toast(tr("Choose up to 4,096 local files with paths totaling up to 500 KiB"))
                     return
                 callback(paths)
             except UnicodeError:
-                self.toast("Выберите пути в кодировке UTF-8")
+                self.toast(tr("Choose paths encoded in UTF-8"))
             except GLib.Error as err:
                 if err.code != Gtk.DialogError.DISMISSED:
-                    self.toast("Не удалось выбрать локальный файл")
+                    self.toast(tr("Could not select the local file"))
         getattr(dialog, method)(self, None, done)
 
     def discard_selection(self):
@@ -957,18 +997,19 @@ class Window(Adw.ApplicationWindow):
 
     def stage_files(self, files):
         if self.selection:
-            self.toast("Сначала отправьте или сбросьте предыдущий выбор")
+            self.toast(tr("Send or clear the previous selection first"))
             return False
         try:
             self.selection = local_paths(files)
         except ValueError:
-            self.toast("Выберите до 4096 локальных файлов или папок без служебных символов")
+            self.toast(tr("Choose up to 4,096 local files or folders without control characters"))
             return False
         # A file-manager request never inherits the current destination.
         self.reselect = True
         self.set_peers([p for p in self.peers if p])
         paths = self.selection
-        self.selection_row.set_subtitle(f"{len(paths)} шт. · {Path(paths[0]).name[:80]}")
+        self.selection_row.set_subtitle(tr("Items selected — {count} · {name}",
+                                           count=len(paths), name=Path(paths[0]).name[:80]))
         self.selection_group.set_visible(True)
         self.stack.set_visible_child_name("send")
         return True
@@ -977,30 +1018,31 @@ class Window(Adw.ApplicationWindow):
         paths = self.selection
         peer = self.recipient()
         if not paths or not peer:
-            self.toast("Выберите доверенное устройство в разделе «Получатель»")
+            self.toast(tr("Choose a trusted device under Recipient"))
             return
         try:
             snapshot = selection_info(paths)
         except (ValueError, OSError, RuntimeError):
-            self.toast("Проверьте доступность файлов. Символические ссылки и специальные файлы запрещены.")
+            self.toast(tr("Check file availability. Symbolic links and special files are not allowed."))
             return
         folders = sum(info[0] for info in snapshot)
-        details = f"Получатель — {plain(peer['id'])}\nФайлов — {len(paths) - folders} · папок — {folders}"
+        details = tr("Recipient — {peer}\nFiles — {files} · folders — {folders}",
+                     peer=plain(peer["id"]), files=len(paths) - folders, folders=folders)
         if folders:
-            details += "\nПапки отправятся со всем содержимым."
-        preview = "\n".join(("Папка · " if info[0] else file_hint(path)) + path
+            details += tr("\nFolders will be sent with all their contents.")
+        preview = "\n".join((tr("Folder · ") if info[0] else file_hint(path)) + path
                             for path, info in zip(paths, snapshot))
 
         def enqueue():
             if self.selection is not paths or self.recipient() != peer:
-                self.toast("Получатель или выбор изменился. Проверьте ещё раз.")
+                self.toast(tr("Recipient or selection changed. Review again."))
                 return
             try:
                 unchanged = snapshot == selection_info(paths)
             except (ValueError, OSError, RuntimeError):
                 unchanged = False
             if not unchanged:
-                self.toast("Файлы изменились. Проверьте выбор ещё раз.")
+                self.toast(tr("Files changed. Review the selection again."))
                 return
             if len(paths) == 1:
                 ok = self.post("folder" if folders else "file", value=paths[0], **peer)
@@ -1009,7 +1051,7 @@ class Window(Adw.ApplicationWindow):
             if ok:
                 self.discard_selection()
 
-        self.confirm("Отправить выбор?", details, "Отправить", enqueue, preview=preview)
+        self.confirm(tr("Send selection?"), details, tr("Send"), enqueue, preview=preview)
 
     def files(self, folder, with_message=False):
         peer = self.recipient()
@@ -1025,9 +1067,9 @@ class Window(Adw.ApplicationWindow):
             names = []
             for path in paths[:5]:
                 name = Path(path).name
-                names.append(("Папка · " if folder else file_hint(name)) + plain(name))
+                names.append((tr("Folder · ") if folder else file_hint(name)) + plain(name))
             if len(paths) > 5:
-                names.append(f"И ещё {len(paths) - 5}")
+                names.append(tr("And {count} more", count=len(paths) - 5))
             details = plain(peer["id"]) + "\n\n" + "\n".join(names)
 
             def enqueue():
@@ -1042,20 +1084,20 @@ class Window(Adw.ApplicationWindow):
 
             if part:
                 if len(paths) >= 4096 or len(command_frame("bundle", paths=paths, parts=[part], **peer)) > 512 << 10:
-                    self.toast("Сократите сообщение или выберите меньше файлов. Пакет вмещает до 4096 элементов.")
+                    self.toast(tr("Shorten the message or choose fewer files. A bundle can hold up to 4,096 items."))
                     return
                 generated = f"001-{part['kind']}.txt"
                 if any(Path(p).name.casefold() == generated for p in paths):
-                    self.toast(f"Имя {generated} занято. Переименуйте вложение.")
+                    self.toast(tr("The name {name} is already in use. Rename the attachment.", name=generated))
                     return
                 details += f"\n{KINDS[part['kind']]} · {generated}"
-                content = "ссылку" if part["kind"] == "link" else "текст"
-                attachment = "всю папку" if folder else "файлы"
-                title = f"Отправить {content} и {attachment}?"
-                self.confirm(title, details, "Отправить вместе", enqueue, preview=part["value"])
+                content = tr("link") if part["kind"] == "link" else tr("text")
+                attachment = tr("the entire folder") if folder else tr("files")
+                title = tr("Send {content} and {attachment}?", content=content, attachment=attachment)
+                self.confirm(title, details, tr("Send together"), enqueue, preview=part["value"])
             else:
-                self.confirm("Отправить папку целиком?" if folder else "Отправить файлы?",
-                             details, "Отправить", enqueue)
+                self.confirm(tr("Send the entire folder?") if folder else tr("Send files?"),
+                             details, tr("Send"), enqueue)
 
         self.choose("select_folder" if folder else "open_multiple", review)
 
@@ -1099,7 +1141,7 @@ class Window(Adw.ApplicationWindow):
         for e in [*self.pending.values(), *self.history]:
             ident = e["id"]
             group = Adw.PreferencesGroup()
-            amount = GLib.format_size(e.get("total", 0))
+            amount = size_text(e.get("total", 0))
             if e["type"] == "progress":
                 item = TransferRow(lambda i=ident: self.post("cancel", id=i))
                 self.progress[ident] = item
@@ -1111,14 +1153,14 @@ class Window(Adw.ApplicationWindow):
             item = row(title_of(e), f"{hint}{e['peer']} · {amount}", icons.get(e.get("kind")))
             if e["type"] == "offer":
                 item.add_suffix(button(lambda i=ident: self.post("reject", id=i), icon="window-close-symbolic",
-                                       tip="Отклонить", style="flat"))
+                                       tip=tr("Decline"), style="flat"))
                 item.add_suffix(button(lambda i=ident: self.post("accept", id=i),
-                                       label="Принять", style="suggested-action"))
+                                       label=tr("Accept"), style="suggested-action"))
             elif e["kind"] in ("text", "link"):
                 if e["kind"] == "link" and link_scheme(e["value"]):
-                    item.add_suffix(button(lambda v=e["value"]: self.open_link(v), label="Открыть…"))
+                    item.add_suffix(button(lambda v=e["value"]: self.open_link(v), label=tr("Open…")))
                 item.add_suffix(button(lambda v=e["value"]: self.copy(v), icon="edit-copy-symbolic",
-                                       tip="Копировать", style="flat"))
+                                       tip=tr("Copy"), style="flat"))
                 label = Gtk.Label(label=e["value"], selectable=True, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0,
                                   margin_start=12, margin_end=12, margin_bottom=12, margin_top=12)
                 group.add(item)
@@ -1126,7 +1168,7 @@ class Window(Adw.ApplicationWindow):
                 self.inbox.append(group)
                 continue
             else:
-                item.add_suffix(button(lambda i=ident: self.save(i), label="В новую папку…" if e["kind"] == "batch" else "Сохранить копию…"))
+                item.add_suffix(button(lambda i=ident: self.save(i), label=tr("New folder…") if e["kind"] == "batch" else tr("Save a copy…")))
             group.add(item)
             self.inbox.append(group)
 
@@ -1144,8 +1186,8 @@ class Window(Adw.ApplicationWindow):
             self.lan_actions = []
             for ip in e["ips"]:
                 item = row(ip, icon="network-wired-symbolic")
-                action = button(lambda i=ip: self.switch(i), label="Включить LAN")
-                active = Gtk.Image(icon_name="object-select-symbolic", tooltip_text="Подключено")
+                action = button(lambda i=ip: self.switch(i), label=tr("Enable LAN"))
+                active = Gtk.Image(icon_name="object-select-symbolic", tooltip_text=tr("Connected"))
                 active.add_css_class("accent")
                 item.add_suffix(action)
                 item.add_suffix(active)
@@ -1177,14 +1219,16 @@ class Window(Adw.ApplicationWindow):
             self.confirm_pin(e["id"], e["fp"])
         elif kind in ("error", "status"):
             if not self.session:
-                self.connection.set_subtitle(plain(e["message"]))
+                self.connection.set_subtitle(plain(service_message(e)))
+                self.connection.set_tooltip_text(plain(e["message"]) if e["message"].startswith(
+                    "Failed to connect to local Tailscale daemon for ") else None)
                 self.stack.set_visible_child_name("network")
             waiting = e["message"] == "Отправка…"
             self.transfer.set_visible(waiting or bool(self.outgoing))
-            self.transfer.set_subtitle("Ожидание получателя" if waiting and not self.outgoing else "")
+            self.transfer.set_subtitle(tr("Waiting for recipient") if waiting and not self.outgoing else "")
             if not waiting:
                 self.changed(self.text.get_buffer())
-                self.toast(e["message"])
+                self.toast(service_message(e))
         elif kind == "disconnected":
             self.disconnected()
             self.stack.set_visible_child_name("network")
@@ -1192,7 +1236,7 @@ class Window(Adw.ApplicationWindow):
             self.cleanup_images()
             self.disconnected()
             self.stack.set_visible_child_name("network")
-            self.toast("Локальная служба завершила работу")
+            self.toast(tr("The local service has stopped"))
         elif kind == "finished" and e.get("outgoing"):
             item = self.outgoing.pop(e.get("id"), None)
             if item:
@@ -1213,14 +1257,14 @@ class Window(Adw.ApplicationWindow):
                 e = dict(e, updated=time.monotonic())
                 self.pending[e["id"]] = e
                 if kind == "offer":
-                    self.toast("Новый запрос на передачу")
+                    self.toast(tr("New transfer request"))
                 elif e["id"] in self.progress:
                     self.update_transfer(self.progress[e["id"]], e)
                     return
             else:
                 self.pending.pop(e["id"], None)
                 if kind == "failed":
-                    self.toast("Не удалось завершить приём")
+                    self.toast(tr("Could not finish receiving"))
                 if kind == "received":
                     self.history = [e] + self.history[:15]
             self.redraw_inbox()
@@ -1249,5 +1293,5 @@ if __name__ == "__main__":
     # %F and Nautilus supply paths. Never reinterpret URI arguments as local
     # paths, including file://host URIs for which GFile may drop the host.
     if any(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value) for value in sys.argv[1:]):
-        sys.exit("Выберите локальные файлы вместо URI")
+        sys.exit(tr("Choose local files instead of URIs"))
     sys.exit(TailShare(HERE / "tailshare").run(sys.argv))

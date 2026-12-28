@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 
 FILES = {
+    'PORTABLE': 'TailShare-Portable-x64.zip',
+    'NOTICES': 'THIRD-PARTY-NOTICES.zip',
     'WINDOWS': 'TailShare-Setup-x64.exe',
     'LINUX': 'tailshare-linux-amd64-gnome.tar.gz',
     'ARM64': 'TailShare-macOS-arm64.zip',

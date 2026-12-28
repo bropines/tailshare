@@ -1,4 +1,5 @@
 //! Use the hosting backend or start an adjacent one. No shell, PATH lookup, or implicit connect.
+use crate::locale::Status;
 use eframe::egui;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -11,8 +12,18 @@ use std::time::Duration;
 
 const COMMAND_LIMIT: usize = 512 << 10;
 const EVENT_LIMIT: u64 = 1 << 20;
-const STOPPED: &str = "Процесс TailShare остановлен";
-const START_FAILED: &str = "Не удалось запустить локальный процесс TailShare";
+fn stopped_error() -> Status {
+    Status::new(
+        "Процесс TailShare остановлен",
+        "The TailShare process has stopped",
+    )
+}
+fn start_error() -> Status {
+    Status::new(
+        "Не удалось запустить локальный процесс TailShare",
+        "Could not start the local TailShare process",
+    )
+}
 
 /// Only intermediate byte counts may be dropped under backpressure.
 /// An initial zero-byte progress event can acknowledge an accepted offer.
@@ -55,7 +66,7 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub fn start(ctx: egui::Context) -> Result<Self, String> {
+    pub fn start(ctx: egui::Context) -> Result<Self, Status> {
         // In hosted mode the Go parent owns the backend and both pipe ends.
         // Never start another backend or send diagnostics to stdout.
         if std::env::args_os()
@@ -64,13 +75,16 @@ impl Bridge {
         {
             return Self::attach(ctx, None, std::io::stdout(), std::io::stdin());
         }
-        let exe = std::env::current_exe().map_err(|_| START_FAILED)?;
+        let exe = std::env::current_exe().map_err(|_| start_error())?;
         let backend = exe.with_file_name(format!("tailshare{}", std::env::consts::EXE_SUFFIX));
-        let meta = backend
-            .symlink_metadata()
-            .map_err(|_| "Рядом с интерфейсом нет исполняемого файла TailShare")?;
+        let meta = backend.symlink_metadata().map_err(|_| {
+            Status::new(
+                "Рядом с интерфейсом нет исполняемого файла TailShare",
+                "TailShare executable missing from the app folder",
+            )
+        })?;
         if !meta.is_file() || backend.as_os_str().eq_ignore_ascii_case(exe.as_os_str()) {
-            return Err(START_FAILED.into());
+            return Err(start_error());
         }
         let mut cmd = Command::new(&backend);
         #[cfg(windows)]
@@ -78,18 +92,18 @@ impl Bridge {
             use std::os::windows::{fs::MetadataExt, process::CommandExt};
             if meta.file_attributes() & 0x400 != 0 {
                 // FILE_ATTRIBUTE_REPARSE_POINT
-                return Err(START_FAILED.into());
+                return Err(start_error());
             }
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         let mut child = cmd
             .arg("stdio")
-            .current_dir(backend.parent().ok_or(START_FAILED)?)
+            .current_dir(backend.parent().ok_or_else(start_error)?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| START_FAILED)?;
+            .map_err(|_| start_error())?;
         let input = child.stdin.take().expect("piped stdin");
         let output = child.stdout.take().expect("piped stdout");
         Self::attach(ctx, Some(child), input, output)
@@ -100,7 +114,7 @@ impl Bridge {
         child: Option<Child>,
         mut input: impl Write + Send + 'static,
         output: impl Read + Send + 'static,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Status> {
         let (commands, requests) = mpsc::sync_channel::<Vec<u8>>(16);
         let (updates, events) = mpsc::sync_channel(64);
         let (ended, eof) = mpsc::sync_channel(1);
@@ -126,7 +140,7 @@ impl Bridge {
                 }
                 // Dropping stdin signals EOF and cancels outstanding sends in the backend.
             })
-            .map_err(|_| START_FAILED)?;
+            .map_err(|_| start_error())?;
 
         thread::Builder::new()
             .name("tailshare-events".into())
@@ -156,34 +170,41 @@ impl Bridge {
                 if !stopped.swap(true, Ordering::AcqRel) {
                     enqueue(
                         &updates,
-                        json!({"type":"backend-exit","message":STOPPED}),
+                        json!({"type":"backend-exit","message":"Процесс TailShare остановлен","messageEn":"The TailShare process has stopped"}),
                         &ctx,
                     );
                 }
             })
-            .map_err(|_| START_FAILED)?;
+            .map_err(|_| start_error())?;
         Ok(bridge)
     }
 
-    pub fn send(&self, msg: Value) -> Result<(), String> {
+    pub fn send(&self, msg: Value) -> Result<(), Status> {
         if self.stopped.load(Ordering::Acquire) {
-            return Err(STOPPED.into());
+            return Err(stopped_error());
         }
         if !msg["cmd"].is_string() {
-            return Err("Неизвестная команда".into());
+            return Err(Status::new("Неизвестная команда", "Unknown command"));
         }
-        let mut frame = serde_json::to_vec(&msg).map_err(|_| "Ошибка кодирования команды")?;
+        let mut frame = serde_json::to_vec(&msg).map_err(|_| {
+            Status::new("Ошибка кодирования команды", "Could not encode the command")
+        })?;
         frame.push(b'\n');
         if frame.len() > COMMAND_LIMIT {
-            return Err("Команда превышает 512 КиБ".into());
+            return Err(Status::new(
+                "Команда превышает 512 КиБ",
+                "Command exceeds 512 KiB",
+            ));
         }
         self.commands
             .as_ref()
-            .ok_or(STOPPED)?
+            .ok_or_else(stopped_error)?
             .try_send(frame)
             .map_err(|e| match e {
-                TrySendError::Full(_) => "Очередь команд заполнена".into(),
-                TrySendError::Disconnected(_) => STOPPED.into(),
+                TrySendError::Full(_) => {
+                    Status::new("Очередь команд заполнена", "Command queue is full")
+                }
+                TrySendError::Disconnected(_) => stopped_error(),
             })
     }
 

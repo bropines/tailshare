@@ -47,7 +47,7 @@ struct SharedDraft: Codable, Identifiable {
     }
     var preview: String {
         if let text { return text }
-        return name + " · " + ByteCountFormatter.string(fromByteCount: Int64(bytes.count), countStyle: .file)
+        return name + " · " + byteLabel(Int64(bytes.count))
     }
 }
 

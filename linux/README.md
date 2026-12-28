@@ -1,12 +1,14 @@
-# TailShare для GNOME
+# TailShare for GNOME
 
-Интерфейс написан на Python с GTK 4 и libadwaita. Приложение запускает соседний исполняемый файл `tailshare ui`. Обмен с Go-модулем идёт через стандартные потоки процесса в формате JSON по одной строке на сообщение. Веб-сервера и дополнительных портов для интерфейса нет.
+[Русский](README.ru.md)
 
-## Запуск
+The Python app uses GTK 4 and libadwaita. It starts the adjacent `tailshare ui` executable and exchanges line-delimited JSON over standard input and output. The interface requires no web server or additional listening ports.
 
-Для Linux x86-64 с Python 3, PyGObject, GTK 4.10+ и libadwaita 1.5+. В Debian 13 используются пакеты `python3-gi gir1.2-adw-1 gir1.2-gtk-4.0 adwaita-icon-theme librsvg2-common`.
+## Run
 
-В каталоге со сборками выполните следующие команды.
+Use Linux x86-64, Python 3, PyGObject, GTK 4.10+ and libadwaita 1.5+. On Debian 13, install `python3-gi gir1.2-adw-1 gir1.2-gtk-4.0 adwaita-icon-theme librsvg2-common`.
+
+From the directory containing the package, run the following commands.
 
 ```sh
 sha256sum -c SHA256SUMS.gnome
@@ -15,80 +17,90 @@ cd tailshare-linux-amd64-gnome
 ./tailshare.py
 ```
 
-Оставьте `tailshare`, `tailshare.py`, `file_manager.py` и оба файла SVG в одной папке. Для запуска не нужны установка и привилегии администратора.
+Keep `tailshare`, `tailshare.py`, `tailshare_i18n.py`, `file_manager.py` and both SVG files together. No installation or administrator privileges are required to run the app.
 
-Окно следует системному оформлению GNOME. На версиях libadwaita с поддержкой системного акцента он применяется к кнопкам, отметке выбранной сети и индикаторам. Кнопка справа в заголовке показывает состояние подключения и открывает вкладку «Сеть». При неподтверждённом устройстве вкладка «Передача» предложит перейти к сопряжению.
+TailShare follows the GNOME color scheme. On supported versions of libadwaita, the system accent highlights actions, the selected network and progress indicators. The button on the right of the header shows connection status and opens **Network**. If the recipient is untrusted, **Transfer** offers to pair the devices.
 
-## Отправка из «Файлов» GNOME
+## Language
 
-Интеграция необязательна. Сначала распакуйте архив в постоянный каталог. Из этого каталога выполните команду от своего пользователя.
+Open **Network → Language** (**Сеть → Язык** in Russian). The default **System** option uses Russian for a Russian locale and English otherwise. Select **English** or **Русский** to override it.
+
+The choice is saved in `$XDG_CONFIG_HOME/io.github.bropines.TailShare/language` under `~/.config` by default. It takes effect the next time the app opens. Finish active transfers before closing the window. The choice survives upgrades and also applies to `file_manager.py`. System dialogs and operating system diagnostics may use the desktop language.
+
+## Send from GNOME Files
+
+This integration is optional. Extract TailShare to a permanent directory and run the following command there as your own user.
 
 ```sh
 /usr/bin/python3 file_manager.py install
 ```
 
-- В Nautilus выделите локальные файлы и папки и выберите **Сценарии → TailShare** в контекстном меню. Для зарегистрированных типов файлов также доступно **Открыть с помощью → TailShare**. После установки может потребоваться заново открыть «Файлы».
-- TailShare откроет окно или покажет выделение в уже работающем окне. Для каждого нового выделения выберите доверенное устройство заново. Обновление списка не назначает получателя. Нажмите **Проверить…** в строке **Из «Файлов»**. Проверьте адресата и полные пути, затем нажмите **Отправить**. Папки включают вложенные файлы. Содержимое черновика сообщения остаётся на компьютере.
-- Кнопка × сбрасывает выбор, сохраняя исходные файлы. Повторный запуск не подменит уже выбранные файлы. После изменения получателя или содержимого выбранного файла потребуется повторное подтверждение.
-- Поддерживаются пути локальной файловой системы, до 4096 элементов на пакет. Используйте обычный каталог Nautilus. URI, символические ссылки, специальные файлы и пути со служебными символами не подходят. Для очень больших выборок действуют системные ограничения длины аргументов запуска. В этом случае откройте приложение и воспользуйтесь встроенным выбором файлов.
+- Select local files and folders in Nautilus. Use **Scripts → TailShare** in the context menu or **Open With → TailShare** for registered file types. You may need to reopen Files after installation.
+- TailShare opens a window or shows the selection in the running instance. Choose a trusted recipient for each new selection. Refreshing devices does not select a recipient. Click **Review…** in **From Files**, check the recipient and full paths, then click **Send**. Folders include their contents. Message drafts stay local.
+- The × button clears the selection and leaves the original files untouched. A second launch cannot replace an existing selection. If the recipient or file changes, review the selection again.
+- Choose up to 4,096 items in a local directory. URIs, symlinks, special files and paths with control characters are unsupported. For selections that exceed the system command-line length limit, use the app's file picker.
 
-Для обновления в том же каталоге повторите команду установки. Контрольные суммы ярлыков и значков хранятся в `$XDG_DATA_HOME/tailshare/launchers-v1.json`. Перед перемещением распакованного каталога удалите интеграцию из прежней папки.
+To upgrade in place, run the installation command again. The launcher and icon checksums live in `$XDG_DATA_HOME/tailshare/launchers-v1.json`. Before moving the application, remove integration from its old directory.
 
 ```sh
 /usr/bin/python3 file_manager.py uninstall
 ```
 
-Установщик создаёт `applications/io.github.bropines.TailShare.desktop`, `nautilus/scripts/TailShare` и две версии значка в `icons/hicolor` внутри `$XDG_DATA_HOME` (обычно `~/.local/share`). Он не настраивает автозапуск, не записывает приложения по умолчанию, не заменяет и не удаляет посторонние или изменённые файлы. При конфликте проверьте указанный путь вручную.
+The installer manages `applications/io.github.bropines.TailShare.desktop`, `nautilus/scripts/TailShare` and two icons in `icons/hicolor` under `$XDG_DATA_HOME` (normally `~/.local/share`). It leaves startup settings, default applications and unrelated or modified files alone. If a conflict occurs, inspect the reported path.
 
-## Первый обмен
+## First transfer
 
-1. При запуске приложение обращается к установленному Tailscale. Для прямого обмена в доверенной локальной сети откройте «Сеть» и явно выберите нужный частный IPv4-адрес. На втором устройстве включите тот же режим. Смена сети прерывает текущие передачи.
-2. На вкладке «Доверие» покажите свой QR-код второму устройству. Откройте QR-код второй стороны из файла или вставьте код в поле отпечатка. Для ручного ввода укажите ID и полный отпечаток. Сверьте обе стороны перед подтверждением. В LAN идентификатор имеет вид `lan:192.168.1.12`.
-3. Обновите список кнопкой в заголовке или клавишами Ctrl+R. Во вкладке «Передача» выберите получателя и содержимое. Для отправки файла или папки нужен локальный путь. Буфер читается вручную. Текст вставляется в черновик. «Изображение из буфера» показывает превью и запрашивает подтверждение перед отправкой PNG. Для снимка буфера действуют пределы в 64 МиБ, 32 × 1024² пикселей и 32 768 точек на сторону.
-4. Во «Входящих» подтвердите или отклоните запрос. Выбранные вместе файлы или дерево папки передаются с одним подтверждением. Для экспорта укажите имя нового файла или новой папки. Приложение хранит в истории последние 16 получений текущего сеанса.
-5. Закрытие окна завершает процесс и приём. После повторного запуска снова выберите LAN при необходимости.
+1. TailShare connects to the installed Tailscale service at launch. For direct transfers on a trusted LAN, open **Network** and select the private IPv4 address on each device. Switching networks interrupts active transfers.
+2. In **Trust**, show your QR code to the other device. Open their QR image or paste the pairing code in the fingerprint field. To pair manually, enter the device ID and full fingerprint. Compare both fingerprints before confirming. LAN IDs look like `lan:192.168.1.12`.
+3. Refresh devices with the header button or Ctrl+R. In **Transfer**, choose the recipient and content. Files and folders require local paths. Clipboard use is manual. Pasting text updates the draft. **Clipboard image** displays a preview before sending a PNG. Clipboard limits are 64 MiB, 32 × 1024² pixels and 32,768 pixels per side.
+4. In **Inbox**, accept or decline the request. A batch or folder requires one approval. To export it, choose a new file or directory name. Session history keeps the last 16 received items.
+5. Closing the window stops the service and incoming transfers. Select LAN again on the next launch if needed.
 
-## Сообщение с файлами или папкой
+## Messages with attachments
 
-1. Выберите получателя и напишите сообщение. Для адреса отметьте «Ссылка».
-2. Нажмите скрепку рядом с кнопкой «Отправить» и выберите «С файлами…» или «С папкой…». При обычном выборе в разделе «Файлы» черновик остаётся на компьютере.
-3. Проверьте получателя, вложения и полный текст. Нажмите «Отправить вместе». При отмене ничего не отправляется. Черновик можно использовать повторно.
-4. На принимающем устройстве подтвердите один набор файлов. При экспорте в новую папку сообщение появится в корне как `001-text.txt`, ссылка как `001-link.txt`. Содержимое хранится в UTF-8. Если выбранное вложение уже носит такое имя, переименуйте его перед отправкой.
+1. Choose a recipient and type your message. Check **Link** to send an address.
+2. Use the paperclip next to **Send** and choose **With files…** or **With a folder…**. The regular **Files** section leaves the message draft on the computer.
+3. Review the recipient, attachments and full message. Select **Send together**. Cancelling leaves the draft available for reuse.
+4. Accept the bundle on the other device. When you export it to a new folder, the UTF-8 message appears at the root as `001-text.txt` or `001-link.txt`. Rename any attachment with a conflicting name before sending.
 
-Лимиты для одной отправки через окно GNOME составляют 64 КиБ текста или 16 КиБ ссылки и до 4096 элементов с учётом сообщения и вложенных папок. Команда для локального Go-модуля вместе с путями и сообщением должна помещаться в 512 КиБ. Получателю достаточно поддержки пакетов P4.
+GNOME supports text up to 64 KiB or links up to 16 KiB, and up to 4,096 items including the message and nested folders. The command to the Go service, including paths and message, must fit in 512 KiB. The recipient needs P4 batch support.
 
-При выборе и приёме отдельных файлов клиент подсказывает тип по расширению. Например, `.vcf` — контакты, `.ics` — календарь, `.gpx` — геоданные, `.md` — заметка, `.flac` — аудио, `.mp4` — видео. Подсказка не проверяет содержимое. Приложение не открывает ссылки и не импортирует вложения автоматически.
+File type hints use extensions such as `.vcf` for contacts, `.ics` for calendars, `.gpx` for locations, `.md` for notes, `.flac` for audio and `.mp4` for video. These hints do not verify contents. Opening links and importing attachments are manual.
 
-## Как читать прогресс
+## Progress
 
-Исходящие передачи появляются сразу под выбором получателя. Входящие видны во вкладке «Входящие». Кнопка × у строки отменяет только эту передачу.
+Outgoing transfers appear below the recipient. Incoming transfers appear in **Inbox**. The × button on a row cancels that transfer only.
 
-| Состояние | Что происходит |
+| Stage | Meaning |
 | --- | --- |
-| Подготовка или ожидание подтверждения | Клиент проверяет исходные файлы или ждёт согласия получателя. До начала обмена приложение не показывает прогноз скорости. |
-| Полоса и процент | Видны объём, скорость и прогноз времени. Для длительных передач время показывается в часах, минутах и секундах. |
-| Ожидание данных | Счётчик не обновлялся как минимум 15 секунд. Устаревшие скорость и прогноз скрываются и вернутся при продолжении передачи. |
-| Проверка и сохранение | Получатель принял все байты. Подождите, пока он проверит содержимое и сохранит файл. |
-| Ожидание подтверждения доставки | Отправитель передал все блоки и ждёт итоговый ответ. До сообщения «Доставлено» оставьте обе программы открытыми. |
+| Preparing or waiting for approval | TailShare is checking source files or waiting for the recipient. Speed estimates appear once bytes begin moving. |
+| Progress bar and percentage | The row shows bytes, speed and estimated remaining time. Long transfers include hours, minutes and seconds. |
+| Waiting for data | The byte count has been unchanged for 15 seconds. Speed and time estimates return when the transfer resumes. |
+| Verifying and saving | The recipient has all bytes and is checking the contents before saving. |
+| Waiting for delivery confirmation | The sender has sent all blocks. Keep both apps open until **Delivered** appears. |
 
-## Файлы, лимиты и открытие ссылок
+## Links and limits
 
-- Кнопка «Открыть…» у принятой ссылки показывает полный адрес и выбор из зарегистрированных обработчиков. Поддерживаются HTTP(S), tg, discord, spotify, zoommtg и steam с адресом после //. «Запомнить» сохраняет выбор для одной схемы только в TailShare. Сменить его можно в том же окне, в том числе выбрав «Как в системе». Подтверждение требуется при каждом открытии.
-- Для набора файлов или папки нужен получатель с P4 или новее. Передаются файлы и пустые каталоги без ZIP. Поддерживаются до 4096 элементов, до 32 компонентов пути и до 1 ТиБ в одном запросе. При множественном выборе суммарный размер JSON со списком локальных путей ограничен 500 КиБ.
-- В разделе «Сеть» настройте квоту входящих от 1 МиБ до 8 ТиБ (по умолчанию 8 ГиБ) и общую скорость отправки в КиБ/с (0 снимает лимит, минимум 64 КиБ/с при включении). Проверьте свободное место перед большим обменом. Применение параметров переподключает клиент и прерывает передачи.
-- На экране передачи видны параллельные отправки, скорость и оценка оставшегося времени. Можно отменить одну отправку или все вместе. Ссылки, текст и небольшие файлы могут пройти раньше большого файла. При кратковременном обрыве связи клиент повторяет передачу недостающих блоков в текущем сеансе. После завершения сеанса повторная отправка одиночного файла требует нового согласия, для набора потребуется переслать его заново.
+- **Open…** shows the full address and a choice of registered handlers for HTTP(S), tg, discord, spotify, zoommtg and steam links with a host after //. Remember a choice for one scheme within TailShare, or select **System default**. Every launch requires confirmation.
+- Sending a batch or folder requires a receiver with P4 or later. Files and empty directories travel without ZIP compression. One request supports 4,096 entries, up to 32 path components and 1 TiB. JSON containing local paths must fit in 500 KiB.
+- In **Network**, set the inbox limit from 1 MiB to 8 TiB (default 8 GiB) and combined upload rate in KiB/s. Use 0 for unlimited speed or at least 64 KiB/s. Check free space before large transfers. Applying limits reconnects the client and interrupts transfers.
+- **Transfer** shows concurrent sends, speed and remaining time. Cancel a single transfer or all sends. Text, links and small files can finish before a large file. After a short interruption, TailShare retries missing blocks within the session. A new attempt after the session ends requires approval for single files and a full resend for bundles.
 
-## Разработка
+## Development
 
-Из каталога исходников `linux` выполните `sh ../desktop/build.sh`, затем `./build.sh`. Упаковка проверяет контрольную сумму Go-модуля и создаёт архив и `SHA256SUMS.gnome` в `dist`.
+From the source directory `linux`, run `sh ../desktop/build.sh`, then `./build.sh`. Packaging checks the Go binary checksum and writes the archive and `SHA256SUMS.gnome` in `dist`.
+
+Use a clean test profile without a saved language override or a connection to a user's Tailscale service.
 
 ```sh
-dbus-run-session -- xvfb-run -a /usr/bin/python3 -B -m unittest -v
-./test-isolated.sh dbus-run-session -- xvfb-run -a
+for language in en ru; do
+    LANGUAGE="$language" dbus-run-session -- xvfb-run -a /usr/bin/python3 -B -m unittest -v
+    LANGUAGE="$language" ./test-isolated.sh dbus-run-session -- xvfb-run -a
+done
 ```
 
-Второй тест использует `unshare -Urn`, интерфейс dummy, два экземпляра окна и два реальных Go-процесса. Нужны iproute2, util-linux, поддержка пользовательских сетевых пространств имён и собранный Linux-модуль в `dist`. Запускать в тестовой среде без подключения к пользовательской службе Tailscale. Проверяются взаимное сопряжение по QR, настройка лимитов, передача текста, отправка и экспорт дерева в обратную сторону, набор файлов с приоритетной ссылкой во время передачи, превью изображения, отмена одной из двух отправок и отказ от приёма. Повторный запуск через отдельную шину D-Bus проверяет отправку смешанного выделения в уже открытое окно, подтверждение и экспорт. Ещё два сценария проверяют отправку текста с vCard и ссылки с папкой, одно согласие на пакет и побайтное совпадение экспортированных файлов.
+The integration test uses `unshare -Urn`, a dummy interface, two GTK windows and two Go processes. It needs iproute2, util-linux, user network namespaces and a built Linux binary in `dist`. It covers mutual QR pairing, limits, text, reverse folder transfer, exports, a priority link during a batch, image preview, independent cancellation and rejection. A second launch on a private D-Bus tests reviewing files and folders in an existing window. Tests for text with a vCard and a link with a folder verify one approval and identical exported bytes.
 
-Для дополнительного теста выполните `TAILSHARE_TEST_LARGE=1 ./test-isolated.sh dbus-run-session -- xvfb-run -a`. Оставьте 6 ГиБ свободного места для исходного файла, входящей копии и экспорта. Скрипт отправит 2 ГиБ и 12 345 байт между двумя окнами, отключит loopback **только внутри временного сетевого пространства** на 31 секунду, проверит появление индикатора ожидания с обеих сторон и продолжение приёма без нового согласия и сравнит SHA-256 после экспорта.
+Run `TAILSHARE_TEST_LARGE=1 ./test-isolated.sh dbus-run-session -- xvfb-run -a` with 6 GiB free for an optional large-transfer test. It sends 2 GiB plus 12,345 bytes, disables loopback for 31 seconds **inside the isolated namespace only**, checks the stalled state on both sides, resumes without a second approval and compares SHA-256 after export.
 
-Макет следует рекомендациям GNOME для [панели заголовка](https://developer.gnome.org/hig/patterns/containers/header-bars.html), [кнопок](https://developer.gnome.org/hig/patterns/controls/buttons.html), [оформления](https://developer.gnome.org/hig/guidelines/ui-styling.html), [значков](https://developer.gnome.org/hig/guidelines/app-icons.html) и [переключателя вкладок](https://developer.gnome.org/hig/patterns/nav/view-switchers.html).
+The layout follows GNOME guidance for [header bars](https://developer.gnome.org/hig/patterns/containers/header-bars.html), [buttons](https://developer.gnome.org/hig/patterns/controls/buttons.html), [styling](https://developer.gnome.org/hig/guidelines/ui-styling.html), [icons](https://developer.gnome.org/hig/guidelines/app-icons.html) and [view switchers](https://developer.gnome.org/hig/patterns/nav/view-switchers.html).

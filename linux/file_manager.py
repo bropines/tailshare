@@ -1,6 +1,5 @@
 #!/usr/bin/python3
 """Optional per-user GNOME launchers. Never change MIME defaults."""
-import argparse
 from hashlib import sha256
 import json
 import os
@@ -10,14 +9,16 @@ import stat
 import sys
 import tempfile
 
+from tailshare_i18n import tr
+
 
 def launchers(root, script):
     if not root.is_absolute() or not script.is_absolute():
-        raise ValueError("Требуются абсолютные пути")
+        raise ValueError(tr("Absolute paths are required"))
     # Keep the desktop Exec field unambiguous in both desktop-entry parsers
     # and GLib. There is no shell between the launcher and Python.
     if any(c in str(script) for c in '\\"$%\x60') or not str(script).isprintable():
-        raise ValueError("Переместите приложение в каталог без служебных символов")
+        raise ValueError(tr("Move the app to a folder without special characters"))
     desktop = f"""[Desktop Entry]
 Type=Application
 Name=TailShare
@@ -53,13 +54,13 @@ LEGACY_ICONS = {
 
 def existing(root, path):
     if path.parent.resolve() != root.resolve() / path.parent.relative_to(root):
-        raise ValueError(f"Недопустимая ссылка в пути — {path}")
+        raise ValueError(tr("Invalid symbolic link in the path — {path}", path=path))
     try:
         info = path.lstat()
     except FileNotFoundError:
         return None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 1024 * 1024:
-        raise ValueError(f"Недопустимый файл — {path}")
+        raise ValueError(tr("Invalid file — {path}", path=path))
     return path.read_bytes(), stat.S_IMODE(info.st_mode)
 
 
@@ -90,7 +91,7 @@ def update(root, script, install):
         path = root / "icons/hicolor" / folder / "apps" / name
         items.append((path, Path(__file__).with_name(name).read_bytes(), 0o644))
     if install and not (script.is_file() and os.access(script.with_name("tailshare"), os.X_OK)):
-        raise ValueError("Нужны соседние файлы tailshare.py и исполняемый tailshare")
+        raise ValueError(tr("Keep tailshare.py and the tailshare executable in the same folder"))
 
     # Only use hashes for the fixed targets above. Never take paths from disk.
     receipt = root / "tailshare/launchers-v1.json"
@@ -103,7 +104,7 @@ def update(root, script, install):
                 or not isinstance(doc.get("files"), dict) or doc["files"].keys() != hashes.keys()
                 or not all(isinstance(h, str) and re.fullmatch("[0-9a-f]{64}", h)
                            for h in doc["files"].values())):
-            raise ValueError(f"Чужая или повреждённая запись установки — {receipt}")
+            raise ValueError(tr("Unrecognized or damaged installation record — {path}", path=receipt))
         recorded = doc["files"]
 
     changes = []
@@ -118,7 +119,7 @@ def update(root, script, install):
                          (path == items[0][0] and old[0] == data.replace(
                              b"Icon=io.github.bropines.TailShare", b"Icon=mail-send")))
             if not owned:
-                raise ValueError(f"Файл не принадлежит этой установке, оставлен без изменений — {path}")
+                raise ValueError(tr("File does not belong to this installation and was left untouched — {path}", path=path))
         changes.append((path, old, (data, mode) if install else None))
     manifest = json.dumps({"script": str(script), "files": hashes}, sort_keys=True).encode()
     changes.append((receipt, previous, (manifest, 0o600) if install else None))
@@ -136,15 +137,22 @@ def update(root, script, install):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["install", "uninstall"])
-    args = parser.parse_args()
+    if sys.argv[1:] not in (["install"], ["uninstall"]):
+        help_requested = sys.argv[1:] in (["--help"], ["-h"])
+        stream = sys.stdout if help_requested else sys.stderr
+        print(tr("Set up or remove TailShare in GNOME Files."), file=stream)
+        print(tr("Usage"), "file_manager.py {install,uninstall}", file=stream)
+        sys.exit(0 if help_requested else 2)
     root = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     try:
-        update(root, Path(__file__).resolve().with_name("tailshare.py"), args.command == "install")
-    except (OSError, ValueError) as err:
+        update(root, Path(__file__).resolve().with_name("tailshare.py"), sys.argv[1] == "install")
+    except OSError as err:
+        sys.exit(f"{tr('File operation failed')} — {err}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        sys.exit(tr("Invalid installation record"))
+    except ValueError as err:
         sys.exit(str(err))
-    print("Готово")
+    print(tr("Done"))
 
 
 if __name__ == "__main__":

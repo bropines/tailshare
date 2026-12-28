@@ -18,6 +18,13 @@ trap 'rm -r "$stage"' EXIT
 app="$stage/TailShare.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources" "$stage/TailShare.iconset"
 cp Info.plist "$app/Contents/Info.plist"
+for lang in en ru; do
+    mkdir -p "$app/Contents/Resources/$lang.lproj"
+    for strings in InfoPlist ServicesMenu; do
+        plutil -lint "$lang.lproj/$strings.strings"
+        cp "$lang.lproj/$strings.strings" "$app/Contents/Resources/$lang.lproj/"
+    done
+done
 plutil -lint "$app/Contents/Info.plist"
 xcrun --sdk macosx swift Icon.swift "$stage/TailShare.iconset"
 iconutil -c icns -o "$app/Contents/Resources/TailShare.icns" "$stage/TailShare.iconset"

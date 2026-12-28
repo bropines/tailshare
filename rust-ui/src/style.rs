@@ -1,5 +1,6 @@
 //! Shared colors, typography and vector artwork. All measurements are in
 //! logical points so eframe can follow per-monitor scaling.
+use crate::locale::tr;
 use eframe::egui::{
     self, vec2, Align2, Button, Color32, CursorIcon, FontDefinitions, FontFamily, FontId, Frame,
     Margin, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui,
@@ -379,9 +380,12 @@ pub fn drop_target(ui: &mut Ui) -> Response {
         p.accent,
     );
     let label = if dragging {
-        "Отпустите, чтобы добавить"
+        tr("Отпустите, чтобы добавить", "Drop to add")
     } else {
-        "Перетащите файлы и папки или нажмите для выбора"
+        tr(
+            "Перетащите файлы и папки или нажмите для выбора",
+            "Drop files and folders here or click to browse",
+        )
     };
     ui.painter().text(
         rect.center() + vec2(0., 17.),
@@ -488,9 +492,9 @@ pub fn device(ui: &mut Ui, name: &str, online: bool) {
         p.circle_stroke(dot, 2.9, Stroke::new(1.4_f32, colors.muted));
     }
     response.on_hover_text(if online {
-        "В сети"
+        tr("В сети", "Online")
     } else {
-        "Не в сети"
+        tr("Не в сети", "Offline")
     });
 }
 

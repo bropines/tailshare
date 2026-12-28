@@ -8,6 +8,7 @@ import tempfile
 import time
 from unittest.mock import patch
 
+from tailshare_i18n import tr
 from tailshare import Adw, Gdk, GLib, TailShare, Window
 
 BACKEND = Path(os.environ.get("TEST_BACKEND") or Path(__file__).resolve().parent.parent / "dist/tailshare-linux-amd64")
@@ -54,12 +55,12 @@ def exercise_large(first, second, tmp):
         # Outlast the chunk read timeout, forcing senders to reconnect.
         wait_until(lambda: time.monotonic() >= until + 28, 35)
         assert plateau == second.pending[ident]["done"], "transfer did not pause"
-        assert "Ожидание данных" in second.progress[ident].detail.get_text()
-        assert "Ожидание данных" in next(iter(first.outgoing.values())).detail.get_text()
+        assert tr(" · Waiting for data…") in second.progress[ident].detail.get_text()
+        assert tr(" · Waiting for data…") in next(iter(first.outgoing.values())).detail.get_text()
     finally:
         subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
     wait_until(lambda: second.pending[ident]["done"] > plateau, 60)
-    assert "Ожидание данных" not in second.progress[ident].detail.get_text()
+    assert tr(" · Waiting for data…") not in second.progress[ident].detail.get_text()
     wait_until(lambda: not first.outgoing and second.history[0]["id"] == ident, 180)
     second.post("save", id=ident, value=str(dest))
     wait_until(lambda: dest.exists() and dest.stat().st_size == size, 60)

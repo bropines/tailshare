@@ -74,7 +74,7 @@ type explorerVerb struct{ key, exe string }
 
 func (v explorerVerb) values() map[string]string {
 	return map[string]string{
-		"MUIVerb":          "Отправить через TailShare…",
+		"MUIVerb":          explorerLabel(),
 		"Icon":             fmt.Sprintf("\"%s\",0", v.exe),
 		"MultiSelectModel": "Single",
 		"TailShareOwner":   v.exe,
@@ -101,7 +101,9 @@ func (v explorerVerb) inspect() (bool, error) {
 	}
 	for name, want := range fields {
 		got, typ, err := k.GetStringValue(name)
-		if err != nil || typ != registry.SZ || got != want {
+		// An existing registration can predate a language switch.
+		knownLabel := name == "MUIVerb" && (got == explorerRU || got == explorerEN)
+		if err != nil || typ != registry.SZ || (got != want && !knownLabel) {
 			return false, errVerbConflict
 		}
 	}

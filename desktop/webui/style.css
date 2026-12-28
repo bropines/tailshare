@@ -17,3 +17,8 @@ article{border-top:1px solid var(--edge);padding:12px 0}
 pre{white-space:pre-wrap;overflow:auto;max-height:250px;unicode-bidi:plaintext}
 footer{padding-bottom:18px}
 @media(max-width:680px){.columns{display:block}main,header{padding:14px}section{padding:18px}}
+.languages{display:flex;align-items:center;gap:10px;margin:0}
+.languages select{width:auto;background:var(--surface);padding:6px 10px}
+header span:first-of-type{margin-right:auto}
+.session div,article{overflow-wrap:anywhere;min-width:0}
+.columns>*{min-width:0}

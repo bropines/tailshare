@@ -1,35 +1,64 @@
-# Установка TailShare
+# Install TailShare
 
-Эти команды используют **опубликованный стабильный релиз**. До первой публикации используйте локальный комплект ниже. Ветка ревью содержит шаблоны, в которые сборщик подставляет версию и SHA-256. Не запускайте шаблоны напрямую.
+**English** · [Русский](install.ru.md)
 
-## Windows 10 и 11
+[Download the latest release](https://github.com/bropines/tailshare/releases/latest). The commands below run the release scripts as your desktop user. You can download and inspect the scripts first. The templates in this repository lack the final version URLs and checksums.
 
-В PowerShell от обычного пользователя выполните одну строку.
+## Windows 10 and 11
+
+The x64 installer and executables are unsigned. SmartScreen may show a warning. Windows on ARM needs x64 emulation.
+
+### Portable ZIP
+
+[Download TailShare Portable x64](https://github.com/bropines/tailshare/releases/latest/download/TailShare-Portable-x64.zip). Extract both EXE files into the same local folder and open `tailshare.exe`. The launcher starts `tailshare-ui.exe`. You can also use `.\tailshare.exe --help` in PowerShell.
+
+No installer or administrator access is required. The portable client shares the Windows user's profile with the installed client. Keys and trust records stay in `%LOCALAPPDATA%\TailShare`, and appearance settings stay in the user's registry. Copying the ZIP to another machine leaves the identity behind. To update, exit from the tray and replace **both** EXE files together.
+
+### Installer
+
+Run `TailShare-Setup-x64.exe` or paste this command into PowerShell.
 
 ```powershell
 & ([scriptblock]::Create((New-Object Net.WebClient).DownloadString('https://github.com/bropines/tailshare/releases/latest/download/install.ps1')))
 ```
 
-Можно также открыть `TailShare-Setup-x64.exe` из релиза. Мастер использует светлую или тёмную тему Windows и устанавливает оба EXE в `%LOCALAPPDATA%\Programs\TailShare`. Есть ярлык в меню «Пуск». Значок рабочего стола и команды Проводника включаются по желанию. Для ARM64 нужна поддержка эмуляции x64. Нативный [Share Target](../windows/share/README.md) устанавливается отдельно.
+The installer puts the app in `%LOCALAPPDATA%\Programs\TailShare` and adds a Start menu shortcut. Explorer actions and the desktop shortcut are optional. [Windows Share Target](../windows/share/README.md) installs separately.
 
-Перед обновлением завершите передачи и выберите «Выход» в трее. Если в целевой папке лежит переносная копия, выберите свободную папку или предварительно перенесите её. Для удаления используйте «Параметры → Приложения → Установленные приложения». Профиль, ключи и полученные файлы сохраняются.
+Exit from the tray before updating. Choose an empty folder if a portable copy occupies the destination. Remove the installed version under **Settings → Apps → Installed apps**. Your profile, keys and inbox remain.
 
-## Linux и macOS
+## Linux and macOS
 
-В терминале без sudo выполните одну строку.
+Run as your desktop user without sudo.
 
 ```sh
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/bropines/tailshare/releases/latest/download/install.sh | sh
 ```
 
-- **Linux x86-64** требует Python 3 с PyGObject, GTK 4.10+ и libadwaita 1.5+. [Пакеты GNOME](../linux/README.md) устанавливаются штатным менеджером дистрибутива. Клиент хранится в `~/.local/opt/tailshare`, команда — в `~/.local/bin/tailshare`. Добавляются значок в меню приложений и действие Nautilus. Файловые ассоциации не меняются.
-  Если раньше вы запускали интеграцию GNOME из другой папки, сначала выполните в прежней папке `/usr/bin/python3 file_manager.py uninstall`. Иначе установщик сохранит старые ярлыки и отменит установку. При обновлении в той же папке удалять интеграцию не нужно.
-- **macOS 13+** получает приложение для Apple Silicon или Intel в `~/Applications/TailShare.app`. Для CLI используйте `~/Applications/TailShare.app/Contents/Helpers/tailshare`. Установщик проверяет подпись пакета средствами macOS. Если система блокирует тестовую сборку, не отключайте Gatekeeper. Для публичной поставки требуется подписанная и нотарифицированная сборка.
+**Linux x86‑64** requires Python 3, PyGObject, GTK 4.10+ and libadwaita 1.5+. Install [GNOME dependencies](../linux/README.md) with your distribution's package manager. TailShare installs in `~/.local/opt/tailshare` with a CLI link in `~/.local/bin`, an application icon and a Nautilus action. File associations stay unchanged.
 
-Перед обновлением или удалением закройте приложение. Для обновления повторите установку. Для удаления приложения используйте сохранённый скрипт из релиза — `sh install.sh uninstall`. Профиль и входящие остаются. Не храните собственные файлы внутри каталога программы, при обновлении он заменяется целиком.
+If you installed GNOME integration from a different folder, run `/usr/bin/python3 file_manager.py uninstall` in that folder first. Otherwise, setup preserves the existing launchers and rolls back. Updates in the same folder work in place.
 
-## Локальная проверка
+**macOS 13+** supports Apple Silicon and Intel. The app installs in `~/Applications/TailShare.app`. Run the CLI from `~/Applications/TailShare.app/Contents/Helpers/tailshare`. The app has an ad hoc signature and lacks Developer ID signing and Apple notarization. Gatekeeper may block it. Keep Gatekeeper enabled.
 
-Перейдите в каталог с готовыми пакетами и сгенерированными скриптами. Для Windows можно выполнить `& .\install.ps1 -SourceDir . -VerifyOnly`, для Linux и macOS — `sh install.sh verify .`. Для установки используйте соответственно `& .\install.ps1 -SourceDir .` или `sh install.sh install .`. Для тихой установки Windows предусмотрен `-Silent`.
+Close the app and repeat the installation command to update. To remove it, run `sh install.sh uninstall` with a downloaded release script. The installer replaces the entire program directory, so keep personal files outside it. Your profile and inbox remain after removal.
 
-Однострочные команды запускают код из GitHub Releases. Если хотите прочитать его до запуска, скачайте скрипт из конкретного тега и проверьте его самостоятельно. В скрипте закреплены адрес версии и SHA-256 пакета. Это защищает от смешивания версий и повреждения загрузки. Контрольная сумма из того же источника не подтверждает личность издателя. Установщики не запрашивают ключи Tailscale, не создают доверенные пары, не меняют MTU или системный брандмауэр.
+## Verify downloads
+
+Compare the SHA‑256 of your download with `SHA256SUMS.install`. The unsigned manifest helps detect incomplete or corrupted downloads. It cannot authenticate the publisher.
+
+From a folder containing the release scripts and packages, use `& .\install.ps1 -SourceDir . -VerifyOnly` in PowerShell or `sh install.sh verify .` on Linux and macOS. To install locally, use `& .\install.ps1 -SourceDir .` (optionally with `-Silent`) or `sh install.sh install .`.
+
+The installers do not request Tailscale credentials, pair devices or change your MTU or firewall.
+
+## Interface language
+
+TailShare follows the system language by default. Russian locales use Russian, all other locales use English.
+
+| Client | Where to switch |
+| --- | --- |
+| Windows | [Settings → Language](screens/windows-settings-en.png) |
+| GNOME | Network → Language. Reopen the app to apply your choice. |
+| macOS | Transfer → Language |
+| Browser | Language in the page header. The choice is stored for the current browser origin. A new local port starts with the browser language. |
+
+The browser only stores the language preference. The access token stays in memory. Keep the original URL private and use it to reopen the session.

@@ -5,19 +5,23 @@
   <key>CFBundleName</key><string>TailShare</string>
   <key>CFBundleDisplayName</key><string>TailShare</string>
   <key>CFBundleIdentifier</key><string>io.github.bropines.tailshare.mac</string>
-  <key>CFBundleDevelopmentRegion</key><string>ru</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key><array><string>en</string><string>ru</string></array>
   <key>CFBundleExecutable</key><string>TailShare</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.3.0</string>
-  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>0.3.1</string>
+  <key>CFBundleVersion</key><string>4</string>
   <key>CFBundleIconFile</key><string>TailShare.icns</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSLocalNetworkUsageDescription</key><string>TailShare ищет устройства в выбранной подсети и передаёт им файлы с вашего согласия.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>TailShare finds devices on your selected subnet and shares files with your approval.</string>
   <key>NSServices</key>
   <array>
     <dict>
-      <key>NSMenuItem</key><dict><key>default</key><string>Отправить через TailShare…</string></dict>
+      <key>NSMenuItem</key>
+      <dict>
+        <key>default</key><string>Send via TailShare…</string>
+      </dict>
       <key>NSMessage</key><string>shareSelection</string>
       <key>NSPortName</key><string>TailShare</string>
       <key>NSSendTypes</key><array><string>public.file-url</string></array>
@@ -27,7 +31,7 @@
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
-      <key>CFBundleTypeName</key><string>Файлы и папки для отправки</string>
+      <key>CFBundleTypeName</key><string>Files and folders to send</string>
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>LSItemContentTypes</key><array><string>public.data</string><string>public.folder</string></array>

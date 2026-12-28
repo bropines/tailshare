@@ -11,6 +11,7 @@ struct RenderWindow {
         // Exercise the service with a private pasteboard, without registering
         // a system service or starting the network helper.
         let finder = FinderDelegate()
+        Language.current = CommandLine.arguments.last == "en" ? .en : .ru
         let model = FinderDelegate.model
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -43,7 +44,7 @@ struct RenderWindow {
         ]
         model.recipient = "demo-phone"
         model.draft = "Привет! Альбом с поездки уже готов.\nСкину папку целиком."
-        model.note = "Готов к обмену"
+        model.note = Notice("Ready to share", "Готов к обмену")
         let frames = [
             #"{"type":"offer","id":"demo","peer":"demo-phone","kind":"batch","count":24,"total":12456712002}"#,
             #"{"type":"progress","outgoing":true,"id":"upload","name":"Travel.mov","peer":"demo-phone","kind":"file","done":1446127942,"total":3215678945,"speed":13456789,"eta":130}"#,
@@ -86,7 +87,8 @@ struct RenderWindow {
             guard let png = bitmap.representation(using: .png, properties: [:]), png.count > 5000 else {
                 fatalError("empty view")
             }
-            try png.write(to: URL(fileURLWithPath: "macos-\(file).png"))
+            let suffix = Language.current == .en ? "-en" : ""
+            try png.write(to: URL(fileURLWithPath: "macos-\(file)\(suffix).png"))
             print("Rendered", file, bitmap.pixelsWide, bitmap.pixelsHigh, png.count)
         }
     }

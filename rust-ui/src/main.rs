@@ -1,10 +1,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod appearance;
 mod bridge;
+mod locale;
 mod material;
 mod setup;
 mod shell;
 mod style;
+use crate::locale::{local_format, tr, Status};
 use eframe::egui::{self, *};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -19,10 +21,15 @@ fn yes(v: &Value, k: &str) -> bool {
 }
 fn amount(n: u64) -> String {
     let mut value = n as f64;
-    for suffix in ["Б", "КиБ", "МиБ", "ГиБ", "ТиБ"] {
-        if value < 1024. || suffix == "ТиБ" {
-            return if suffix == "Б" {
-                format!("{n} Б")
+    let suffixes = if locale::russian() {
+        ["Б", "КиБ", "МиБ", "ГиБ", "ТиБ"]
+    } else {
+        ["B", "KiB", "MiB", "GiB", "TiB"]
+    };
+    for (i, suffix) in suffixes.into_iter().enumerate() {
+        if value < 1024. || i + 1 == suffixes.len() {
+            return if i == 0 {
+                format!("{n} {suffix}")
             } else {
                 format!("{value:.1} {suffix}")
             };
@@ -33,12 +40,12 @@ fn amount(n: u64) -> String {
 }
 fn title(v: &Value) -> String {
     let t = match s(v, "kind") {
-        "text" => "Текст",
-        "link" => "Ссылка",
-        "image" => "Фото",
-        "batch" => "Набор",
-        "file" => "Файл",
-        _ => "Передача",
+        "text" => tr("Текст", "Text"),
+        "link" => tr("Ссылка", "Link"),
+        "image" => tr("Фото", "Image"),
+        "batch" => tr("Набор", "Bundle"),
+        "file" => tr("Файл", "File"),
+        _ => tr("Передача", "Transfer"),
     };
     let name = s(v, "name");
     if name.is_empty() || s(v, "kind") == "batch" {
@@ -57,18 +64,27 @@ impl Draft {
     fn empty(&self) -> bool {
         self.paths.is_empty() && self.text.is_empty()
     }
-    fn message(&self, peer: &Value) -> Result<Value, String> {
+    fn message(&self, peer: &Value) -> Result<Value, Status> {
         if !yes(peer, "trusted") || s(peer, "fp").len() != 64 || s(peer, "id").is_empty() {
-            return Err("Выберите доверенное устройство".into());
+            return Err(Status::new(
+                "Выберите доверенное устройство",
+                "Select a trusted device",
+            ));
         }
         if self.empty()
             || self.text.contains('\0')
             || self.text.len() > if self.link { 16384 } else { 65536 }
         {
-            return Err("Проверьте длину текста или ссылки".into());
+            return Err(Status::new(
+                "Проверьте длину текста или ссылки",
+                "Check the text or link length",
+            ));
         }
         if self.paths.len() > 32 {
-            return Err("Выберите до 32 объектов".into());
+            return Err(Status::new(
+                "Выберите до 32 объектов",
+                "Select up to 32 items",
+            ));
         }
         let mut msg = json!({"id":peer["id"],"fp":peer["fp"]});
         if self.paths.is_empty() {
@@ -85,17 +101,20 @@ impl Draft {
         }
         Ok(msg)
     }
-    fn add(&mut self, paths: Vec<PathBuf>) -> Result<(), String> {
+    fn add(&mut self, paths: Vec<PathBuf>) -> Result<(), Status> {
         let paths: Vec<_> = paths
             .into_iter()
             .map(|p| {
                 p.into_os_string()
                     .into_string()
-                    .map_err(|_| "Недопустимый путь")
+                    .map_err(|_| Status::new("Недопустимый путь", "Invalid path"))
             })
             .collect::<Result<_, _>>()?;
         if self.paths.len() + paths.len() > 32 {
-            return Err("Не более 32 файлов и папок".into());
+            return Err(Status::new(
+                "Не более 32 файлов и папок",
+                "Choose up to 32 files and folders",
+            ));
         }
         for p in paths {
             if !self.paths.contains(&p) {
@@ -122,7 +141,7 @@ struct App {
     network: String,
     selected: String,
     peers: Vec<Value>,
-    status: String,
+    status: Status,
     error: bool,
     draft: Draft,
     pending: Option<(String, Draft)>,
@@ -142,7 +161,7 @@ impl App {
             .as_ref()
             .err()
             .cloned()
-            .unwrap_or_else(|| "Подключаемся…".into());
+            .unwrap_or_else(|| Status::new("Подключаемся…", "Connecting…"));
         let tray = shell::Tray::for_window(cc).ok();
         let mut a = Self {
             material: material::Material::new(cc),
@@ -172,9 +191,9 @@ impl App {
         }
         a
     }
-    fn warn(&mut self, text: impl Into<String>) {
+    fn warn(&mut self, text: Status) {
         self.error = true;
-        self.status = text.into()
+        self.status = text
     }
     fn send(&mut self, m: Value) -> bool {
         if let Some(b) = &self.bridge {
@@ -215,10 +234,16 @@ impl App {
                 text: value.to_owned(),
                 link: s(v, "kind") == "link",
             };
-            self.status = "Проверьте содержимое и выберите получателя".into();
+            self.status = Status::new(
+                "Проверьте содержимое и выберите получателя",
+                "Review the contents and choose a recipient",
+            );
             self.error = false;
         } else if !accepted {
-            self.warn("Завершите или очистите текущий черновик, затем повторите выбор")
+            self.warn(Status::new(
+                "Завершите или очистите текущий черновик, затем повторите выбор",
+                "Finish or clear the current draft, then select the items again",
+            ))
         }
         self.send(json!({"cmd":"previewed","id":v["id"],"accepted":accepted}));
     }
@@ -245,7 +270,7 @@ impl App {
                 } else {
                     format!("LAN  ·  {}", s(&v, "ip"))
                 };
-                self.status = "Подключено".into();
+                self.status = Status::new("Подключено", "Connected");
                 self.error = false;
             }
             "peers" => {
@@ -258,27 +283,30 @@ impl App {
             }
             "disconnected" => {
                 self.reset();
-                self.status = "Соединение закрыто".into();
+                self.status = Status::new("Соединение закрыто", "Connection closed");
             }
             "backend-exit" => {
                 self.reset();
                 self.bridge = None;
-                self.warn(s(&v, "message"));
+                self.warn(Status::event(&v));
             }
             "error" => {
-                self.warn(s(&v, "message"));
+                self.warn(Status::event(&v));
                 if self.me.is_empty() && self.draft.empty() {
                     self.tab = 3;
                 }
             }
             "status" => {
                 self.error = false;
-                self.status = s(&v, "message").into()
+                self.status = Status::event(&v)
             }
             "offer" | "started" | "progress" => {
                 if s(&v, "type") == "offer" {
                     if let Some(t) = &self.tray {
-                        t.notify("TailShare", "Входящий запрос на передачу")
+                        t.notify(
+                            "TailShare",
+                            tr("Входящий запрос на передачу", "Incoming transfer request"),
+                        )
                     }
                 }
                 if let Some(i) = self.active.iter().position(|a| a["id"] == v["id"]) {
@@ -296,9 +324,13 @@ impl App {
                     self.history.push_front(v);
                     self.history.truncate(16);
                     self.error = false;
-                    self.status = "Получено. Откройте «Входящие»".into()
+                    self.status =
+                        Status::new("Получено. Откройте «Входящие»", "Received. Open Inbox")
                 } else if s(&v, "type") == "failed" {
-                    self.warn("Не удалось принять данные")
+                    self.warn(Status::new(
+                        "Не удалось принять данные",
+                        "Could not receive the transfer",
+                    ))
                 }
             }
             _ => {}
@@ -328,9 +360,9 @@ impl App {
             ui.separator();
             ui.columns(2, |cols| {
                 let action = if d.clear {
-                    "Отправить"
+                    tr("Отправить", "Send")
                 } else {
-                    "Подтвердить"
+                    tr("Подтвердить", "Confirm")
                 };
                 if cols[0]
                     .with_layout(Layout::top_down_justified(Align::Center), |ui| {
@@ -342,7 +374,10 @@ impl App {
                     decision = Some(true)
                 }
                 if cols[1]
-                    .add_sized([cols[1].available_width(), 32.], Button::new("Отменить"))
+                    .add_sized(
+                        [cols[1].available_width(), 32.],
+                        Button::new(tr("Отменить", "Cancel")),
+                    )
                     .clicked()
                 {
                     decision = Some(false)
@@ -395,10 +430,10 @@ impl App {
                 ui.add_space(8.);
                 ui.spacing_mut().item_spacing.y = 4.;
                 for (i, (glyph, title)) in [
-                    ("\u{e724}", "Отправить"),
-                    ("\u{e896}", "Входящие"),
-                    ("\u{e8fa}", "Сопряжение"),
-                    ("\u{e713}", "Настройки"),
+                    ("\u{e724}", tr("Отправить", "Send")),
+                    ("\u{e896}", tr("Входящие", "Inbox")),
+                    ("\u{e8fa}", tr("Сопряжение", "Pairing")),
+                    ("\u{e713}", tr("Настройки", "Settings")),
                 ]
                 .iter()
                 .enumerate()
@@ -410,8 +445,9 @@ impl App {
                     };
                     if nav(ui, glyph, &text, self.tab == i).clicked() {
                         self.tab = i;
-                        if i == 1 && self.status.contains("Откройте «Входящие»") {
-                            self.status = "Получено".into()
+                        if i == 1 && self.status.ru == "Получено. Откройте «Входящие»"
+                        {
+                            self.status = Status::new("Получено", "Received")
                         }
                     }
                 }
@@ -420,14 +456,18 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(6.);
                     ui.label(
-                        RichText::new(format!("Устройства   {}", self.peers.len()))
-                            .small()
-                            .color(c.muted),
+                        RichText::new(local_format!(
+                            "Устройства   {}",
+                            "Devices   {}",
+                            self.peers.len()
+                        ))
+                        .small()
+                        .color(c.muted),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(Button::new("\u{e72c}").frame(false))
-                            .on_hover_text("Обновить")
+                            .on_hover_text(tr("Обновить", "Refresh"))
                             .clicked()
                         {
                             self.send(json!({"cmd":"peers"}));
@@ -447,8 +487,11 @@ impl App {
                         if self.peers.is_empty() {
                             ui.add_space(16.);
                             ui.label(
-                                RichText::new("Устройства появятся здесь после подключения.")
-                                    .color(c.muted),
+                                RichText::new(tr(
+                                    "Устройства появятся здесь после подключения.",
+                                    "Devices will appear here when connected.",
+                                ))
+                                .color(c.muted),
                             );
                         }
                         for p in &self.peers {
@@ -476,11 +519,11 @@ impl App {
                                                 Label::new(RichText::new(name).strong()).truncate(),
                                             );
                                             let desc = if !yes(p, "trusted") {
-                                                "Требуется сопряжение"
+                                                tr("Требуется сопряжение", "Pairing required")
                                             } else if yes(p, "online") {
-                                                "В сети"
+                                                tr("В сети", "Online")
                                             } else {
-                                                "Сопряжено"
+                                                tr("Сопряжено", "Paired")
                                             };
                                             ui.add(
                                                 Label::new(RichText::new(desc).small().color(
@@ -514,7 +557,10 @@ impl App {
                             if r.clicked() {
                                 self.selected = id.into();
                                 if !self.error {
-                                    self.status = format!("Выбрано устройство · {name}");
+                                    self.status = Status::new(
+                                        format!("Выбрано устройство · {name}"),
+                                        format!("Selected device · {name}"),
+                                    );
                                 }
                                 self.tab = if yes(p, "trusted") { 0 } else { 2 }
                             }
@@ -524,7 +570,10 @@ impl App {
                 if ui
                     .add_sized(
                         [ui.available_width(), add_height],
-                        Button::new("\u{e710}   Добавить устройство"),
+                        Button::new(tr(
+                            "\u{e710}   Добавить устройство",
+                            "\u{e710}   Add device",
+                        )),
                     )
                     .clicked()
                 {
@@ -535,7 +584,10 @@ impl App {
                     ui.spacing_mut().button_padding.x = 7.;
                     if self.tray.is_some()
                         && ui
-                            .add_sized([width, actions_height], Button::new("\u{e74b}   В трей"))
+                            .add_sized(
+                                [width, actions_height],
+                                Button::new(tr("\u{e74b}   В трей", "\u{e74b}   Hide")),
+                            )
                             .clicked()
                     {
                         self.hidden = true;
@@ -544,7 +596,7 @@ impl App {
                     if ui
                         .add_sized(
                             [ui.available_width(), actions_height],
-                            Button::new("\u{e7e8}   Выход"),
+                            Button::new(tr("\u{e7e8}   Выход", "\u{e7e8}   Exit")),
                         )
                         .clicked()
                     {
@@ -559,7 +611,7 @@ impl App {
         let peer = self.peer().cloned().unwrap_or(Value::Null);
         let name = s(&peer, "name");
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Получатель").color(c.muted));
+            ui.label(RichText::new(tr("Получатель", "Recipient")).color(c.muted));
             if yes(&peer, "trusted") {
                 ui.add(
                     Label::new(
@@ -574,20 +626,29 @@ impl App {
                 )
                 .on_hover_text(s(&peer, "id"));
             } else {
-                ui.label("Выберите устройство слева");
+                ui.label(tr(
+                    "Выберите устройство слева",
+                    "Choose a device on the left",
+                ));
             }
         });
         ui.add_space(9.);
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                section(ui, "\u{e723}", "Вложения");
+                section(ui, "\u{e723}", tr("Вложения", "Attachments"));
                 ui.label(RichText::new(format!("{} / 32", self.draft.paths.len())).color(c.muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("\u{e8b7}   Папка").clicked() {
+                    if ui
+                        .button(tr("\u{e8b7}   Папка", "\u{e8b7}   Folder"))
+                        .clicked()
+                    {
                         self.choose(true)
                     }
-                    if ui.button("\u{e710}   Добавить файлы").clicked() {
+                    if ui
+                        .button(tr("\u{e710}   Добавить файлы", "\u{e710}   Add files"))
+                        .clicked()
+                    {
                         self.choose(false)
                     }
                 });
@@ -606,7 +667,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 if ui
                                     .add(Button::new("\u{e711}").frame(false))
-                                    .on_hover_text("Убрать из списка")
+                                    .on_hover_text(tr("Убрать из списка", "Remove from list"))
                                     .clicked()
                                 {
                                     remove = Some(i)
@@ -624,14 +685,14 @@ impl App {
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                section(ui, "\u{e8bd}", "Сообщение");
+                section(ui, "\u{e8bd}", tr("Сообщение","Message"));
                 ui.add_space(6.);
-                toggle(ui, &mut self.draft.link, "Как ссылку");
+                toggle(ui, &mut self.draft.link, tr("Как ссылку","Send as link"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if yes(&peer, "trusted") && ui.button("\u{e77f}   Фото из буфера…").clicked() {
+                if yes(&peer, "trusted") && ui.button(tr("\u{e77f}   Фото из буфера…","\u{e77f}   Clipboard image…")).clicked() {
                     self.ask(
-                        "Отправить фото из буфера?",
-                        format!("Получатель · {name}\n{}\nБудет отправлено изображение из буфера на момент подтверждения, отдельно от черновика.", s(&peer, "id")),
+                        tr("Отправить фото из буфера?","Send the clipboard image?"),
+                        local_format!("Получатель · {name}\n{}\nБудет отправлено изображение из буфера на момент подтверждения, отдельно от черновика.","Recipient · {name}\n{}\nThe clipboard image at the time you confirm will be sent separately from the draft.", s(&peer, "id")),
                         json!({"cmd":"host-image","id":peer["id"],"fp":peer["fp"],"accepted":true}),
                         false,
                     );
@@ -640,39 +701,39 @@ impl App {
             });
             let input = ui.add(TextEdit::multiline(&mut self.draft.text)
                 .desired_rows(if ui.ctx().screen_rect().height() < 610. { 3 } else { 5 }).desired_width(f32::INFINITY)
-                .hint_text(if self.draft.link {"Вставьте ссылку…"} else {"Текст или подпись к файлам…"})
+                .hint_text(if self.draft.link {tr("Вставьте ссылку…","Paste a link…")} else {tr("Текст или подпись к файлам…","Text or a caption for your files…")})
                 .margin(12));
             if input.has_focus() {
                 let bottom = input.rect.shrink(2.);
                 ui.painter().line_segment([bottom.left_bottom(),bottom.right_bottom()],Stroke::new(2_f32,c.accent));
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} / {} КиБ", amount(self.draft.text.len() as u64), if self.draft.link { 16 } else { 64 })).color(c.muted).small());
+                ui.label(RichText::new(local_format!("{} / {} КиБ","{} / {} KiB", amount(self.draft.text.len() as u64), if self.draft.link { 16 } else { 64 })).color(c.muted).small());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.pending.is_some() {
-                        ui.label("В очереди");
-                        if ui.button("Отменить все…").clicked() {
-                            self.ask("Прервать все отправки?", "Остановятся активные и ожидающие отправки.".into(), json!({"cmd":"cancel"}), false)
+                        ui.label(tr("В очереди","Queued"));
+                        if ui.button(tr("Отменить все…","Cancel all…")).clicked() {
+                            self.ask(tr("Прервать все отправки?","Cancel all outgoing transfers?"), tr("Остановятся активные и ожидающие отправки.","Active and queued outgoing transfers will stop.").into(), json!({"cmd":"cancel"}), false)
                         }
                     } else if ui
                         .add_enabled_ui(!self.draft.empty() && yes(&peer, "trusted"), |ui| {
-                            primary(ui,"\u{e724}   Отправить…")
+                            primary(ui,tr("\u{e724}   Отправить…","\u{e724}   Send…"))
                         })
                         .inner
                         .on_disabled_hover_text(if !yes(&peer,"trusted"){
-                            "Выберите сопряжённое устройство"
+                            tr("Выберите сопряжённое устройство","Select a paired device")
                         } else {
-                            "Добавьте файл или сообщение"
+                            tr("Добавьте файл или сообщение","Add a file or a message")
                         }).clicked() {
                         match self.draft.message(&peer) {
                             Ok(msg) => {
-                                let details = format!("Получатель · {}\n{}\n\n{}\n{}\n\nПапки отправляются целиком, включая скрытые файлы.", name, s(&peer, "id"), self.draft.paths.join("\n"), self.draft.text);
-                                self.ask("Проверить отправку", details, msg, true)
+                                let details = local_format!("Получатель · {}\n{}\n\n{}\n{}\n\nПапки отправляются целиком, включая скрытые файлы.","Recipient · {}\n{}\n\n{}\n{}\n\nFolders include all their contents, including hidden files.", name, s(&peer, "id"), self.draft.paths.join("\n"), self.draft.text);
+                                self.ask(tr("Проверить отправку","Review transfer"), details, msg, true)
                             }
                             Err(e) => self.warn(e),
                         }
                     }
-                    if ui.add_enabled(!self.draft.empty(),Button::new("Очистить")).clicked() {
+                    if ui.add_enabled(!self.draft.empty(),Button::new(tr("Очистить","Clear"))).clicked() {
                         self.draft = Default::default()
                     }
                 });
@@ -704,16 +765,23 @@ impl App {
         };
         if inbox {
             ui.horizontal(|ui| {
-                ui.label("Недавно полученные");
+                ui.label(tr("Недавно полученные", "Recently received"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("\u{e8b7}   Папка входящих").clicked() {
+                    if ui
+                        .button(tr("\u{e8b7}   Папка входящих", "\u{e8b7}   Inbox folder"))
+                        .clicked()
+                    {
                         self.send(json!({"cmd":"inbox"}));
                     }
                 });
             });
             if list.is_empty() {
                 ui.label(
-                    RichText::new("Здесь появятся принятые файлы и сообщения.").color(c.muted),
+                    RichText::new(tr(
+                        "Здесь появятся принятые файлы и сообщения.",
+                        "Received files and messages will appear here.",
+                    ))
+                    .color(c.muted),
                 );
             }
         }
@@ -730,13 +798,13 @@ impl App {
                         ui.colored_label(
                             c.accent,
                             if outgoing {
-                                "Отправка"
+                                tr("Отправка","Sending")
                             } else if ty == "offer" {
-                                "Запрос"
+                                tr("Запрос","Request")
                             } else if inbox {
-                                "Получено"
+                                tr("Получено","Received")
                             } else {
-                                "Приём"
+                                tr("Приём","Receiving")
                             },
                         );
                         ui.strong(title(&v));
@@ -744,10 +812,10 @@ impl App {
                     });
                     if ty == "offer" {
                         ui.horizontal(|ui| {
-                            if primary(ui, "\u{e73e}   Принять").clicked() {
+                            if primary(ui, tr("\u{e73e}   Принять","\u{e73e}   Accept")).clicked() {
                                 self.send(json!({"cmd":"accept","id":id}));
                             }
-                            if ui.button("Отклонить").clicked() {
+                            if ui.button(tr("Отклонить","Decline")).clicked() {
                                 self.send(json!({"cmd":"reject","id":id}));
                             }
                         });
@@ -758,32 +826,32 @@ impl App {
                                 ui.add(Label::new(value).wrap());
                             });
                             ui.horizontal_wrapped(|ui| {
-                                if ui.button("Копировать").clicked() {
+                                if ui.button(tr("Копировать","Copy")).clicked() {
                                     ui.ctx().copy_text(value.to_owned())
                                 }
                                 if s(&v, "kind") == "link" {
-                                    if ui.button("Открыть…").clicked() {
-                                        self.ask("Открыть ссылку?", value.to_string(), json!({"cmd":"open-link","id":id,"accepted":true}), false)
+                                    if ui.button(tr("Открыть…","Open…")).clicked() {
+                                        self.ask(tr("Открыть ссылку?","Open link?"), value.to_string(), json!({"cmd":"open-link","id":id,"accepted":true}), false)
                                     }
                                     #[cfg(windows)]
-                                    if ui.button("Назначить приложение…").clicked() {
-                                        if let Some(path) = rfd::FileDialog::new().add_filter("Программа", &["exe"]).pick_file() {
+                                    if ui.button(tr("Назначить приложение…","Choose app…")).clicked() {
+                                        if let Some(path) = rfd::FileDialog::new().add_filter(tr("Программа","Application"), &["exe"]).pick_file() {
                                             self.ask(
-                                                "Назначить приложение для этой схемы?",
-                                                format!("{}\n\nТолько в TailShare. Выбирайте доверенную программу.\n{}", value, path.display()),
+                                                tr("Назначить приложение для этой схемы?","Set an app for this link scheme?"),
+                                                local_format!("{}\n\nТолько в TailShare. Выбирайте доверенную программу.\n{}","{}\n\nApplies only to TailShare. Choose an app you trust.\n{}", value, path.display()),
                                                 json!({"cmd":"handler","id":id,"value":path,"accepted":true}),
                                                 false,
                                             )
                                         }
                                     }
-                                    if ui.button("По умолчанию").clicked() {
-                                        self.ask("Вернуть приложение Windows?", value.into(), json!({"cmd":"handler","id":id,"accepted":true}), false);
+                                    if ui.button(tr("По умолчанию","Use default")).clicked() {
+                                        self.ask(tr("Вернуть приложение Windows?","Use the Windows default app?"), value.into(), json!({"cmd":"handler","id":id,"accepted":true}), false);
                                     }
                                 }
                             });
                         } else {
                             #[cfg(windows)]
-                            if ui.button("Сохранить копию…").clicked() {
+                            if ui.button(tr("Сохранить копию…","Save a copy…")).clicked() {
                                 let name = if s(&v, "kind") == "batch" { "TailShare" } else { s(&v, "name") };
                                 if let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() {
                                     self.send(json!({"cmd":"save","id":id,"value":path}));
@@ -795,13 +863,13 @@ impl App {
                         let ratio=(done as f64 / n.max(1) as f64).clamp(0.,1.) as f32;
                         ui.horizontal(|ui| {
                             if ty=="started" {
-                                ui.label("Ожидаем подтверждения");
+                                ui.label(tr("Ожидаем подтверждения","Waiting for approval"));
                             } else {
                                 ui.strong(format!("{} %",if done<n {(ratio*100.).floor().min(99.) as u32}else{100}));
-                                ui.label(format!("{} из {}  ·  {}/с",amount(done),amount(n),amount(speed)));
+                                ui.label(local_format!("{} из {}  ·  {}/с","{} of {}  ·  {}/s",amount(done),amount(n),amount(speed)));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                                if ui.button("Остановить").clicked() {
+                                if ui.button(tr("Остановить","Stop")).clicked() {
                                     self.send(json!({"cmd":"cancel","id":id,"outgoing":outgoing}));
                                 }
                             });
@@ -818,16 +886,16 @@ impl App {
     fn configure(&mut self, cmd: Value) {
         let id = s(&cmd, "id");
         let (title, details) = match s(&cmd, "cmd") {
-            "pin" => ("Доверять устройству?", format!("{}\n\nСверьте отпечаток с экраном второго устройства.\n{}", id, s(&cmd, "fp"))),
-            "unpin" => ("Отозвать доверие?", format!("{id}\nСоединение перезапустится, активные передачи прервутся.")),
+            "pin" => (tr("Доверять устройству?","Trust this device?"), local_format!("{}\n\nСверьте отпечаток с экраном второго устройства.\n{}","{}\n\nCompare this fingerprint with the one on the other device.\n{}", id, s(&cmd, "fp"))),
+            "unpin" => (tr("Отозвать доверие?","Revoke trust?"), local_format!("{id}\nСоединение перезапустится, активные передачи прервутся.","{id}\nThe connection will restart and active transfers will stop.")),
             "connect" => (
-                "Переключить сеть?",
-                format!(
-                    "{}\n\nАктивные передачи прервутся. В локальной сети включатся обнаружение и приём запросов. Используйте только доверенную сеть.",
+                tr("Переключить сеть?","Switch networks?"),
+                local_format!(
+                    "{}\n\nАктивные передачи прервутся. В локальной сети включатся обнаружение и приём запросов. Используйте только доверенную сеть.","{}\n\nActive transfers will stop. On a LAN, discovery and incoming requests will be enabled. Only use a trusted network.",
                     if s(&cmd, "ip").is_empty() { "Tailscale" } else { s(&cmd, "ip") }
                 ),
             ),
-            "settings" => ("Применить ограничения?", "Сеанс перезапустится. Активные передачи и очередь остановятся.".into()),
+            "settings" => (tr("Применить ограничения?","Apply transfer limits?"), tr("Сеанс перезапустится. Активные передачи и очередь остановятся.","The session will restart. Active and queued transfers will stop.").into()),
             _ => {
                 self.send(cmd);
                 return;
@@ -886,7 +954,7 @@ impl eframe::App for App {
                     self.warn(e)
                 }
             } else {
-                self.warn("Нужны локальные файлы")
+                self.warn(Status::new("Нужны локальные файлы", "Choose local files"))
             }
         }
         if shell::appearance_changed() {
@@ -896,6 +964,7 @@ impl eframe::App for App {
         let activity = self.tray_activity();
         if let Some(tray) = &mut self.tray {
             tray.update(shell::TrayState {
+                russian: locale::russian(),
                 activity,
                 web: self.web,
                 tailscale: self.network == "Tailscale",
@@ -921,8 +990,8 @@ impl eframe::App for App {
                         ui.separator();
                     }
                     ui.colored_label(if self.error { c.danger } else { c.accent }, "●");
-                    ui.add(Label::new(&self.status).truncate())
-                        .on_hover_text(&self.status);
+                    ui.add(Label::new(self.status.text()).truncate())
+                        .on_hover_text(self.status.text());
                 });
             });
         let surface = Frame::new()
@@ -932,7 +1001,7 @@ impl eframe::App for App {
             let scroll=ScrollArea::vertical().id_salt(("page", self.tab)).auto_shrink([false,false]);
             scroll.show(ui, |ui| {
                 ui.add_space(12.);
-                ui.heading(["Отправить", "Входящие", "Сопряжение", "Настройки"][self.tab]);
+                ui.heading([tr("Отправить","Send"), tr("Входящие","Inbox"), tr("Сопряжение","Pairing"), tr("Настройки","Settings")][self.tab]);
                 ui.add_space(8.);
                 self.activity(ui, false);
                 if self.tab == 3 {
@@ -941,16 +1010,16 @@ impl eframe::App for App {
                     card(ui).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
-                            section(ui,"\u{e774}","Веб-интерфейс");
-                            ui.colored_label(if self.web { c.accent } else { c.muted }, if self.web { "Работает" } else { "Выключен" });
-                            if ui.add_enabled(self.network == "Tailscale", Button::new("Открыть в браузере")).clicked() {
+                            section(ui,"\u{e774}",tr("Веб-интерфейс","Web UI"));
+                            ui.colored_label(if self.web { c.accent } else { c.muted }, if self.web { tr("Работает","Running") } else { tr("Выключен","Off") });
+                            if ui.add_enabled(self.network == "Tailscale", Button::new(tr("Открыть в браузере","Open in browser"))).clicked() {
                                 self.send(json!({"cmd":"web-open"}));
                             }
-                            if self.web && ui.button("Остановить").clicked() {
+                            if self.web && ui.button(tr("Остановить","Stop")).clicked() {
                                 self.send(json!({"cmd":"web-stop"}));
                             }
                         });
-                        ui.label(RichText::new("Только для Tailscale на этом компьютере. Браузер покажет новые сообщения и ссылки. Не передавайте адрес страницы другим людям.").small().color(c.muted));
+                        ui.label(RichText::new(tr("Только для Tailscale на этом компьютере. Браузер покажет новые сообщения и ссылки. Не передавайте адрес страницы другим людям.","Only on this PC in Tailscale mode. The browser shows new messages and links. Keep the page address private.")).small().color(c.muted));
                     });
                 }
 
@@ -975,6 +1044,7 @@ impl eframe::App for App {
     }
 }
 fn main() -> eframe::Result {
+    locale::Language::load().activate();
     #[cfg(windows)]
     if !std::env::args_os()
         .skip(1)
@@ -998,7 +1068,10 @@ fn main() -> eframe::Result {
         }
         let _ = rfd::MessageDialog::new()
             .set_title("TailShare")
-            .set_description("Откройте tailshare.exe из полного комплекта TailShare.")
+            .set_description(tr(
+                "Откройте tailshare.exe из полного комплекта TailShare.",
+                "Open tailshare.exe from the complete TailShare package.",
+            ))
             .show();
         return Ok(());
     }

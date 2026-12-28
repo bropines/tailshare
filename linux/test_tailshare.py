@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tailshare_i18n import LANGUAGE
 from tailshare import Adw, Bridge, Gdk, Gio, GLib, Window, file_hint, link_scheme, title_of, progress_text
 
 FP = "01" * 32
@@ -14,6 +15,10 @@ PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBASc
 READY = dict(type="ready", ip="", fp="00" * 32, self="nLab", qr=PIXEL)
 PEERS = dict(type="peers", peers=[dict(id="nOne", name="Компьютер", trusted=True, fp=FP, online=True),
                                  dict(id="nTwo", name="Телефон", trusted=False, fp="", online=True)])
+
+
+def expected(en, ru):
+    return ru if LANGUAGE == "ru" else en
 
 
 def spin(seconds=.1):
@@ -128,6 +133,28 @@ class AppTest(unittest.TestCase):
         self.assertTrue(action.get_visible())
         self.assertFalse(mark.get_visible())
         self.assertFalse(w.network_button.has_css_class("accent"))
+
+    def test_language_controls_and_feedback(self):
+        w = self.w
+        self.assertEqual(w.send.get_label(), expected("Send", "Отправить"))
+        self.assertEqual(w.inbox_page.get_title(), expected("Inbox", "Входящие"))
+        self.assertEqual(w.language.get_title(), expected("Language", "Язык"))
+        self.assertEqual(w.language.get_model().get_string(0), expected("System", "Как в системе"))
+        with patch.object(w, "toast") as toast:
+            w.event(dict(type="status", message="Доставлено", messageEn="Delivered"))
+            toast.assert_called_with(expected("Delivered", "Доставлено"))
+            w.event(dict(type="error", message="untrusted peer"))
+            toast.assert_called_with(expected("untrusted peer", "Устройство не является доверенным"))
+        w.text.get_buffer().set_text("untouched")
+        chosen = w.language.get_selected()
+        with patch("tailshare.save_choice", side_effect=OSError("read-only")):
+            w.language.set_selected((chosen + 1) % 3)
+        self.assertEqual(w.language.get_selected(), chosen)
+        with patch("tailshare.save_choice") as save:
+            w.language.set_selected(2 if chosen != 2 else 1)
+            save.assert_called_once_with("ru" if chosen != 2 else "en")
+        self.assertEqual(w.text.get_buffer().get_char_count(), len("untouched"))
+        self.pipe.post.assert_called_once_with("connect", ip="")
 
     def test_selection_change(self):
         for changed in ("nTwo", "nOne"):
@@ -247,7 +274,7 @@ class AppTest(unittest.TestCase):
 
     def test_p4_progress(self):
         e = dict(kind="batch", count=3, total=1 << 40, done=1 << 34, peer="nOne", speed=1000, eta=120)
-        self.assertIn("3 шт.", title_of(e))
+        self.assertIn(expected("3 items", "3 шт."), title_of(e))
         self.assertIn("2:00", progress_text(e))
         for ident in ["a", "b"]:
             self.w.event(dict(type="started", outgoing=True, kind="batch", peer="nOne", id=ident))
@@ -264,7 +291,7 @@ class AppTest(unittest.TestCase):
         meta = dict(id="case", peer="nOne", kind="file", name="архив" * 36 + ".zip")
         w.event(dict(meta, type="started", outgoing=True))
         sent = w.outgoing["case"]
-        self.assertIn("Подготовка", sent.detail.get_text())
+        self.assertIn(expected("Preparing", "Подготовка"), sent.detail.get_text())
         self.assertTrue(sent.spinner.get_spinning())
         self.assertIsNone(w.progress_timer)
         event = dict(meta, type="progress", done=999, total=1000, speed=16000, eta=3785)
@@ -287,12 +314,12 @@ class AppTest(unittest.TestCase):
 
         w.event(dict(event, done=1000, outgoing=True))
         w.event(dict(event, done=1000))
-        self.assertIn("подтверждения доставки", sent.detail.get_text())
-        self.assertIn("Проверка и сохранение", incoming.detail.get_text())
+        self.assertIn(expected("delivery confirmation", "подтверждения доставки"), sent.detail.get_text())
+        self.assertIn(expected("Verifying and saving", "Проверка и сохранение"), incoming.detail.get_text())
         for item in (sent, incoming):
             self.assertFalse(item.bar.get_visible())
             self.assertTrue(item.spinner.get_spinning())
-            self.assertNotIn("осталось", item.detail.get_text())
+            self.assertNotIn(expected("remaining", "осталось"), item.detail.get_text())
         self.assertFalse(w.history)
         w.event(dict(meta, type="received"))
         self.assertEqual(len(w.history), 1)
@@ -312,14 +339,14 @@ class AppTest(unittest.TestCase):
             w.event(dict(type="offer", id="b", peer="nOne", kind="text", total=10))
             self.assertTrue(w.refresh_progress())
             for item in (w.progress["a"], w.outgoing["a"]):
-                self.assertIn("Ожидание данных", item.detail.get_text())
+                self.assertIn(expected("Waiting for data", "Ожидание данных"), item.detail.get_text())
                 self.assertTrue(item.detail.has_css_class("warning"))
-                self.assertNotIn("осталось", item.detail.get_text())
+                self.assertNotIn(expected("remaining", "осталось"), item.detail.get_text())
                 self.assertIn("25%", item.detail.get_text())
             w.event(dict(data, done=1024))
             self.assertIn("50%", w.progress["a"].detail.get_text())
-            self.assertNotIn("Ожидание данных", w.progress["a"].detail.get_text())
-            self.assertIn("Ожидание данных", w.outgoing["a"].detail.get_text())
+            self.assertNotIn(expected("Waiting for data", "Ожидание данных"), w.progress["a"].detail.get_text())
+            self.assertIn(expected("Waiting for data", "Ожидание данных"), w.outgoing["a"].detail.get_text())
         w.event(dict(type="disconnected"))
         self.assertIsNone(w.progress_timer)
         self.assertFalse(w.progress or w.outgoing)
@@ -409,7 +436,7 @@ class AppTest(unittest.TestCase):
                 dialog = w.get_visible_dialog()
                 self.assertEqual(dialog.get_default_response(), "no")
                 self.assertIn(f"001-{kind}.txt", dialog.get_body())
-                self.assertIn("Папка" if folder else "Контакты", dialog.get_body())
+                self.assertIn(expected("Folder", "Папка") if folder else expected("Contacts", "Контакты"), dialog.get_body())
                 self.assertEqual(dialog.get_extra_child().get_child().get_child().get_text(), value)
                 w.text.get_buffer().set_text("Подменённый черновик")
                 self.assertEqual(self.pipe.post.call_count, previous)
@@ -464,8 +491,12 @@ class AppTest(unittest.TestCase):
         self.pipe.post.assert_called_once_with("connect", ip="")
 
     def test_file_hints_never_open(self):
-        for name, kind in (("x.VCF", "Контакты"), ("x.ics", "Календарь"), ("x.ogg", "Аудио"),
-                           ("x.MP4", "Видео"), ("x.geojson", "Геоданные"), ("x.md", "Заметка")):
+        for name, kind in (("x.VCF", expected("Contacts", "Контакты")),
+                           ("x.ics", expected("Calendar", "Календарь")),
+                           ("x.ogg", expected("Audio", "Аудио")),
+                           ("x.MP4", expected("Video", "Видео")),
+                           ("x.geojson", expected("Location", "Геоданные")),
+                           ("x.md", expected("Note", "Заметка"))):
             self.assertIn(kind, file_hint(name))
         self.assertFalse(file_hint("a.vcf.exe"))
         with patch("tailshare.Gio.AppInfo.launch_default_for_uri") as launch:

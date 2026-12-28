@@ -1,6 +1,7 @@
 //! Per-window composition. Never lower the opacity of text, QR images or controls.
+use crate::locale::tr;
 use eframe::egui::{self, Color32, Ui};
-pub use os::{read_colors, save_colors};
+pub use os::{read_colors, read_language, save_colors, save_language};
 use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -21,10 +22,10 @@ const MODES: [Mode; 5] = [
 impl Mode {
     fn label(self) -> &'static str {
         match self {
-            Self::Solid => "Сплошной",
-            Self::Glass => "Прозрачный",
-            Self::Blur => "Размытие",
-            Self::Acrylic => "Акрил",
+            Self::Solid => tr("Сплошной", "Solid"),
+            Self::Glass => tr("Прозрачный", "Transparent"),
+            Self::Blur => tr("Размытие", "Blur"),
+            Self::Acrylic => tr("Акрил", "Acrylic"),
             Self::Mica => "Mica",
         }
     }
@@ -121,7 +122,7 @@ impl Material {
         crate::style::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                crate::style::section(ui, "\u{e7f4}", "Фон окна");
+                crate::style::section(ui, "\u{e7f4}", tr("Фон окна", "Backdrop"));
                 for mode in MODES {
                     if crate::style::option(ui, mode.label(), self.choice.mode == mode).clicked() {
                         self.choice.mode = mode;
@@ -130,7 +131,7 @@ impl Material {
             });
             if self.choice.mode != Mode::Solid {
                 ui.horizontal(|ui| {
-                    ui.label("Прозрачность");
+                    ui.label(tr("Прозрачность", "Transparency"));
                     let p = crate::style::palette(ui.ctx());
                     ui.spacing_mut().slider_width = 192.;
                     ui.spacing_mut().slider_rail_height = 4.;
@@ -146,16 +147,28 @@ impl Material {
                 });
                 if old.mode == self.choice.mode && self.actual != self.choice.mode {
                     ui.small(if !self.allowed {
-                        "Эффекты прозрачности отключены в Windows."
+                        tr(
+                            "Эффекты прозрачности отключены в Windows.",
+                            "Transparency effects are off in Windows.",
+                        )
                     } else if self.actual == Mode::Acrylic {
-                        "На этой системе вместо Mica используется акрил."
+                        tr(
+                            "На этой системе вместо Mica используется акрил.",
+                            "Acrylic is used when Mica is unavailable.",
+                        )
                     } else {
-                        "Эффект недоступен. Включён сплошной фон."
+                        tr(
+                            "Эффект недоступен. Включён сплошной фон.",
+                            "Effect unavailable. Using a solid background.",
+                        )
                     });
                 }
             }
             if !self.saved {
-                ui.small("Не удалось сохранить оформление.");
+                ui.small(tr(
+                    "Не удалось сохранить оформление.",
+                    "Could not save appearance settings.",
+                ));
             }
         });
         if old != self.choice || commit {
@@ -215,6 +228,12 @@ mod os {
     }
     pub fn read() -> u32 {
         dword(KEY, w!("WindowMaterial")).unwrap_or(0)
+    }
+    pub fn read_language() -> u32 {
+        dword(KEY, w!("Language")).unwrap_or(0)
+    }
+    pub fn save_language(n: u32) -> bool {
+        write(w!("Language"), n)
     }
     pub fn read_colors() -> u32 {
         dword(KEY, w!("ThemeAccent")).unwrap_or(0)
@@ -356,6 +375,12 @@ mod os {
     }
     pub fn read() -> u32 {
         0
+    }
+    pub fn read_language() -> u32 {
+        0
+    }
+    pub fn save_language(_: u32) -> bool {
+        false
     }
     pub fn read_colors() -> u32 {
         0

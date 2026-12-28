@@ -100,6 +100,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 	var web *hostedWeb
 	var webInput <-chan uiCommand
 	write := func(m uiMsg) {
+		localizeMessage(m)
 		if web != nil {
 			web.Broadcast(m)
 		}
