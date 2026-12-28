@@ -1,5 +1,11 @@
 # TailShare changelog
 
+## [v0.3.6](https://github.com/bropines/tailshare/releases/tag/v0.3.6)
+
+- Add opt-in Auto routing for paired desktop clients. Verify local endpoints over mutual TLS and keep the Tailscale listener available for chunk retries.
+- Remember one approved Windows network per TailShare profile. GNOME and macOS use session-only approval.
+- Show the available paths and the last request route. Older clients and TailSocks continue to use Tailscale or separately paired manual LAN.
+
 ## [v0.3.5](https://github.com/bropines/tailshare/releases/tag/v0.3.5)
 
 - Align the transfer limit fields and startup panel. Create or refresh the Start menu shortcut in Settings and independently choose whether it launches in the tray. Include a multi-size icon.
