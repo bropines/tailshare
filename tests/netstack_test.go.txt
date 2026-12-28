@@ -1,0 +1,89 @@
+package netstack
+
+import (
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+
+	"tailscale.com/net/packet"
+	"tailscale.com/tailcfg"
+	"tailscale.com/types/netmap"
+	"tailscale.com/wgengine/filter"
+)
+
+// This overlay runs in the TailSocks fork's own test harness. No real tailnet,
+// Android device or kernel tunnel is involved.
+func TestTailShareUserspaceForward(t *testing.T) {
+	const port = 28116
+	l, err := net.Listen("tcp4", "127.0.0.1:28116")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	impl := makeNetstack(t, func(n *Impl) {
+		n.ProcessLocalIPs = true
+		n.ProcessSubnets = false
+		n.GuardLoopback(appDefault().allow)
+	})
+	impl.UpdateNetstackIPs(&netmap.NetworkMap{SelfNode: (&tailcfg.Node{
+		Addresses: []netip.Prefix{netip.PrefixFrom(guardSelf4, 32)},
+	}).View()})
+	var p packet.Parsed
+	p.Decode(tcp4syn(t, guardPeer, guardSelf4, 1234, port))
+	if result, _ := impl.injectInbound(&p, impl.tundev, nil); result != filter.DropSilently {
+		t.Fatalf("packet not claimed by userspace netstack: %v", result)
+	}
+	if err := l.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	src := c.RemoteAddr().(*net.TCPAddr).AddrPort()
+	if !src.Addr().IsLoopback() {
+		t.Fatal("expected local forward")
+	}
+	if peer, ok := impl.pm.WhoIsIPPort("tcp", src); !ok || peer != guardPeer {
+		t.Fatalf("wrong proxy map identity: %v %v", peer, ok)
+	}
+}
+
+// Exercise only the userspace UDP ingress required by a future transport.
+// This does not claim that QUIC works over the physical path or low-MTU links.
+func TestTailShareUDPIngress(t *testing.T) {
+	const port = 28116
+	l, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	impl := makeNetstack(t, func(n *Impl) {
+		n.ProcessLocalIPs = true
+		n.ProcessSubnets = false
+		n.GuardLoopback(appDefault().allow)
+	})
+	impl.UpdateNetstackIPs(&netmap.NetworkMap{SelfNode: (&tailcfg.Node{
+		Addresses: []netip.Prefix{netip.PrefixFrom(guardSelf4, 32)},
+	}).View()})
+	var p packet.Parsed
+	payload := make([]byte, 1200)
+	payload[1199] = 42
+	p.Decode(udp4datagram(t, guardPeer, guardSelf4, 43431, port, payload))
+	if result, _ := impl.injectInbound(&p, impl.tundev, nil); result != filter.DropSilently {
+		t.Fatal(result)
+	}
+	if err := l.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var buf [1300]byte
+	n, src, err := l.ReadFromUDPAddrPort(buf[:])
+	if err != nil || n != len(payload) || string(buf[:n]) != string(payload) || !src.Addr().IsLoopback() {
+		t.Fatal(n, src, err)
+	}
+	if peer, ok := impl.pm.WhoIsIPPort("udp", src); !ok || peer != guardPeer {
+		t.Fatalf("UDP identity %v %v", peer, ok)
+	}
+}

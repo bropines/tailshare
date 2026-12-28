@@ -1,0 +1,224 @@
+"""Run under xvfb-run, with no network or access to the user's clipboard."""
+import base64
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from tailshare import Adw, Bridge, Gdk, GLib, Window, link_scheme, title_of, progress_text
+
+FP = "01" * 32
+PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+READY = dict(type="ready", ip="", fp="00" * 32, self="nLab", qr=PIXEL)
+PEERS = dict(type="peers", peers=[dict(id="nOne", name="Компьютер", trusted=True, fp=FP, online=True),
+                                 dict(id="nTwo", name="Телефон", trusted=False, fp="", online=True)])
+
+
+def spin(seconds=.1):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        GLib.MainContext.default().iteration(False)
+        time.sleep(.002)
+
+
+class AppTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        Adw.init()
+        cls.app = Adw.Application(application_id="io.github.bropines.TailShare.Test")
+        cls.app.register(None)
+
+    def setUp(self):
+        with patch("tailshare.Bridge") as fake:
+            self.pipe = fake.return_value
+            self.w = Window(self.app, Path("/unused/mock"))
+        self.w.present()
+        self.w.event(READY)
+        self.w.event(PEERS)
+        spin()
+
+    def tearDown(self):
+        self.w.close()
+        self.pipe.close.assert_called_once()
+
+    def test_send(self):
+        self.assertFalse(self.w.send.get_sensitive())
+        self.w.text.get_buffer().set_text("текст\nс продолжением")
+        self.w.send.emit("clicked")
+        self.pipe.post.assert_called_with("text", id="nOne", fp=FP, value="текст\nс продолжением")
+        self.w.event(dict(type="status", message="Отправка…"))
+        self.assertTrue(self.w.transfer.get_visible())
+        self.w.event(dict(type="status", message="Доставлено"))
+        self.w.target.set_selected(1)
+        self.assertFalse(self.w.compose.get_sensitive())
+        self.w.send_text()
+        self.assertEqual(self.pipe.post.call_count, 2)
+
+    def test_selection_change(self):
+        for changed in ("nTwo", "nOne"):
+            self.w.event(READY)
+            self.w.event(PEERS)
+            self.w.text.get_buffer().set_text("do not redirect")
+            revised = dict(type="peers", peers=[dict(id=changed, trusted=True, fp="ed" * 32,
+                                                      name="Компьютер", online=True)])
+            for _ in range(2):
+                self.w.event(revised)
+                self.assertEqual(self.w.current(), {})
+                self.assertFalse(self.w.recipient())
+                self.assertFalse(self.w.text.get_buffer().get_char_count())
+                self.w.send_text()
+                self.pipe.post.assert_called_once_with("connect", ip="")
+            self.w.target.set_selected(1)
+            self.assertEqual(self.w.recipient()["id"], changed)
+
+    def test_failed_and_decode(self):
+        self.w.event(dict(type="offer", id="one", peer="nOne", kind="file", total=2))
+        self.w.event(dict(type="failed", id="one"))
+        self.assertFalse(self.w.pending)
+        with patch.object(self.w, "choose", side_effect=lambda mode, fn: fn(["/tmp/test.png"])):
+            self.w.scan()
+        self.pipe.post.assert_called_with("decode-image", value="/tmp/test.png")
+        self.w.pin.set_text("tailshare://pair?v=1")
+        self.w.review()
+        self.pipe.post.assert_called_with("decode", value="tailshare://pair?v=1")
+
+    def test_views_and_state(self):
+        self.w.set_default_size(360, 600)
+        for tab in ("send", "pair", "inbox", "network"):
+            self.w.stack.set_visible_child_name(tab)
+            spin(.15)
+        self.assertLessEqual(self.w.get_width(), 380)
+        self.w.event(dict(type="interfaces", ips=["192.168.10.2"]))
+        self.assertEqual(len(self.w.addresses), 1)
+        self.w.event(dict(type="interfaces", ips=[]))
+        self.assertEqual(len(self.w.addresses), 0)
+        e = dict(id="one", name="Папка.zip", peer="nOne", kind="file", total=500)
+        self.w.event(dict(type="offer", **e))
+        self.assertEqual(self.w.inbox_page.get_badge_number(), 1)
+        self.w.event(dict(type="progress", done=15, **e))
+        self.w.event(dict(type="progress", done=25, **e))
+        self.w.event(dict(type="received", **e))
+        self.assertFalse(self.w.pending)
+        self.assertEqual(len(self.w.history), 1)
+        self.w.event(dict(type="disconnected"))
+        self.assertFalse(self.w.history)
+        self.assertFalse(self.w.recipient())
+        self.assertFalse(self.w.self_row.get_subtitle())
+
+    def test_pair_requires_confirmation(self):
+        self.w.event(dict(type="pair", id="nTwo", fp=FP))
+        spin()
+        self.pipe.post.assert_called_once_with("connect", ip="")
+        self.w.get_visible_dialog().close()
+        spin()
+        self.pipe.post.assert_called_once_with("connect", ip="")
+
+    def test_p4_link_open_is_explicit(self):
+        for value in ("https://host/<bad>", "file:///etc/passwd", "intent://settings", "steam:open", "tg://",
+                      "https://u@host", "http://host/\\test", "https://host/\npath", "https://host/\u202e",
+                      "mailto:joe", "tg://example:bad", "https://host/" + "x" * 16384):
+            self.assertIsNone(link_scheme(value))
+        for scheme in ("http", "https", "tg", "steam", "zoommtg", "spotify", "discord"):
+            self.assertEqual(link_scheme(scheme + "://example/path"), scheme)
+        value = "tg://resolve?domain=test"
+        with patch("tailshare.Gio.AppInfo.get_all_for_type", return_value=[]), \
+             patch("tailshare.Gio.AppInfo.launch_default_for_uri") as launch:
+            self.w.event(dict(type="received", id="x", peer="nOne", kind="link", value=value, total=24))
+            launch.assert_not_called()
+            self.w.open_link(value)
+            spin()
+            launch.assert_not_called()
+            self.w.get_visible_dialog().emit("response", "yes")
+            self.w.get_visible_dialog().close()
+            spin()
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args[0], value)
+
+    def test_p4_remembered_handler(self):
+        value = "https://example.org/"
+        app = Mock()
+        app.get_id.return_value = "browser.desktop"
+        app.get_display_name.return_value = "Browser"
+        with patch("tailshare.Gio.AppInfo.get_all_for_type", return_value=[app]), \
+             patch("tailshare.preference", return_value="browser.desktop"), \
+             patch("tailshare.Gio.AppInfo.launch_default_for_uri") as fallback:
+            self.w.open_link(value)
+            spin()
+            app.launch_uris.assert_not_called()
+            self.w.get_visible_dialog().emit("response", "yes")
+            self.w.get_visible_dialog().close()
+            spin()
+            app.launch_uris.assert_called_once()
+            self.assertEqual(app.launch_uris.call_args.args[0], [value])
+            fallback.assert_not_called()
+
+    def test_p4_clipboard_image(self):
+        texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(base64.b64decode(PIXEL)))
+        self.w.review_image(self.w.recipient(), texture)
+        spin()
+        self.assertFalse(self.w.staged)
+        self.w.get_visible_dialog().emit("response", "yes")
+        self.w.get_visible_dialog().close()
+        spin()
+        path = next(iter(self.w.staged))
+        self.assertTrue(Path(path).read_bytes().startswith(b"\x89PNG"))
+        self.pipe.post.assert_called_with("clipboard-image", value=path, id="nOne", fp=FP)
+        self.w.event(dict(type="clipboard-imported", value="/unused"))
+        self.assertTrue(Path(path).exists())
+        self.w.event(dict(type="clipboard-imported", value=path))
+        self.assertFalse(Path(path).exists())
+
+    def test_p4_progress(self):
+        e = dict(kind="batch", count=3, total=1 << 40, done=1 << 34, peer="nOne", speed=1000, eta=120)
+        self.assertIn("3 шт.", title_of(e))
+        self.assertIn("2:00", progress_text(e))
+        for ident in ["a", "b"]:
+            self.w.event(dict(type="started", outgoing=True, kind="batch", peer="nOne", id=ident))
+            self.w.event(dict(type="progress", outgoing=True, id=ident, **e))
+        self.assertEqual(set(self.w.outgoing), {"a", "b"})
+        self.w.event(dict(type="finished", outgoing=True, id="a", message=""))
+        self.assertEqual(set(self.w.outgoing), {"b"})
+        self.w.event(dict(type="disconnected"))
+        self.assertEqual(self.w.outgoing, {})
+
+    def test_p4_batch_and_settings(self):
+        paths = ["/tmp/test.png", "/tmp/file"]
+        with patch.object(self.w, "choose", side_effect=lambda mode, fn: fn(paths)), \
+             patch.object(self.w, "confirm", side_effect=lambda title, details, yes, fn: fn()):
+            self.w.files(False)
+            self.pipe.post.assert_called_with("files", paths=paths, id="nOne", fp=FP)
+            self.w.quota.set_value(1 << 20)
+            self.w.rate.set_value(1234)
+            self.w.apply_limits()
+            self.pipe.post.assert_called_with("settings", quota=1 << 40, rate=1234 << 10)
+
+    def test_clipboard_manual(self):
+        # No real clipboard reads in the test. Only use an isolated fake sink.
+        with patch.object(self.w, "get_clipboard") as sink:
+            self.w.event(dict(type="received", id="x", peer="nOne", kind="text", value="abc", total=3))
+            sink.assert_not_called()
+            self.w.copy("abc")
+            sink.return_value.set.assert_called_once_with("abc")
+
+
+class BridgeTest(unittest.TestCase):
+    def test_stdio(self):
+        events = []
+        with tempfile.TemporaryDirectory() as root:
+            binary = Path(root) / "tailshare"
+            binary.write_text(f"#!{sys.executable}\nimport sys\nassert sys.argv[1:] == ['ui']\n"
+                              "for line in sys.stdin:\n print(line.strip(),flush=True)\n")
+            binary.chmod(0o700)
+            pipe = Bridge(binary, events.append)
+            try:
+                value = 'Юникод\n"quotes" \\ $HOME'
+                self.assertFalse(pipe.post("decode", value="a" * (512 << 10)))
+                self.assertFalse(pipe.post("file", value="invalid\udcff"))
+                self.assertTrue(pipe.post("text", value=value))
+                spin(.25)
+                self.assertEqual(events, [{"cmd": "text", "value": value}])
+            finally:
+                pipe.close()
+            self.assertEqual(pipe.proc.returncode, 0)

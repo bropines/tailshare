@@ -1,0 +1,393 @@
+package core
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type receipt struct {
+	peer, pin, state string
+	until            time.Time
+}
+type target struct {
+	path, hash string
+	total      int64
+	status     []byte // 0 missing, 1 writing, 2 verified
+}
+type reception struct {
+	prefix  int64
+	ctx     context.Context
+	ready   chan struct{}
+	initErr error
+	base    int64
+	part    string
+	batch   bool
+	targets []target
+	// The following state and all status bytes are guarded by Engine.mu.
+	active         int
+	commit, closed bool
+	last           time.Time
+	signal         chan struct{}
+	ev             Event
+	sample         speedSample
+}
+
+func (s *reception) wake() {
+	select {
+	case s.signal <- struct{}{}:
+	default:
+	}
+}
+func (e *Engine) startReception(o *offer) {
+	ctx, cancel := context.WithCancel(e.ctx)
+	s := &reception{ctx: ctx, ready: make(chan struct{}), batch: o.meta.Kind == "batch", signal: make(chan struct{}, 1), ev: o.event("progress")}
+	o.session = s
+	o.abort = cancel
+	go e.runReception(o, s)
+}
+
+func (e *Engine) setup(o *offer, s *reception) error {
+	m := o.meta
+	list := m.Entries
+	if s.batch {
+		if err := os.Mkdir(s.part, 0700); err != nil {
+			return err
+		}
+	} else {
+		s.base = e.resumeOffset(o)
+		list = []entry{{Total: m.Total, SHA256: m.SHA256}}
+	}
+	for _, en := range list {
+		if s.ctx.Err() != nil {
+			return ErrClosed
+		}
+		p := s.part
+		if s.batch {
+			p = filepath.Join(s.part, filepath.FromSlash(en.Name))
+			dir := filepath.Dir(p)
+			if en.Dir {
+				dir = p
+			}
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return err
+			}
+		}
+		var status []byte
+		if !en.Dir {
+			if s.base == 0 {
+				if !s.batch {
+					if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+						return err
+					}
+				}
+				f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+				if err != nil {
+					return err
+				}
+				if err = f.Close(); err != nil {
+					return err
+				}
+			}
+			status = make([]byte, (en.Total-s.base+chunkSize-1)/chunkSize)
+		}
+		s.targets = append(s.targets, target{p, en.SHA256, en.Total, status})
+	}
+	if !s.batch {
+		if err := checkpoint(s.part, s.base); err != nil {
+			return err
+		}
+	}
+	s.ev.Done = s.base
+	s.last = time.Now()
+	s.sample = speedSample{start: s.last, base: s.base}
+	return nil
+}
+func (e *Engine) runReception(o *offer, s *reception) {
+	defer o.abort()
+	id := o.meta.ID
+	s.part = filepath.Join(e.cfg.ReceiveDir, "."+o.localID+".batch")
+	if !s.batch {
+		s.part = e.partPath(o)
+	}
+	if _, busy := writing.LoadOrStore(s.part, true); busy {
+		s.initErr = ErrBusy
+	} else {
+		defer writing.Delete(s.part)
+		if !e.reserve(s.part, o.meta.Total) {
+			s.initErr = ErrBusy
+		} else {
+			defer e.release(s.part)
+			s.initErr = e.setup(o, s)
+			if s.batch {
+				defer os.RemoveAll(s.part)
+			}
+		}
+	}
+	close(s.ready)
+	if s.initErr != nil {
+		e.expire(id, o, "failed")
+		return
+	}
+	if !s.batch {
+		defer os.Remove(s.part + ".writing")
+	}
+	timer := time.NewTimer(3 * time.Minute)
+	defer timer.Stop()
+	for {
+		e.mu.Lock()
+		stopped := s.ctx.Err() != nil
+		left := 3*time.Minute - time.Since(s.last)
+		if s.active == 0 && (stopped || s.commit || left <= 0) {
+			s.closed = true
+			e.mu.Unlock()
+			break
+		}
+		e.mu.Unlock()
+		if stopped {
+			<-s.signal
+			continue
+		}
+		timer.Reset(max(time.Second, left))
+		select {
+		case <-s.ctx.Done():
+		case <-s.signal:
+		case <-timer.C:
+		}
+	}
+	success := s.commit && s.ctx.Err() == nil && e.verify(s)
+	if !success && !s.batch {
+		if s.commit && s.ctx.Err() == nil {
+			os.Remove(s.part)
+		} else {
+			// Keep only a contiguous verified prefix after cancellation.
+			n := s.base
+			for _, state := range s.targets[0].status {
+				if state != 2 {
+					break
+				}
+				n += chunkSize
+			}
+			_ = os.Truncate(s.part, min(n, o.meta.Total))
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.pending[id] != o {
+		return
+	}
+	delete(e.pending, id)
+	dst := filepath.Join(e.cfg.ReceiveDir, o.localID+".bin")
+	state := "failed"
+	ev := o.event(state)
+	if o.cancelled {
+		ev.Type = "cancelled"
+	} else if success && s.ctx.Err() == nil && o.pin == e.cfg.Pin(o.peer) && os.Rename(s.part, dst) == nil {
+		ev.Type = "received"
+		ev.Path = dst
+		ev.Done = ev.Total
+		state = "delivered"
+	}
+	now := time.Now()
+	for k, r := range e.completed {
+		if !r.until.After(now) {
+			delete(e.completed, k)
+		}
+	}
+	e.completed[id] = receipt{o.peer, o.pin, state, now.Add(2 * time.Minute)}
+	e.cfg.Event(ev)
+}
+
+func (e *Engine) verify(s *reception) bool {
+	for _, t := range s.targets {
+		if t.hash == "" {
+			continue
+		}
+		f, err := os.OpenFile(t.path, os.O_RDWR, 0)
+		if err != nil {
+			return false
+		}
+		sum, err := e.fileHash(s.ctx, f)
+		synced := f.Sync()
+		closed := f.Close()
+		if e.cfg.MarkFile != nil && e.cfg.MarkFile(t.path) != nil {
+			return false
+		}
+		if err != nil || sum != t.hash || synced != nil || closed != nil {
+			return false
+		}
+	}
+	return true
+}
+func (e *Engine) session(peer, id string) *reception {
+	o := e.pending[id]
+	if o == nil || o.peer != peer || o.pin != e.cfg.Pin(peer) || o.session == nil {
+		return nil
+	}
+	s := o.session
+	select {
+	case <-s.ready:
+		if s.initErr == nil && s.ctx.Err() == nil {
+			return s
+		}
+	default:
+	}
+	return nil
+}
+
+// Wait for the receipt on the committing connection. For large files,
+// a bounded long poll keeps both HTTP deadlines and trust checks active.
+func (e *Engine) endSession(peer, id string, cancel bool) string {
+	state, done := e.requestCommit(peer, id, cancel)
+	if done == nil {
+		return state
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-done:
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if r, ok := e.completed[id]; ok && r.peer == peer && r.pin == e.cfg.Pin(peer) && r.until.After(time.Now()) {
+			return r.state
+		}
+		return "failed"
+	case <-timer.C:
+		return "verifying"
+	}
+}
+func (e *Engine) requestCommit(peer, id string, cancel bool) (string, <-chan struct{}) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s := e.session(peer, id)
+	if s == nil {
+		if r, ok := e.completed[id]; ok && r.peer == peer && r.pin == e.cfg.Pin(peer) && time.Now().Before(r.until) {
+			return r.state, nil
+		}
+		return "failed", nil
+	}
+	if cancel {
+		o := e.pending[id]
+		o.cancelled = true
+		o.abort()
+		return "cancelled", nil
+	}
+	if s.commit {
+		return "verifying", s.ctx.Done()
+	}
+	if s.closed || s.active != 0 || s.ev.Done != s.ev.Total {
+		return "failed", nil
+	}
+	s.commit = true
+	s.wake()
+	return "verifying", s.ctx.Done()
+}
+
+type idleReader struct {
+	r io.Reader
+	c net.Conn
+}
+
+func (i idleReader) Read(b []byte) (int, error) {
+	i.c.SetDeadline(time.Now().Add(25 * time.Second))
+	return i.r.Read(b)
+}
+
+func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Conn) string {
+	args := strings.Split(path, "/")
+	if len(args) != 4 || len(args[3]) != 64 {
+		return "invalid"
+	}
+	idx, err := strconv.Atoi(args[1])
+	if err != nil || idx < 0 {
+		return "invalid"
+	}
+	off, err := strconv.ParseInt(args[2], 10, 64)
+	if err != nil || off < 0 {
+		return "invalid"
+	}
+	e.mu.Lock()
+	s := e.session(peer, args[0])
+	if s == nil || s.closed || s.commit || idx >= len(s.targets) || off < s.base || (off-s.base)%chunkSize != 0 {
+		e.mu.Unlock()
+		return "failed"
+	}
+	t := s.targets[idx]
+	k := (off - s.base) / chunkSize
+	if k >= int64(len(t.status)) || n != min(chunkSize, t.total-off) {
+		e.mu.Unlock()
+		return "invalid"
+	}
+	if t.status[k] == 1 || e.receiving >= e.cfg.MaxStreams {
+		e.mu.Unlock()
+		return "busy"
+	}
+	duplicate := t.status[k] == 2
+	if !duplicate {
+		t.status[k] = 1
+	}
+	s.active++
+	e.receiving++
+	e.mu.Unlock()
+	stop := context.AfterFunc(s.ctx, func() { c.Close() })
+	defer stop()
+	h := sha256.New()
+	var dst io.Writer = h
+	var f *os.File
+	if !duplicate {
+		f, err = os.OpenFile(t.path, os.O_WRONLY, 0)
+		if err == nil {
+			dst = io.MultiWriter(h, io.NewOffsetWriter(f, off))
+		}
+	}
+	var written int64
+	if err == nil {
+		buf := buffers.Get().(*[128 << 10]byte)
+		written, err = io.CopyBuffer(dst, idleReader{r, c}, buf[:])
+		releaseBuffer(buf)
+		if f != nil {
+			if ce := f.Close(); err == nil {
+				err = ce
+			}
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	s.active--
+	e.receiving--
+	s.last = time.Now()
+	s.wake()
+	if err != nil || written != n || hex.EncodeToString(h.Sum(nil)) != args[3] || s.ctx.Err() != nil {
+		if !duplicate {
+			t.status[k] = 0
+		}
+		return "failed"
+	}
+	if !duplicate {
+		t.status[k] = 2
+		s.ev.Done += n
+		inboxBudget.Lock()
+		inboxBudget.written[s.part] = s.ev.Done
+		inboxBudget.Unlock()
+		if !s.batch {
+			old := s.prefix
+			for s.prefix < int64(len(t.status)) && t.status[s.prefix] == 2 {
+				s.prefix++
+			}
+			if old/16 < s.prefix/16 {
+				_ = checkpoint(s.part, min(t.total, s.base+s.prefix*chunkSize))
+			}
+		}
+		if s.sample.update(&s.ev) {
+			e.cfg.Event(s.ev)
+		}
+	}
+	return "stored"
+}

@@ -1,0 +1,77 @@
+// Package core implements the authenticated TailShare protocol.
+package core
+
+import (
+	"context"
+	"crypto/tls"
+	"net"
+	"os"
+	"time"
+)
+
+const Port = 28116
+
+// StreamLimit is the largest supported per-direction chunk budget.
+const StreamLimit = 32
+
+type Config struct {
+	Certificate tls.Certificate
+	// ReceiveDir must be a private absolute directory. Empty disables incoming files.
+	ReceiveDir string
+	// MaxFileSize limits an individual file. Default 1 TiB.
+	MaxFileSize int64
+	// MaxInboxBytes bounds accepted files including partials. Default 8 GiB.
+	MaxInboxBytes int64
+	// MarkFile can apply platform-specific download metadata before publication.
+	MarkFile func(path string) error
+	// BytesPerSecond limits aggregate upload throughput. Zero is unlimited.
+	BytesPerSecond int64
+	// MaxStreams limits active outgoing and incoming chunks independently. Zero selects automatic (up to 32).
+	MaxStreams int
+	// Identify resolves an accepted connection's RemoteAddr through the host.
+	Identify func(context.Context, net.Conn) (string, error)
+	// Dial takes a stable peer ID. Resolve it and dial its current address on Port.
+	Dial func(context.Context, string) (net.Conn, error)
+	// Pin returns the trusted SHA256 leaf certificate digest in lowercase hex, or empty.
+	Pin func(peerID string) string
+	// Event must return promptly and must not call back into Engine synchronously.
+	Event func(Event)
+	// OnDelivered is called after writing a delivery response to the socket.
+	// This can repeat after retries. It does not prove that the peer read it.
+	// A one-shot host may use it to delay shutdown. Must return promptly.
+	OnDelivered func(peerID string)
+	OfferTTL    time.Duration
+}
+
+type Event struct {
+	Count                      int
+	Tag                        string
+	BytesPerSecond, ETASeconds int64
+	Size                       int    // link/text bytes (preserved for v1)
+	Kind                       string // link, text, file, image
+	Name                       string // display name
+	MIME                       string
+	Path                       string // private path, received file only
+	Text                       string // received text only
+	Total                      int64  // bytes for any kind
+	Done                       int64  // bytes transferred
+	Outgoing                   bool   // progress events
+	Type                       string // offer, received, expired, cancelled
+	ID                         string
+	PeerID                     string
+	URL                        string // only received
+}
+
+// Item is a file or directory in a batch. Name is a slash-separated relative
+// path. Open, when present, must return a fresh handle owned by the SDK.
+type Item struct {
+	Path, Name, MIME string
+	Dir              bool
+	Open             func() (*os.File, error)
+}
+type tagKey struct{}
+
+// WithTag associates a local identifier with outgoing progress. It never goes on the wire.
+func WithTag(ctx context.Context, tag string) context.Context {
+	return context.WithValue(ctx, tagKey{}, tag)
+}

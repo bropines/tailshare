@@ -1,0 +1,311 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+var (
+	ErrClosed    = errors.New("tailshare closed")
+	ErrUntrusted = errors.New("untrusted peer")
+	ErrOffer     = errors.New("unknown or inactive offer")
+	ErrLink      = errors.New("invalid link")
+	ErrRejected  = errors.New("rejected")
+	ErrExpired   = errors.New("expired")
+	ErrBusy      = errors.New("busy")
+	ErrProtocol  = errors.New("unexpected protocol response")
+)
+
+const maxLink = 16 << 10
+const maxText = 64 << 10
+const ioTimeout = 10 * time.Second
+
+type offer struct {
+	session   *reception
+	pin       string
+	localID   string // generated here, never supplied by a remote device
+	peer      string
+	meta      message
+	abort     func()
+	cancelled bool
+	decision  chan bool
+	accepted  bool
+	timer     *time.Timer
+}
+type Engine struct {
+	uploads   chan struct{}
+	receiving int
+	manifests chan struct{}
+	speed     governor
+	completed map[string]receipt
+	cfg       Config
+	ctx       context.Context
+	stop      context.CancelFunc
+	mu        sync.Mutex
+	listener  net.Listener
+
+	pending map[string]*offer
+	seen    map[string]time.Time
+}
+
+func New(cfg Config) (*Engine, error) {
+	if cfg.Event == nil || cfg.Pin == nil || cfg.Identify == nil || cfg.Dial == nil || Fingerprint(cfg.Certificate) == "" || cfg.Certificate.PrivateKey == nil {
+		return nil, errors.New("incomplete tailshare configuration")
+	}
+	if cfg.MaxStreams == 0 {
+		cfg.MaxStreams = StreamLimit
+	}
+	if cfg.MaxStreams < 1 || cfg.MaxStreams > StreamLimit {
+		return nil, errors.New("MaxStreams must be between 1 and 32")
+	}
+	if cfg.OfferTTL == 0 {
+		cfg.OfferTTL = time.Minute
+	}
+	if cfg.OfferTTL < 0 || cfg.OfferTTL > time.Minute {
+		return nil, errors.New("invalid offer lifetime")
+	}
+	if err := prepareStorage(&cfg); err != nil {
+		return nil, err
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	return &Engine{uploads: make(chan struct{}, cfg.MaxStreams), manifests: make(chan struct{}, 2), completed: make(map[string]receipt), cfg: cfg, ctx: ctx, stop: stop, pending: make(map[string]*offer), seen: make(map[string]time.Time)}, nil
+}
+
+// Close stops listening and cancels outstanding calls. The engine cannot restart.
+func (e *Engine) Close() error {
+	e.stop()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for id, o := range e.pending {
+		o.timer.Stop()
+		if o.abort != nil {
+			o.abort()
+		}
+		delete(e.pending, id)
+	}
+	if e.listener != nil {
+		err := e.listener.Close()
+		e.listener = nil
+		return err
+	}
+	return nil
+}
+
+func validLink(s string) bool {
+	if len(s) > maxLink || strings.ContainsAny(s, "\"<>") || !utf8.ValidString(s) || strings.IndexFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r) || r == '\\' || unicode.Is(unicode.Cf, r)
+	}) >= 0 {
+		return false
+	}
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "tg" || u.Scheme == "spotify" || u.Scheme == "discord" || u.Scheme == "steam" || u.Scheme == "zoommtg") && u.Hostname() != "" && u.User == nil
+}
+
+func (e *Engine) decide(id string, accept bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for wireID, o := range e.pending {
+		if o.localID != id || o.accepted || e.ctx.Err() != nil {
+			continue
+		}
+		// A timer which has already fired owns the transition to expired.
+		if !o.timer.Stop() {
+			return ErrOffer
+		}
+		if accept {
+			o.accepted = true
+			if o.meta.Chunks {
+				e.startReception(o)
+			} else {
+				o.timer = time.AfterFunc(2*ioTimeout, func() { e.expire(wireID, o, "expired") })
+			}
+		} else {
+			delete(e.pending, wireID)
+		}
+		o.decision <- accept
+		return nil
+	}
+	return ErrOffer
+}
+func (e *Engine) Accept(id string) error { return e.decide(id, true) }
+func (e *Engine) Reject(id string) error { return e.decide(id, false) }
+
+func (e *Engine) expire(id string, o *offer, kind string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.pending[id] != o {
+		return
+	}
+	delete(e.pending, id)
+	if o.abort != nil {
+		o.abort()
+	}
+	o.timer.Stop()
+	if !o.accepted {
+		close(o.decision)
+	}
+	e.cfg.Event(o.event(kind))
+}
+
+func (e *Engine) propose(peer, id string, size int) (*offer, error) {
+	return e.proposeMessage(peer, message{Kind: "link", ID: id, Size: size})
+}
+
+func (o *offer) event(kind string) Event {
+	m := o.meta
+	return Event{Count: len(m.Entries), Type: kind, PeerID: o.peer, ID: o.localID, Size: m.Size, Total: m.Total, Name: m.Name, MIME: m.MIME, Kind: m.Kind}
+}
+
+func (e *Engine) proposeMessage(peer string, m message) (*offer, error) {
+	id := m.ID
+	raw, err := hex.DecodeString(id)
+	if err != nil || len(raw) != 16 || id != strings.ToLower(id) || m.URL != "" || m.Text != "" || m.Offset != 0 {
+		return nil, ErrProtocol
+	}
+	if m.Kind != "batch" && len(m.Entries) > 0 {
+		return nil, ErrProtocol
+	}
+	switch m.Kind {
+	case "batch":
+		n, err := validateBatch(m.Entries, e.cfg.MaxFileSize)
+		if err != nil || !m.Chunks || n != m.Total || m.Size != 0 || m.MIME != "" || m.SHA256 != "" || e.cfg.ReceiveDir == "" {
+			return nil, ErrProtocol
+		}
+		m.Name = fmt.Sprintf("%d items", len(m.Entries))
+	case "text", "link":
+		if m.Chunks || m.Size < 1 || m.Size > maxText || m.Kind == "link" && m.Size > maxLink || m.Name != "" || m.MIME != "" || m.SHA256 != "" {
+			return nil, ErrProtocol
+		}
+		m.Total = int64(m.Size)
+	case "file", "image":
+		if !validFile(m, e.cfg.MaxFileSize) || e.cfg.ReceiveDir == "" {
+			return nil, ErrProtocol
+		}
+	default:
+		return nil, ErrProtocol
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ctx.Err() != nil {
+		return nil, ErrClosed
+	}
+	now := time.Now()
+	for k, end := range e.seen {
+		if !end.After(now) {
+			delete(e.seen, k)
+		}
+	}
+	if r, ok := e.completed[id]; ok && r.until.After(now) {
+		return nil, ErrBusy
+	}
+	if len(e.pending) >= 16 || len(e.seen) >= 1024 || !e.seen[id].IsZero() {
+		return nil, ErrBusy
+	}
+	same := 0
+	for _, o := range e.pending {
+		if o.peer == peer {
+			same++
+		}
+		if same > 7 || o.meta.ID == id || o.peer == peer && !o.accepted && !o.meta.Chunks && !m.Chunks {
+			return nil, ErrBusy
+		}
+	}
+	localID, err := newID()
+	if err != nil {
+		return nil, err
+	}
+	o := &offer{pin: e.cfg.Pin(peer), localID: localID, peer: peer, meta: m, decision: make(chan bool, 1)}
+	if m.auth != "" && o.pin != m.auth {
+		return nil, ErrUntrusted
+	}
+	e.pending[id] = o
+	e.seen[id] = now.Add(2 * time.Minute)
+	o.timer = time.AfterFunc(e.cfg.OfferTTL, func() { e.expire(id, o, "expired") })
+	e.cfg.Event(o.event("offer"))
+	return o, nil
+}
+
+func (e *Engine) deliver(peer, id, s string) error {
+	return e.deliverMessage(peer, id, message{URL: s})
+}
+func (e *Engine) deliverMessage(peer, id string, m message) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	o := e.pending[id]
+	if e.ctx.Err() != nil || o == nil || o.peer != peer || o.pin != e.cfg.Pin(peer) || !o.accepted {
+		return ErrOffer
+	}
+	event := o.event("received")
+	switch o.meta.Kind {
+	case "link":
+		if len(m.URL) != o.meta.Size || m.Text != "" {
+			return ErrOffer
+		}
+		if !validLink(m.URL) {
+			return ErrLink
+		}
+		event.URL = m.URL
+	case "text":
+		if len(m.Text) != o.meta.Size || m.URL != "" || !validText(m.Text) {
+			return ErrOffer
+		}
+		event.Text = m.Text
+	default:
+		return ErrOffer
+	}
+	if !o.timer.Stop() {
+		return ErrOffer
+	}
+	delete(e.pending, id)
+	e.cfg.Event(event)
+	return nil
+}
+
+func (e *Engine) secure(ctx context.Context, c net.Conn, peer string, server bool) (*tls.Conn, error) {
+	pin := e.cfg.Pin(peer)
+	if peer == "" || len(pin) != 64 || pin == Fingerprint(e.cfg.Certificate) {
+		return nil, ErrUntrusted
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{e.cfg.Certificate}, SessionTicketsDisabled: true,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) != 1 {
+				return ErrUntrusted
+			}
+			cert := cs.PeerCertificates[0]
+			now := time.Now()
+			if digest(cert.Raw) != pin || now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+				return ErrUntrusted
+			}
+			return nil
+		}}
+	var conn *tls.Conn
+	if server {
+		cfg.ClientAuth = tls.RequireAnyClientCert
+		conn = tls.Server(c, cfg)
+	} else {
+		// The host pins a specific self-signed leaf by stable peer ID, not DNS name.
+		cfg.InsecureSkipVerify = true
+		conn = tls.Client(c, cfg)
+	}
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+func newID() (string, error) {
+	var b [16]byte
+	_, err := rand.Read(b[:])
+	return hex.EncodeToString(b[:]), err
+}

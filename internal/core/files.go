@@ -1,0 +1,502 @@
+package core
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+const streamTimeout = 2 * time.Minute
+
+// Do not retain a large per-connection allocation in idle engines.
+var buffers = sync.Pool{New: func() any { return new([128 << 10]byte) }}
+
+func releaseBuffer(b *[128 << 10]byte) { clear(b[:]); buffers.Put(b) }
+
+var ErrFile = errors.New("invalid or changed file")
+
+func prepareStorage(c *Config) error {
+	if c.MaxFileSize == 0 {
+		c.MaxFileSize = 1 << 40
+	}
+	if c.MaxInboxBytes == 0 {
+		c.MaxInboxBytes = 8 << 30
+	}
+	if c.BytesPerSecond < 0 || c.BytesPerSecond > 1<<40 || c.MaxFileSize > 1<<40 || c.MaxFileSize < 0 || c.MaxInboxBytes < 0 {
+		return ErrFile
+	}
+	if c.ReceiveDir == "" {
+		return nil
+	}
+	if !filepath.IsAbs(c.ReceiveDir) {
+		return ErrFile
+	}
+	if err := os.MkdirAll(c.ReceiveDir, 0700); err != nil {
+		return err
+	}
+	d, err := os.Lstat(c.ReceiveDir)
+	if err != nil || !d.IsDir() {
+		return ErrFile
+	}
+	// Normalize aliases before indexing active writes and reservations.
+	c.ReceiveDir, err = filepath.EvalSymlinks(c.ReceiveDir)
+	if err != nil {
+		return err
+	}
+	// Only prune SDK partials in this host-designated private inbox.
+	entries, err := os.ReadDir(c.ReceiveDir)
+	if err != nil {
+		return err
+	}
+	for _, de := range entries {
+		name := de.Name()
+		if len(name) == 39 && name[0] == '.' && strings.HasSuffix(name, ".batch") && de.IsDir() {
+			if _, err := hex.DecodeString(name[1:33]); err == nil {
+				path := filepath.Join(c.ReceiveDir, name)
+				if _, busy := writing.LoadOrStore(path, true); !busy {
+					_ = os.RemoveAll(path)
+					writing.Delete(path)
+				}
+			}
+			continue
+		}
+		if len(name) == 78 && strings.HasSuffix(name, ".part.writing") {
+			name = strings.TrimSuffix(name, ".writing")
+		}
+		if len(name) != 70 || name[0] != '.' || !strings.HasSuffix(name, ".part") {
+			continue
+		}
+		if _, err := hex.DecodeString(name[1:65]); err != nil {
+			continue
+		}
+		path := filepath.Join(c.ReceiveDir, name)
+		if _, busy := writing.LoadOrStore(path, true); busy {
+			continue
+		}
+		recoverPrefix(path)
+		if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && time.Since(st.ModTime()) > 7*24*time.Hour {
+			_ = os.Remove(path)
+		}
+		writing.Delete(path)
+	}
+	return nil
+}
+
+// A LAN receiver, tailnet receiver and a retiring engine can all write to
+// the same private inbox. Serialize admission only, never the transfer.
+// Keep no entry for idle inboxes. Hosts sharing a directory must configure
+// the same budget and keep it private to the process.
+var inboxBudget = struct {
+	sync.Mutex
+	written map[string]int64
+	byDir   map[string]map[string]int64
+}{written: map[string]int64{}, byDir: make(map[string]map[string]int64)}
+
+func (e *Engine) reserve(part string, total int64) bool {
+	inboxBudget.Lock()
+	defer inboxBudget.Unlock()
+	dir := e.cfg.ReceiveDir
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) >= 4096 || total < 0 {
+		return false
+	}
+	active := inboxBudget.byDir[dir]
+	key := filepath.Base(part)
+	if _, ok := active[key]; ok {
+		return false
+	}
+	free := freeSpace(dir)
+	if free >= 0 {
+		// Account for concurrent, not-yet-written data. Leave space for metadata.
+		free -= 16 << 20
+		for k, n := range active {
+			free -= max(0, n-inboxBudget.written[filepath.Join(dir, k)])
+		}
+		need := total
+		if st, err := os.Lstat(filepath.Join(dir, key)); err == nil && st.Mode().IsRegular() && st.Size() <= total {
+			need -= st.Size()
+		}
+		if need > free {
+			return false
+		}
+	}
+	left := e.cfg.MaxInboxBytes
+	for _, n := range active {
+		if n > left {
+			return false
+		}
+		left -= n
+	}
+	count := len(active)
+	for _, de := range files {
+		if de.Name() == key {
+			continue
+		}
+		if _, ok := active[de.Name()]; ok {
+			continue
+		}
+		count++
+		st, err := de.Info()
+		if err != nil {
+			return false
+		}
+		if st.IsDir() {
+			err = filepath.WalkDir(filepath.Join(dir, de.Name()), func(_ string, d os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if d.IsDir() {
+					return nil
+				}
+				info, err := d.Info()
+				if err != nil || !info.Mode().IsRegular() || info.Size() > left {
+					return ErrFile
+				}
+				left -= info.Size()
+				return nil
+			})
+			if err != nil {
+				return false
+			}
+		} else if st.Mode().IsRegular() {
+			if st.Size() > left {
+				return false
+			}
+			left -= st.Size()
+		}
+	}
+	if total > left || count >= 4096 {
+		return false
+	}
+	if active == nil {
+		active = make(map[string]int64)
+		inboxBudget.byDir[dir] = active
+	}
+	active[key] = total
+	return true
+}
+
+func (e *Engine) release(part string) {
+	inboxBudget.Lock()
+	defer inboxBudget.Unlock()
+	active := inboxBudget.byDir[e.cfg.ReceiveDir]
+	delete(active, filepath.Base(part))
+	delete(inboxBudget.written, part)
+	if len(active) == 0 {
+		delete(inboxBudget.byDir, e.cfg.ReceiveDir)
+	}
+}
+
+func validFile(m message, limit int64) bool {
+	if m.Total < 0 || m.Total > limit || m.Size != 0 || m.Name == "" || len(m.Name) > 240 || strings.TrimSpace(m.Name) != m.Name || m.Name == "." || m.Name == ".." || strings.ContainsAny(m.Name, "/\\:*?\"<>|") || !utf8.ValidString(m.Name) {
+		return false
+	}
+	for _, r := range m.Name {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	if len(m.MIME) > 128 || strings.ContainsAny(m.MIME, "\r\n\t; *") {
+		return false
+	}
+	media, _, err := mime.ParseMediaType(m.MIME)
+	if err != nil || !strings.Contains(media, "/") || media != m.MIME || strings.HasPrefix(media, "image/") != (m.Kind == "image") {
+		return false
+	}
+	hash, err := hex.DecodeString(m.SHA256)
+	return err == nil && len(hash) == sha256.Size && m.SHA256 == strings.ToLower(m.SHA256)
+}
+
+func (e *Engine) fileHash(ctx context.Context, r io.Reader) (string, error) {
+	h := sha256.New()
+	buf := buffers.Get().(*[128 << 10]byte)
+	defer releaseBuffer(buf)
+	for {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if e.ctx.Err() != nil {
+			return "", ErrClosed
+		}
+		n, err := r.Read(buf[:])
+		h.Write(buf[:n])
+		if err == io.EOF {
+			return hex.EncodeToString(h.Sum(nil)), nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+}
+
+// SendFile reads a regular file. Only its display name, size, media type and
+// checksum are proposed. Repeating a failed send requests fresh consent.
+func (e *Engine) SendFile(ctx context.Context, peer, path, name, media string) error {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > e.cfg.MaxFileSize {
+		return ErrFile
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return ErrFile
+	}
+	return e.SendOpenFile(ctx, peer, f, name, media)
+}
+
+// SendOpenFile sends from a descriptor already verified by the host. It reads
+// from offset zero and changes the seek position. The caller retains ownership.
+func (e *Engine) SendOpenFile(ctx context.Context, peer string, f *os.File, name, media string) error {
+	ctx = e.bind(ctx, peer)
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > e.cfg.MaxFileSize {
+		return ErrFile
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if name == "" {
+		name = filepath.Base(f.Name())
+	}
+	if media == "" {
+		media = mime.TypeByExtension(filepath.Ext(name))
+	}
+	media = strings.ToLower(strings.TrimSpace(strings.SplitN(media, ";", 2)[0]))
+	if media == "" {
+		media = "application/octet-stream"
+	}
+	kind := "file"
+	if strings.HasPrefix(media, "image/") {
+		kind = "image"
+	}
+	id, err := newID()
+	if err != nil {
+		return err
+	}
+	m := message{ID: id, Name: name, Kind: kind, MIME: media, Total: info.Size()}
+	m.SHA256, err = e.fileHash(ctx, io.LimitReader(f, m.Total))
+	if err != nil {
+		return err
+	}
+	if !validFile(m, e.cfg.MaxFileSize) {
+		return ErrFile
+	}
+	m.Chunks = true
+	if err = e.exchange(ctx, peer, "POST", offers, &m, "accepted"); err != nil {
+		return err
+	}
+	after, err := f.Stat()
+	if err != nil || after.Size() != m.Total || !after.ModTime().Equal(info.ModTime()) {
+		if m.Chunks {
+			e.stopUpload(ctx, peer, id)
+		}
+		return ErrFile
+	}
+	if m.Chunks {
+		return e.sendChunks(ctx, peer, m, []source{{file: f, info: info}}, []entry{{Name: name, MIME: media, Total: m.Total, SHA256: m.SHA256}})
+	}
+	return e.request(ctx, peer, "PUT", files+id, &m, "delivered", f)
+}
+
+// Cancel interrupts an incoming transfer. To stop a send, cancel its context.
+func (e *Engine) Cancel(id string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for wire, o := range e.pending {
+		if o.localID != id {
+			continue
+		}
+		if o.abort != nil {
+			o.cancelled = true
+			o.abort()
+			return nil
+		}
+		delete(e.pending, wire)
+		o.timer.Stop()
+		if !o.accepted {
+			o.decision <- false
+		}
+		e.cfg.Event(o.event("cancelled"))
+		return nil
+	}
+	return ErrOffer
+}
+
+func (e *Engine) partPath(o *offer) string {
+	// Never build a path from the display name. Scope partials to both
+	// authenticated identities as well as the content.
+	pin := o.pin
+	if pin == "" {
+		pin = e.cfg.Pin(o.peer)
+	}
+	key := digest([]byte(Fingerprint(e.cfg.Certificate) + "\x00" + o.peer + "\x00" + pin + "\x00" + o.meta.SHA256))
+	return filepath.Join(e.cfg.ReceiveDir, "."+key+".part")
+}
+func (e *Engine) resumeOffset(o *offer) int64 {
+	info, err := os.Lstat(e.partPath(o))
+	if err != nil || !info.Mode().IsRegular() || info.Size() > o.meta.Total {
+		return 0
+	}
+	return info.Size()
+}
+
+type meter struct {
+	r      io.Reader
+	conn   net.Conn
+	emit   func(Event)
+	event  Event
+	sample speedSample
+}
+
+func (m *meter) Read(b []byte) (int, error) {
+	if len(b) > 128<<10 {
+		b = b[:128<<10]
+	}
+	m.conn.SetDeadline(time.Now().Add(streamTimeout))
+	if m.sample.start.IsZero() {
+		m.sample = speedSample{start: time.Now(), base: m.event.Done}
+	}
+	n, err := m.r.Read(b)
+	m.event.Done += int64(n)
+	if n > 0 && m.sample.update(&m.event) {
+
+		m.emit(m.event)
+	}
+	return n, err
+}
+
+func (e *Engine) uploadReader(ctx context.Context, c net.Conn, f *os.File, peer string, m message) io.Reader {
+	ev := Event{Type: "progress", Outgoing: true, Kind: m.Kind, PeerID: peer, ID: m.ID, Name: m.Name, MIME: m.MIME, Total: m.Total, Done: m.Offset}
+	ev.Tag, _ = ctx.Value(tagKey{}).(string)
+	return &meter{r: paced{ctx, e, io.LimitReader(f, m.Total-m.Offset), m.Total <= 256<<10}, conn: c, emit: func(p Event) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.ctx.Err() == nil {
+			e.cfg.Event(p)
+		}
+	}, event: ev}
+}
+
+// A profile restart may create a new engine before an old write has unwound.
+var writing sync.Map
+
+func (e *Engine) receiveFile(peer, id string, r io.Reader, length int64, c net.Conn) (result error) {
+	e.mu.Lock()
+	o := e.pending[id]
+	if o == nil || o.peer != peer || o.pin != e.cfg.Pin(peer) || !o.accepted || o.abort != nil || e.ctx.Err() != nil || (o.meta.Kind != "file" && o.meta.Kind != "image") || !o.timer.Stop() {
+		e.mu.Unlock()
+		return ErrOffer
+	}
+	ctx, stop := context.WithCancel(e.ctx)
+	o.abort = stop
+	interrupt := context.AfterFunc(ctx, func() { c.Close() })
+	e.mu.Unlock()
+	defer stop()
+	defer interrupt()
+	defer func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.pending[id] == o {
+			delete(e.pending, id)
+			kind := "failed"
+			if o.cancelled {
+				kind = "cancelled"
+			}
+			e.cfg.Event(o.event(kind))
+		}
+	}()
+	part := e.partPath(o)
+	if _, loaded := writing.LoadOrStore(part, true); loaded {
+		return ErrBusy
+	}
+	defer writing.Delete(part)
+	if !e.reserve(part, o.meta.Total) {
+		return ErrBusy
+	}
+	defer e.release(part)
+	offset := e.resumeOffset(o)
+	if length != o.meta.Total-offset {
+		return ErrFile
+	}
+	flags := os.O_RDWR
+	if offset == 0 {
+		if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+	f, err := os.OpenFile(part, flags, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err = f.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
+	c.SetDeadline(time.Now().Add(streamTimeout))
+	ev := o.event("progress")
+	ev.Done = offset
+	reader := &meter{r: r, conn: c, event: ev, emit: func(ev Event) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.pending[id] == o && !o.cancelled {
+			e.cfg.Event(ev)
+		}
+	}}
+	buf := buffers.Get().(*[128 << 10]byte)
+	n, err := io.CopyBuffer(f, reader, buf[:])
+	releaseBuffer(buf)
+	if err != nil || n != length {
+		return ErrFile
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	sum, err := e.fileHash(ctx, f)
+	if err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if e.cfg.MarkFile != nil && e.cfg.MarkFile(part) != nil {
+		return ErrFile
+	}
+	if sum != o.meta.SHA256 {
+		os.Remove(part)
+		return ErrFile
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if ctx.Err() != nil || e.pending[id] != o || e.cfg.Pin(peer) != o.pin {
+		return ErrClosed
+	}
+	dst := filepath.Join(e.cfg.ReceiveDir, o.localID+".bin")
+	if err = os.Rename(part, dst); err != nil {
+		return err
+	}
+	delete(e.pending, id)
+	got := o.event("received")
+	got.Path = dst
+	got.Done = got.Total
+	e.cfg.Event(got)
+	return nil
+}

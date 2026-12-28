@@ -1,0 +1,208 @@
+package tsnet
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"github.com/bropines/tailshare"
+	"image"
+	"image/color"
+	"image/png"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"tailscale.com/types/logger"
+	"testing"
+	"time"
+)
+
+// Isolated peer for manual Android acceptance tests. The test control plane
+// and DERP are loopback-only. No application links this file.
+func TestTailShareWSA(t *testing.T) {
+	url, _ := startControl(t)
+	fmt.Println("LOCAL_CONTROL", url)
+	s := &Server{Dir: t.TempDir(), Hostname: "tailshare-lab", ControlURL: url, AuthKey: "test-only", Logf: logger.Discard, UserLogf: logger.Discard}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Minute)
+	defer cancel()
+	if _, err := s.Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lc, err := s.LocalClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := tailshare.LoadIdentity(filepath.Join(t.TempDir(), "peer.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("LAB_PIN", tailshare.Fingerprint(cert))
+	scanner := bufio.NewScanner(os.Stdin)
+	if !scanner.Scan() {
+		t.Fatal("missing phone pin")
+	}
+	pin := strings.TrimSpace(scanner.Text())
+	status, err := lc.Status(ctx)
+	if err != nil || len(status.Peer) != 1 {
+		t.Fatal("need exactly one app node", err)
+	}
+	var addr, id string
+	for _, p := range status.Peer {
+		id = string(p.ID)
+		addr = net.JoinHostPort(p.TailscaleIPs[0].String(), "28116")
+	}
+	events := make(chan tailshare.Event, 64)
+	var mu sync.Mutex
+	var interrupt context.CancelFunc
+	var first int64
+	tmp := t.TempDir()
+	data := bytes.Repeat([]byte("TailShare-P2-WSA"), 1<<20)
+	src := filepath.Join(tmp, "sample.dat")
+	if err := os.WriteFile(src, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("TEST SHA256 %x\n", sha256.Sum256(data))
+	picture := image.NewRGBA(image.Rect(0, 0, 320, 180))
+	for x := 0; x < 320; x++ {
+		for y := 0; y < 180; y++ {
+			picture.Set(x, y, color.RGBA{uint8(x), uint8(y), 155, 255})
+		}
+	}
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, picture); err != nil {
+		t.Fatal(err)
+	}
+	photo := filepath.Join(tmp, "sample.png")
+	if err := os.WriteFile(photo, pngData.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("PNG SHA256 %x\n", sha256.Sum256(pngData.Bytes()))
+
+	engine, err := tailshare.New(tailshare.Config{Certificate: cert, ReceiveDir: t.TempDir(),
+		Pin: func(peer string) string {
+			if peer == id {
+				return pin
+			}
+			return ""
+		},
+		Dial: func(ctx context.Context, _ string) (net.Conn, error) { return s.Dial(ctx, "tcp", addr) },
+		Identify: func(ctx context.Context, c net.Conn) (string, error) {
+			w, err := lc.WhoIsProto(ctx, "tcp", c.RemoteAddr().String())
+			if err != nil {
+				return "", err
+			}
+			return string(w.Node.StableID), nil
+		},
+		Event: func(e tailshare.Event) {
+			if e.Type == "progress" {
+				if e.Outgoing {
+					mu.Lock()
+					if first == 0 {
+						first = e.Done
+					}
+					if interrupt != nil && e.Done > 1<<20 {
+						interrupt()
+						interrupt = nil
+					}
+					mu.Unlock()
+				}
+				return
+			}
+			events <- e
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	l, err := s.Listen("tcp", ":28116")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go engine.Serve(l)
+	fmt.Println("READY")
+	for scanner.Scan() {
+		command := strings.TrimSpace(scanner.Text())
+		switch command {
+		case "text":
+			fmt.Println("TEXT", engine.SendText(ctx, id, "TailShare • Привет!\nWSA 15"))
+		case "png":
+			fmt.Println("PNG", engine.SendFile(ctx, id, photo, "sample.png", "image/png"))
+		case "file", "cut":
+			sendCtx, stop := context.WithCancel(ctx)
+			mu.Lock()
+			first = 0
+			if command == "cut" {
+				interrupt = stop
+			}
+			mu.Unlock()
+			err := engine.SendFile(sendCtx, id, src, "sample.dat", "application/octet-stream")
+			stop()
+			mu.Lock()
+			fmt.Println("FILE", err, "FIRST_PROGRESS", first)
+			interrupt = nil
+			mu.Unlock()
+		case "take":
+			select {
+			case ev := <-events:
+				if ev.Type != "offer" || ev.Text != "" || ev.URL != "" {
+					t.Fatal("unexpected event", ev.Type)
+				}
+				fmt.Println("OFFER", ev.Kind, ev.Total)
+				if err := engine.Accept(ev.ID); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case got := <-events:
+					if got.Type != "received" || got.ID != ev.ID {
+						t.Fatal("missing delivery", got.Type)
+					}
+					switch got.Kind {
+					case "text":
+						fmt.Println("TEXT MATCH", got.Text == "TailShare-P2")
+					case "file", "image":
+						b, err := os.ReadFile(got.Path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						fmt.Printf("RECEIVED %s %d SHA256 %x\n", got.Kind, len(b), sha256.Sum256(b))
+					}
+				case <-time.After(60 * time.Second):
+					t.Fatal("timeout")
+				}
+			case <-time.After(90 * time.Second):
+				t.Fatal("offer timeout")
+			}
+		case "probe":
+			fmt.Println("PROBE", engine.Probe(ctx, id))
+		case "send":
+			fmt.Println("SEND", engine.SendLink(ctx, id, "https://example.org/from-lab"))
+		case "receive":
+			select {
+			case ev := <-events:
+				if ev.Type != "offer" || ev.URL != "" {
+					t.Fatal("invalid event")
+				}
+				if err := engine.Accept(ev.ID); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case got := <-events:
+					if got.Type != "received" || got.URL != "https://example.org/from-android" {
+						t.Fatal("unexpected payload")
+					}
+					fmt.Println("RECEIVED OK")
+				case <-time.After(25 * time.Second):
+					t.Fatal("delivery timeout")
+				}
+			case <-time.After(time.Minute):
+				t.Fatal("offer timeout")
+			}
+		case "quit":
+			return
+		}
+	}
+}

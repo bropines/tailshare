@@ -1,0 +1,381 @@
+package core
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+type message struct {
+	Streams int `json:"streams,omitempty"`
+	auth    string
+	Chunks  bool     `json:"chunks,omitempty"`
+	Entries manifest `json:"entries,omitempty"`
+	payload io.Reader
+
+	Protocol int    `json:"protocol,omitempty"`
+	ID       string `json:"id,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Size     int    `json:"size,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Name     string `json:"name,omitempty"`
+	MIME     string `json:"mime,omitempty"`
+	SHA256   string `json:"sha256,omitempty"`
+	Total    int64  `json:"total,omitempty"`
+	Offset   int64  `json:"offset,omitempty"`
+	State    string `json:"state,omitempty"`
+}
+
+const (
+	batchOffers = "/v2/offers"
+	chunks      = "/v2/chunks/"
+	finish      = "/v2/finish/"
+	abort       = "/v2/abort/"
+	hello       = "/v1/hello"
+	offers      = "/v1/offers"
+	transfers   = "/v1/transfers/"
+	files       = "/v1/files/"
+	maxBody     = 6*maxText + 256
+)
+
+func readJSON(r io.Reader, n int64, max int64, m *message) error {
+	if n < 1 || n > max {
+		return ErrProtocol
+	}
+	data := make([]byte, n)
+	_, err := io.ReadFull(r, data)
+	if err != nil || int64(len(data)) != n {
+		return ErrProtocol
+	}
+	return json.Unmarshal(data, m)
+}
+
+// Serve consumes a listener supplied by the host. One request per authenticated
+// connection keeps each offer and payload bound to a fresh identity lookup.
+func (e *Engine) Serve(l net.Listener) error {
+	e.mu.Lock()
+	if e.ctx.Err() != nil {
+		e.mu.Unlock()
+		l.Close()
+		return ErrClosed
+	}
+	if e.listener != nil {
+		e.mu.Unlock()
+		l.Close()
+		return ErrBusy
+	}
+	e.listener = l
+	e.mu.Unlock()
+	defer e.Close()
+	// Leave room for offers, control requests and short messages under load.
+	slots := make(chan struct{}, StreamLimit+24)
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			if e.ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		select {
+		case slots <- struct{}{}:
+			go func() { defer func() { <-slots }(); e.handle(c) }()
+		default:
+			c.Close()
+		}
+	}
+}
+func (e *Engine) handle(c net.Conn) {
+	defer c.Close()
+	stop := context.AfterFunc(e.ctx, func() { c.Close() })
+	defer stop()
+	c.SetDeadline(time.Now().Add(ioTimeout))
+	ctx, cancel := context.WithTimeout(e.ctx, ioTimeout)
+	defer cancel()
+	peer, err := e.cfg.Identify(ctx, c)
+	if err != nil {
+		return
+	}
+	conn, err := e.secure(ctx, c, peer, true)
+	if err != nil {
+		return
+	}
+	lim := &io.LimitedReader{R: conn, N: 8192}
+	req, err := http.ReadRequest(bufio.NewReader(lim))
+	if err != nil || req.Host != "tailshare" || len(req.TransferEncoding) > 0 || req.URL.RawQuery != "" {
+		return
+	}
+	if digest(conn.ConnectionState().PeerCertificates[0].Raw) != e.cfg.Pin(peer) {
+		return
+	}
+	lim.N = maxBody
+	state := "invalid"
+	var offset int64
+	var negotiated bool
+	var streams int
+	switch {
+	case req.Method == "GET" && req.RequestURI == hello && req.ContentLength == 0:
+		state = "ready"
+	case req.Method == "POST" && (req.RequestURI == offers || req.RequestURI == batchOffers):
+		var m message
+		bound := int64(2048)
+		if req.RequestURI == batchOffers {
+			select {
+			case e.manifests <- struct{}{}:
+			case <-ctx.Done():
+				state = "busy"
+				break
+			}
+			if state == "busy" {
+				break
+			}
+			bound = maxManifest
+			lim.N = bound
+		}
+		decodeErr := readJSON(req.Body, req.ContentLength, bound, &m)
+		if req.RequestURI == batchOffers {
+			<-e.manifests
+		}
+		if decodeErr != nil || (m.Kind == "batch") != (req.RequestURI == batchOffers) {
+			return
+		}
+		m.auth = digest(conn.ConnectionState().PeerCertificates[0].Raw)
+		o, err := e.proposeMessage(peer, m)
+		if err == ErrBusy {
+			state = "busy"
+		} else if err == nil {
+			conn.SetDeadline(time.Now().Add(e.cfg.OfferTTL + ioTimeout))
+			disconnected := make(chan struct{})
+			go func() { var b [1]byte; conn.Read(b[:]); close(disconnected) }()
+			select {
+			case allow, ok := <-o.decision:
+				if !ok {
+					state = "expired"
+				} else if allow {
+					state = "accepted"
+					if o.session != nil {
+						select {
+						case <-o.session.ready:
+							if o.session.initErr != nil {
+								state = "busy"
+							} else {
+								negotiated = true
+								streams = e.cfg.MaxStreams
+								offset = o.session.base
+							}
+						case <-e.ctx.Done():
+							return
+						}
+					} else if o.meta.Kind == "file" || o.meta.Kind == "image" {
+						offset = e.resumeOffset(o)
+					}
+				} else {
+					state = "rejected"
+				}
+			case <-disconnected:
+				e.expire(m.ID, o, "cancelled")
+				return
+			case <-e.ctx.Done():
+				return
+			}
+		}
+	case req.Method == "PUT" && strings.HasPrefix(req.RequestURI, chunks):
+		if req.ContentLength > 0 && req.ContentLength <= chunkSize {
+			lim.N = req.ContentLength
+			state = e.receiveChunk(peer, strings.TrimPrefix(req.RequestURI, chunks), req.Body, req.ContentLength, c)
+		}
+	case req.Method == "POST" && req.ContentLength == 0 && strings.HasPrefix(req.RequestURI, finish):
+		state = e.endSession(peer, strings.TrimPrefix(req.RequestURI, finish), false)
+	case req.Method == "POST" && req.ContentLength == 0 && strings.HasPrefix(req.RequestURI, abort):
+		state = e.endSession(peer, strings.TrimPrefix(req.RequestURI, abort), true)
+	case req.Method == "PUT" && strings.HasPrefix(req.RequestURI, files):
+		if req.ContentLength >= 0 && req.ContentLength <= e.cfg.MaxFileSize {
+			lim.N = req.ContentLength
+			if e.receiveFile(peer, strings.TrimPrefix(req.RequestURI, files), req.Body, req.ContentLength, c) == nil {
+				state = "delivered"
+			}
+		}
+	case req.Method == "PUT" && strings.HasPrefix(req.RequestURI, transfers):
+		var m message
+		if readJSON(req.Body, req.ContentLength, maxBody, &m) != nil {
+			return
+		}
+		if e.deliverMessage(peer, strings.TrimPrefix(req.RequestURI, transfers), m) == nil {
+			state = "delivered"
+		}
+	}
+	data, _ := json.Marshal(message{Protocol: 1, Streams: streams, Chunks: negotiated, State: state, Offset: offset})
+	_, writeErr := fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(data), data)
+	if writeErr == nil && state == "delivered" && e.cfg.OnDelivered != nil {
+		e.cfg.OnDelivered(peer)
+	}
+}
+
+func (e *Engine) exchange(parent context.Context, peer, method, path string, body *message, want string) error {
+	return e.request(parent, peer, method, path, body, want, nil)
+}
+func (e *Engine) request(parent context.Context, peer, method, path string, body *message, want string, file *os.File) (result error) {
+	// Closing a blocked socket on cancellation yields an OS-specific I/O
+	// error. Preserve the caller's deadline/cancellation for CLI exit codes.
+	defer func() {
+		if result != nil && parent.Err() != nil {
+			result = parent.Err()
+		}
+	}()
+	if e.ctx.Err() != nil {
+		return ErrClosed
+	}
+	ctx, cancel := context.WithTimeout(parent, ioTimeout)
+	defer cancel()
+	unhook := context.AfterFunc(e.ctx, cancel)
+	defer unhook()
+	c, err := e.cfg.Dial(ctx, peer)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	interrupt := context.AfterFunc(parent, func() { c.Close() })
+	defer interrupt()
+	shutdown := context.AfterFunc(e.ctx, func() { c.Close() })
+	defer shutdown()
+	c.SetDeadline(time.Now().Add(ioTimeout))
+	conn, err := e.secure(ctx, c, peer, false)
+	if err != nil {
+		return err
+	}
+	if pin, ok := parent.Value(expectedPin{}).(string); ok && pin != digest(conn.ConnectionState().PeerCertificates[0].Raw) {
+		return ErrUntrusted
+	}
+	var r io.Reader
+	if file != nil {
+		if _, err := file.Seek(body.Offset, io.SeekStart); err != nil {
+			return err
+		}
+		conn.SetDeadline(time.Now().Add(streamTimeout))
+		if body.Total > body.Offset {
+			r = e.uploadReader(parent, conn, file, peer, *body)
+		}
+	} else if body != nil && body.payload != nil {
+		r = idleReader{body.payload, conn}
+		conn.SetDeadline(time.Now().Add(streamTimeout))
+	} else if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		if len(data) > maxManifest {
+			return ErrFile
+		}
+		r = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, "https://tailshare"+path, r)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if file != nil {
+		req.ContentLength = body.Total - body.Offset
+		req.Header.Set("Content-Type", "application/octet-stream")
+	}
+	if body != nil && body.payload != nil {
+		req.ContentLength = body.Total
+		req.Header.Set("Content-Type", "application/octet-stream")
+	}
+	req.Close = true
+	if err = req.Write(conn); err != nil {
+		return err
+	}
+	if file != nil {
+		conn.SetReadDeadline(time.Now().Add(streamTimeout))
+	}
+	if path == offers || path == batchOffers {
+		conn.SetReadDeadline(time.Now().Add(time.Minute + ioTimeout))
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, 8192)), req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var reply message
+	if resp.StatusCode != 200 || readJSON(resp.Body, resp.ContentLength, 512, &reply) != nil || reply.Protocol != 1 {
+		return ErrProtocol
+	}
+	switch reply.State {
+	case want:
+		if path == offers || path == batchOffers {
+			if reply.Offset < 0 || reply.Offset > body.Total {
+				return ErrProtocol
+			}
+			body.Offset = reply.Offset
+			body.Chunks = reply.Chunks
+			if reply.Streams < 0 || reply.Streams > StreamLimit {
+				return ErrProtocol
+			}
+			body.Streams = reply.Streams
+		}
+		return nil
+	case "verifying":
+		if !strings.HasPrefix(path, finish) {
+			return ErrProtocol
+		}
+		return errVerifying
+	case "failed":
+		return ErrFile
+	case "busy":
+		return ErrBusy
+	case "expired":
+		return ErrExpired
+	case "rejected":
+		return ErrRejected
+	default:
+		return ErrProtocol
+	}
+}
+func (e *Engine) Probe(ctx context.Context, peer string) error {
+	return e.exchange(ctx, peer, "GET", hello, nil, "ready")
+}
+
+func (e *Engine) SendLink(ctx context.Context, peer, s string) error {
+	ctx = e.bind(ctx, peer)
+	if !validLink(s) {
+		return ErrLink
+	}
+	id, err := newID()
+	if err != nil {
+		return err
+	}
+	if err = e.exchange(ctx, peer, "POST", offers, &message{ID: id, Kind: "link", Size: len(s)}, "accepted"); err != nil {
+		return err
+	}
+	return e.exchange(ctx, peer, "PUT", transfers+id, &message{URL: s}, "delivered")
+}
+
+func validText(s string) bool {
+	return len(s) > 0 && len(s) <= maxText && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+}
+
+// SendText delivers plain UTF-8. Clipboard access remains a user action in the host.
+func (e *Engine) SendText(ctx context.Context, peer, s string) error {
+	ctx = e.bind(ctx, peer)
+	if !validText(s) {
+		return ErrProtocol
+	}
+	id, err := newID()
+	if err != nil {
+		return err
+	}
+	if err = e.exchange(ctx, peer, "POST", offers, &message{ID: id, Kind: "text", Size: len(s)}, "accepted"); err != nil {
+		return err
+	}
+	return e.exchange(ctx, peer, "PUT", transfers+id, &message{Text: s}, "delivered")
+}

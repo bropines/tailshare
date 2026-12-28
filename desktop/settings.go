@@ -1,0 +1,53 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+)
+
+type settings struct {
+	Quota int64             `json:"quota"`
+	Rate  int64             `json:"rate"`
+	Apps  map[string]string `json:"apps,omitempty"`
+}
+
+func (s settings) validate() error {
+	if s.Quota < 1<<20 || s.Quota > 8<<40 || s.Rate < 0 || s.Rate > 1<<40 || (s.Rate != 0 && s.Rate < 64<<10) {
+		return errors.New("Квота от 1 МиБ до 8 ТиБ, скорость от 64 КиБ/с до 1 ТиБ/с или 0 без ограничения")
+	}
+	return nil
+}
+func loadSettings(dir string) (settings, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return settings{Quota: 8 << 30}, nil
+	}
+	var s settings
+	if err != nil {
+		return s, err
+	}
+	if err = json.Unmarshal(data, &s); err != nil {
+		return s, err
+	}
+	return s, s.validate()
+}
+func (s settings) save(dir string) error {
+	if err := s.validate(); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".settings-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(s)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, "settings.json"))
+}

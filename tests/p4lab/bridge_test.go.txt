@@ -1,0 +1,178 @@
+package appctr
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	ts "github.com/bropines/tailshare"
+	"github.com/bropines/tailshare/lan"
+)
+
+// Test-only connection wrapper, applied to this test engine exclusively.
+type bridgeLine struct {
+	sync.Mutex
+	live  map[*bridgeSocket]bool
+	until time.Time
+}
+type bridgeSocket struct {
+	net.Conn
+	l *bridgeLine
+}
+
+func (c *bridgeSocket) Close() error {
+	c.l.Lock()
+	delete(c.l.live, c)
+	c.l.Unlock()
+	return c.Conn.Close()
+}
+func (l *bridgeLine) attach(c net.Conn) (net.Conn, error) {
+	l.Lock()
+	defer l.Unlock()
+	if time.Now().Before(l.until) {
+		c.Close()
+		return nil, net.ErrClosed
+	}
+	s := &bridgeSocket{c, l}
+	l.live[s] = true
+	return s, nil
+}
+func (l *bridgeLine) cut() {
+	l.Lock()
+	defer l.Unlock()
+	fmt.Println("INTERRUPT", len(l.live))
+	l.until = time.Now().Add(5 * time.Second)
+	for s := range l.live {
+		s.Conn.Close()
+	}
+}
+
+type bridgeListener struct {
+	net.Listener
+	l *bridgeLine
+}
+
+func (l bridgeListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if s, err := l.l.attach(c); err == nil {
+			return s, nil
+		}
+	}
+}
+
+func TestP4BridgeLab(t *testing.T) {
+	if os.Getenv("LAB_PEER") == "" {
+		t.Skip()
+	}
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := lan.FromPrefix(netip.MustParsePrefix(os.Getenv("LAB_LOCAL")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, pin := "lan:"+os.Getenv("LAB_PEER"), os.Getenv("LAB_PIN")
+	if !a.ValidPeer(peer) || len(pin) != 64 {
+		t.Fatal("lab pin")
+	}
+	dir := t.TempDir()
+	cert, err := ts.LoadIdentity(filepath.Join(root, "lab.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan ts.Event, 128)
+	line := &bridgeLine{live: map[*bridgeSocket]bool{}}
+	pins := map[string]string{peer: pin}
+	engine, err := ts.New(ts.Config{
+		Certificate: cert, ReceiveDir: filepath.Join(dir, "inbox"), MaxInboxBytes: 16 << 30,
+		Pin: func(id string) string { return pins[id] }, Identify: a.Identify,
+		Dial: func(ctx context.Context, id string) (net.Conn, error) {
+			c, err := a.Dial(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return line.attach(c)
+		}, Event: func(e ts.Event) { events <- e },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	l, err := a.Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &shareSession{ctx: t.Context(), lan: &shareLAN{engine: engine, adapter: a}, prefix: "lab.", self: "test", pins: pins}
+	shares.Lock()
+	shares.dir = dir
+	shares.session = s
+	shares.Unlock()
+	defer func() { shares.Lock(); shares.dir = ""; shares.session = nil; shares.Unlock() }()
+	go engine.Serve(bridgeListener{l, line})
+	fmt.Println("LISTEN", ts.Fingerprint(cert))
+	const size = 10<<30 + 154321
+	const uuid = "5470aa20-a611-49fc-bc81-b9cbc9ce1727"
+	cutIn, cutOut := false, false
+	offers := 0
+	sent := make(chan string, 1)
+	for {
+		select {
+		case ev := <-events:
+			switch ev.Type {
+			case "offer":
+				offers++
+				if offers != 1 || ev.Kind != "file" || ev.Total != size || ev.Name != "roundtrip.bin" || ShareAccept(dir, "lab.lan."+ev.ID) != shareResult("") {
+					t.Fatal("unexpected offer")
+				}
+			case "progress":
+				fmt.Println("progress", ev.Outgoing, ev.Done)
+				if ev.Done > 512<<20 {
+					if ev.Outgoing && !cutOut {
+						cutOut = true
+						line.cut()
+					}
+					if !ev.Outgoing && !cutIn {
+						cutIn = true
+						line.cut()
+					}
+				}
+			case "received":
+				fmt.Println("RECEIVED", ev.Done)
+				if !cutIn || ev.Done != size {
+					t.Fatal("incoming")
+				}
+				if err := os.Mkdir(filepath.Join(dir, "outbox"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(ev.Path, filepath.Join(dir, "outbox", uuid)); err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					time.Sleep(time.Second)
+					sent <- ShareSendFile(dir, peer, uuid, "return.bin", "application/octet-stream", "file", s.self, pin)
+				}()
+			default:
+				t.Fatal(ev.Type)
+			}
+		case result := <-sent:
+			if result != shareResult("") || !cutOut {
+				t.Fatal(result)
+			}
+			fmt.Println("DELIVERED")
+			return
+		case <-t.Context().Done():
+			t.Fatal("timeout")
+		}
+	}
+}

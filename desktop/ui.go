@@ -1,0 +1,393 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/bropines/tailshare"
+	"github.com/bropines/tailshare/lan"
+)
+
+// Private stdio protocol for platform frontends. There is deliberately no IPC listener.
+type uiCommand struct {
+	Cmd, IP, ID, FP, Value string
+	Paths                  []string
+	Quota, Rate            int64
+	Outgoing               bool
+}
+type uiMsg map[string]any
+type uiUpdate struct {
+	e         tailshare.Event
+	completed *outgoing
+	err       error
+	warning   bool
+}
+
+func runUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer) error {
+	return serveUI(ctx, api, in, out, net.Listen)
+}
+
+func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, listen func(string, string) (net.Listener, error)) (result error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var scanErr, writeErr error
+	input := make(chan uiCommand)
+	go func() {
+		defer close(input)
+		scanner := bufio.NewScanner(in)
+		scanner.Buffer(make([]byte, 4096), 512<<10)
+		for scanner.Scan() {
+			var cmd uiCommand
+			if json.Unmarshal(scanner.Bytes(), &cmd) != nil {
+				cmd = uiCommand{Cmd: "invalid"}
+			}
+			select {
+			case input <- cmd:
+			case <-ctx.Done():
+				return
+			}
+		}
+		scanErr = scanner.Err()
+	}()
+	enc := json.NewEncoder(out)
+	defer func() {
+		if writeErr != nil {
+			result = writeErr
+		}
+	}()
+	write := func(m uiMsg) {
+		if writeErr != nil {
+			return
+		}
+		if err := enc.Encode(m); err != nil {
+			writeErr = err
+			cancel()
+		}
+	}
+	report := func(err error) {
+		if err != nil {
+			write(uiMsg{"type": "error", "message": err.Error()})
+		}
+	}
+	status := func(s string) { write(uiMsg{"type": "status", "message": s}) }
+	interfaces := func() { write(uiMsg{"type": "interfaces", "ips": append([]string{}, lan.Addresses()...)}) }
+	var s *guiSession
+	var q scheduler
+	var mailbox chan uiUpdate
+	var history guiInbox
+	var workers sync.WaitGroup
+	exports := make(chan struct{}, 2)
+	closeSession := func() {
+		q.cancelAll()
+		if s != nil {
+			s.close()
+			write(uiMsg{"type": "disconnected"})
+			s = nil
+		}
+		workers.Wait()
+		mailbox = nil
+		q.running = nil
+		history = guiInbox{}
+	}
+	defer closeSession()
+	peers := func() error {
+		all, err := s.peers()
+		if err != nil {
+			return err
+		}
+		rows := []uiMsg{}
+		for _, p := range all {
+			rows = append(rows, uiMsg{"id": p.id, "name": cleanLabel(p.name), "online": p.online, "trusted": p.trusted, "fp": s.pins.get(p.id)})
+		}
+		write(uiMsg{"type": "peers", "peers": rows})
+		return nil
+	}
+	connect := func(ip string) error {
+		closeSession()
+		ch := make(chan uiUpdate, 128)
+		sessionCtx, drop := context.WithCancel(ctx)
+		post := func(u uiUpdate) bool {
+			select {
+			case ch <- u:
+				return true
+			default:
+				if u.e.Type == "progress" {
+					return true
+				}
+				drop()
+				return false
+			}
+		}
+		next, err := startSession(sessionCtx, api, ip, listen, func(e tailshare.Event) bool { return post(uiUpdate{e: e}) }, func(e error) { post(uiUpdate{err: e}) })
+		if err != nil {
+			drop()
+			return err
+		}
+		originalStop := next.stop
+		next.stop = func() { drop(); originalStop() }
+		s = next
+		mailbox = ch
+		if next.local != nil {
+			workers.Go(func() {
+				if err := next.local.Respond(next.ctx, "TailShare", next.fp); err != nil && next.ctx.Err() == nil {
+					post(uiUpdate{warning: true, err: err})
+				}
+			})
+		}
+		png, err := pairingPNG(s.id, s.fp, s.ip)
+		if err != nil {
+			closeSession()
+			return err
+		}
+		write(uiMsg{"type": "ready", "quota": s.prefs.Quota, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
+		return peers()
+	}
+	dispatch := func(c uiCommand) error {
+		if c.Cmd == "clipboard-image" {
+			defer write(uiMsg{"type": "clipboard-imported", "value": c.Value})
+		}
+		switch c.Cmd {
+		case "connect":
+			return connect(c.IP)
+		case "interfaces":
+			interfaces()
+			return nil
+		}
+		if s == nil || s.ctx.Err() != nil {
+			return errors.New("Подключитесь к сети")
+		}
+		switch c.Cmd {
+		case "settings":
+			prefs := s.prefs
+			prefs.Quota, prefs.Rate = c.Quota, c.Rate
+			if err := prefs.save(s.dir); err != nil {
+				return err
+			}
+			return connect(s.ip)
+		case "peers":
+			return peers()
+		case "decode", "decode-image":
+			raw := strings.TrimSpace(c.Value)
+			if c.Cmd == "decode-image" {
+				var err error
+				raw, err = readPairingImage(c.Value)
+				if err != nil {
+					return err
+				}
+			}
+			id, fp, ip, err := parsePairing(raw)
+			if err != nil || (ip == "") != (s.local == nil) || fp == s.fp {
+				return errPair
+			}
+			if err = s.validate(id); err != nil {
+				return err
+			}
+			write(uiMsg{"type": "pair", "id": id, "fp": fp})
+			return nil
+		case "pin", "unpin":
+			if c.ID == "" || c.ID == s.id {
+				return errPair
+			}
+			if c.Cmd == "pin" {
+				if !validPin(c.FP) || c.FP == s.fp {
+					return errPair
+				}
+				if err := s.validate(c.ID); err != nil {
+					return err
+				}
+				if err := s.pins.update(c.ID, c.FP); err != nil {
+					return err
+				}
+				return peers()
+			}
+			if err := s.pins.update(c.ID, ""); err != nil {
+				return err
+			}
+			return connect(s.ip)
+		case "accept", "reject":
+			for _, e := range history.waiting {
+				if e.ID != c.ID {
+					continue
+				}
+				if c.Cmd == "accept" {
+					if err := s.engine.Accept(c.ID); err != nil {
+						return err
+					}
+					e.Type = "progress"
+				} else {
+					if err := s.engine.Reject(c.ID); err != nil {
+						return err
+					}
+					e.Type = "cancelled"
+				}
+				history.update(e)
+				write(eventMessage(e))
+				return nil
+			}
+			return tailshare.ErrOffer
+		case "cancel":
+			if c.Outgoing && c.ID != "" {
+				if a := q.get(c.ID); a != nil {
+					a.cancel()
+				}
+				return nil
+			}
+			if c.ID != "" {
+				return s.engine.Cancel(c.ID)
+			}
+			q.cancelAll()
+			return nil
+		case "save":
+			for _, e := range history.history {
+				if e.ID == c.ID && e.Path != "" {
+					select {
+					case exports <- struct{}{}:
+					default:
+						return errors.New("Уже сохраняются два файла")
+					}
+					src := e.Path
+					ch, session := mailbox, s
+					workers.Go(func() {
+						defer func() { <-exports }()
+						var err error
+						if e.Kind == "batch" {
+							err = exportBatch(src, c.Value)
+						} else {
+							err = export(src, c.Value)
+						}
+						select {
+						case ch <- uiUpdate{warning: true, err: err}:
+						case <-session.ctx.Done():
+						}
+					})
+					return nil
+				}
+			}
+			return errors.New("Файл отсутствует в истории")
+		case "file", "files", "folder", "text", "send", "clipboard-image":
+			if c.FP == "" || s.pins.get(c.ID) != c.FP {
+				return tailshare.ErrUntrusted
+			}
+			if len(q.pending) >= 32 {
+				return errors.New("Очередь заполнена")
+			}
+			j := job{cmd: c.Cmd, id: c.ID, value: c.Value}
+			var err error
+			switch c.Cmd {
+			case "clipboard-image":
+				j, err = importPNG(c.ID, c.Value)
+			case "files":
+				j, err = gather(c.ID, c.Paths, false)
+			case "folder":
+				j, err = makeFolderJob(c.ID, c.Value)
+			case "file":
+				j.source, err = regularFile(c.Value)
+			default:
+				err = validateText(c.Value)
+			}
+			if err != nil {
+				return err
+			}
+			j.pin = c.FP
+			q.pending = append(q.pending, j)
+			return nil
+		}
+		return errors.New("Неизвестная команда")
+	}
+	interfaces()
+	for {
+		var disconnected <-chan struct{}
+		if s != nil {
+			disconnected = s.ctx.Done()
+		}
+		if s != nil {
+			for a := q.next(s.ctx); a != nil; a = q.next(s.ctx) {
+				session, ch := s, mailbox
+				kind, name := a.cmd, ""
+				switch a.cmd {
+				case "file":
+					name = filepath.Base(a.value)
+				case "folder", "files":
+					kind = "batch"
+				case "send":
+					kind = "link"
+				}
+				write(uiMsg{"type": "started", "outgoing": true, "id": a.tag, "peer": a.id, "name": name, "kind": kind})
+				status("Отправка…")
+				workers.Go(func() {
+					err := a.send(session.engine, session.pins)
+					select {
+					case ch <- uiUpdate{completed: a, err: err}:
+					case <-session.ctx.Done():
+					}
+				})
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-disconnected:
+			closeSession()
+			report(errors.New("Соединение закрыто"))
+		case c, ok := <-input:
+			if !ok {
+				return scanErr
+			}
+			if c.Cmd == "quit" {
+				return nil
+			}
+			report(dispatch(c))
+		case u := <-mailbox:
+			if u.completed != nil {
+				q.finishJob(u.completed)
+				message := ""
+				if u.err != nil {
+					message = u.err.Error()
+				}
+				write(uiMsg{"type": "finished", "outgoing": true, "id": u.completed.tag, "message": message})
+				if u.err == nil {
+					status("Доставлено")
+				}
+				report(u.err)
+				continue
+			}
+			if u.warning {
+				if u.err == nil {
+					status("Файл сохранён")
+				}
+				report(u.err)
+				continue
+			}
+			if u.err != nil {
+				closeSession()
+				report(u.err)
+				continue
+			}
+			e := u.e
+			if e.Outgoing && q.get(e.Tag) == nil {
+				continue
+			}
+			history.update(e)
+			write(eventMessage(e))
+		}
+	}
+}
+
+func eventMessage(e tailshare.Event) uiMsg {
+	if e.Outgoing && e.Tag != "" {
+		e.ID = e.Tag
+	}
+	value := e.Text
+	if e.URL != "" {
+		value = e.URL
+	}
+	return uiMsg{"type": e.Type, "id": e.ID, "peer": e.PeerID, "name": e.Name, "kind": e.Kind, "value": value, "total": e.Total, "done": e.Done, "outgoing": e.Outgoing, "speed": e.BytesPerSecond, "eta": e.ETASeconds, "count": e.Count}
+}

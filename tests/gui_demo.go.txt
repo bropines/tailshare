@@ -1,0 +1,29 @@
+package main
+
+import (
+	"context"
+	"github.com/bropines/tailshare"
+	"net/netip"
+	"strings"
+)
+
+// Synthetic fixtures only. No listener, LocalAPI, key files or clipboard reads.
+func populateDemo(g *desktopWindow) {
+	ctx, stop := context.WithCancel(g.ctx)
+	g.session = &guiSession{
+		ctx: ctx, stop: stop, fp: strings.Repeat("1234567890abcdef", 4),
+		name: "Studio PC", id: "demo-studio",
+		network: network{selfIP: netip.MustParseAddr("100.64.10.8")},
+		pins:    &pinStore{pins: map[string]string{"demo-phone": strings.Repeat("0ad29f13ce748b56", 4), "demo-mac": strings.Repeat("b", 64)}},
+	}
+	g.peers = []guiPeer{
+		{"demo-phone", "Pixel 9 Pro", true, true},
+		{"demo-mac", "MacBook Air", true, true},
+		{"demo-tablet", "Galaxy Tab", false, false},
+	}
+	g.lanIPs = []string{"192.168.10.4"}
+	g.selectPeer("demo-phone")
+	putText(g.edit, "Привет! Альбом с поездки уже готов.\r\nСкину папку следом.")
+	g.inbox.update(tailshare.Event{Type: "offer", ID: "preview", PeerID: "demo-mac", Kind: "image", Name: "Закат в горах.jpg", Total: 4821705})
+	g.note("Готово к передаче   •   2 доверенных устройства", nil)
+}

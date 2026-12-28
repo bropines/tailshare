@@ -1,0 +1,96 @@
+"""One-shot CLI contract. Launch only via test-stdio.sh on dummy addresses."""
+import json
+import os
+from pathlib import Path
+import subprocess as sp
+import sys
+
+work = Path(sys.argv[1])
+exe = str(work / "tailshare")
+ip1, ip2 = "192.168.201.1", "192.168.201.2"
+env = dict(os.environ, XDG_CONFIG_HOME=str(work / "profile"))
+src = ["--lan", ip1, "--peer", "lan:" + ip2]
+dst = ["--lan", ip2, "--peer", "lan:" + ip1]
+
+
+def once(args, data=b"", status=0):
+    p = sp.run([exe, *args], input=data, capture_output=True, env=env, timeout=12)
+    assert p.returncode == status, (p.returncode, p.stderr)
+    if status:
+        assert p.stderr and not p.stdout
+        return
+    assert not p.stderr
+    return json.loads(p.stdout)
+
+
+def control(ip, remote, pin=None):
+    with sp.Popen([exe, "stdio"], stdin=sp.PIPE, stdout=sp.PIPE,
+                  stderr=sp.PIPE, env=env) as p:
+        def issue(cmd, **kw):
+            p.stdin.write(json.dumps(dict(cmd=cmd, **kw)).encode() + b"\n")
+            p.stdin.flush()
+
+        def event(kind):
+            line = p.stdout.readline()
+            assert line
+            message = json.loads(line)
+            assert message["type"] == kind, message
+            return message
+
+        assert ip in event("interfaces")["ips"]
+        issue("connect", ip=ip)
+        info = event("ready")
+        event("peers")
+        if pin:
+            issue("pin", id="lan:" + remote, fp=pin)
+            event("peers")
+        if pin and ip == ip1:
+            # Sender timeout while waiting for a real, unanswered offer.
+            once(["send", *dst, "--timeout", "400ms", "text", "deadline"], status=5)
+            event("offer")
+            event("cancelled")
+        issue("quit")
+        event("disconnected")
+        assert p.wait(5) == 0 and not p.stderr.read()
+        return info["fp"]
+
+
+def transfer(kind, send, raw=True, data=b"", reject=False):
+    args = [exe, "receive", *dst, "--kind", kind, "--accept", "--timeout", "8s"]
+    if raw:
+        args += ["--stdout"]
+    with sp.Popen(args, stdout=sp.PIPE, stderr=sp.PIPE, stdin=sp.DEVNULL, env=env) as p:
+        assert p.stderr.readline() == b"TailShare: listening\n"
+        assert once(["probe", *src])["type"] == "ready"
+        if reject:
+            once(["send", *src, "link", "https://example.org/"], status=4)
+        result = once(["send", *src, "--streams", "32", *send], data=data)
+        assert result == {"type": "delivered", "peer": "lan:" + ip2}
+        out, err = p.communicate(timeout=10)
+        assert p.returncode == 0 and not err, (p.returncode, err)
+        return out if raw else json.loads(out)
+
+
+once(["receive", *dst, "--kind", "text"], status=2)
+once(["send", *src, "text", "hidden"], status=3)
+fp1 = control(ip1, ip2)
+fp2 = control(ip2, ip1, fp1)
+assert control(ip1, ip2, fp2) == fp1
+once(["receive", *dst, "--kind", "text", "--accept", "--timeout", "50ms"], status=5)
+text = "Первая строка\n🌱\n".encode()
+assert transfer("text", ["text", "-"], data=text, reject=True) == text
+link = b"https://example.org/abc"
+assert transfer("link", ["link", "-"], data=link + b"\r\n") == link
+binary = bytes(range(256)) * 65537
+assert transfer("file", ["--name", "sample.bin", "file", "-"], data=binary) == binary
+assert not list((work / "profile").rglob(".stdin-*"))
+f = work / "one.txt"
+f.write_bytes(b"one")
+folder = work / "some folder"
+folder.mkdir()
+(folder / "two").write_bytes(b"two")
+received = transfer("batch", ["file", str(f), str(folder)], raw=False)
+base = Path(received["path"])
+assert (base / f.name).read_bytes() == b"one"
+assert (base / folder.name / "two").read_bytes() == b"two"
+print("PASS: stdio, explicit consent, wrong kind, timeout, pins, probe, text, URL, binary and batch")
