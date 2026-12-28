@@ -15,7 +15,19 @@ import (
 // slots inside the first upload's Dial, then release only one of them. The
 // later small transfer must run ahead of the already queued bulk transfer.
 func TestSmallBehindSlots(t *testing.T) {
-	a, b := pairLimits(t, 0, -1, [2]int{2, 2})
+	// Exercise distinct peer windows against the same test endpoint, so
+	// the large transfer waits at the engine limit, not the peer limit.
+	a, b := pairConfigured(t, 0, -1, [2]int{2, 2}, func(i int, c *Config) {
+		if i == 0 {
+			pin := c.Pin
+			c.Pin = func(peer string) string {
+				if peer == "other" {
+					return pin("peer")
+				}
+				return pin(peer)
+			}
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -57,7 +69,11 @@ func TestSmallBehindSlots(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := make(chan error, 1)
-		go func() { done <- a.SendFile(WithTag(ctx, name), "peer", path, name, "") }()
+		peer := "peer"
+		if name == "queued" {
+			peer = "other"
+		}
+		go func() { done <- a.SendFile(WithTag(ctx, name), peer, path, name, "") }()
 		offer := b.next(t, "offer")
 		if offer.Name != name {
 			t.Fatalf("unexpected offer %q", offer.Name)

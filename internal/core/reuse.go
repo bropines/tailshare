@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -32,6 +33,17 @@ type channelConn struct {
 	raw        net.Conn
 	tls        *tls.Conn
 	born, used time.Time
+}
+
+// Timeouts can indicate congestion even on a reused connection.
+func staleSocket(err error) bool {
+	if err == nil {
+		return false
+	}
+	var op *net.OpError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) ||
+		(errors.As(err, &op) && !op.Timeout())
 }
 
 func (p *chunkPool) take() *channelConn {

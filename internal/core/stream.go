@@ -94,17 +94,19 @@ func (e *Engine) SendStream(ctx context.Context, peer, name, media string, size 
 	if src == nil || !validStream(m, e.cfg.MaxFileSize) {
 		return ErrFile
 	}
-	release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, false)
-	if err != nil {
-		return err
-	}
-	defer release()
 	if err = e.exchange(ctx, peer, "POST", offers, &m, "accepted"); err != nil {
 		return err
 	}
 	if m.Offset != 0 || m.Chunks {
 		return ErrProtocol
 	}
+	// The offer may wait a full minute for user consent. Only reserve
+	// capacity for the payload, just as a file does for its chunks.
+	release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, false)
+	if err != nil {
+		return err
+	}
+	defer release()
 	h := sha256.New()
 	limited := &io.LimitedReader{R: src, N: size}
 	ev := Event{Type: "progress", Outgoing: true, Kind: "stream", PeerID: peer, ID: id, Name: name, MIME: media, Total: size}

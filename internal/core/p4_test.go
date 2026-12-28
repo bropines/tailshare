@@ -129,6 +129,46 @@ func (c *interrupted) Write(b []byte) (int, error) {
 	}
 	return c.Conn.Write(b)
 }
+
+// The file and the link share one receiver event channel. Only progress
+// from this exact file may precede the link. A terminal file event here
+// must still fail the priority assertion.
+func nextDuringFile(t *testing.T, events <-chan Event, file Event, last *int64) Event {
+	t.Helper()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case ev := <-events:
+			if ev.Type != "progress" {
+				return ev
+			}
+			if ev.ID != file.ID || ev.PeerID != file.PeerID || ev.Kind != file.Kind || ev.Outgoing || ev.Done < *last || ev.Done > file.Total || ev.Total != file.Total || ev.Path != "" {
+				t.Fatalf("unexpected progress: %+v", ev)
+			}
+			*last = ev.Done
+		case <-timer.C:
+			t.Fatal("link blocked by file")
+		}
+	}
+}
+
+func TestLinkInterleavedWithFileProgress(t *testing.T) {
+	file := Event{ID: "big", Kind: "file", Type: "progress", PeerID: "peer", Total: 12, Done: 4}
+	events := make(chan Event, 4)
+	events <- file
+	events <- Event{ID: "url", Kind: "link", Type: "offer"}
+	file.Done = 8
+	events <- file
+	events <- Event{ID: "url", Kind: "link", Type: "received"}
+	var last int64
+	for i, typ := range []string{"offer", "received"} {
+		if ev := nextDuringFile(t, events, file, &last); ev.Type != typ || ev.ID != "url" || last != int64(i+1)*4 {
+			t.Fatal(ev, last)
+		}
+	}
+}
+
 func TestP4InterruptAndPriority(t *testing.T) {
 	a, b := pair(t, 0, -1)
 	data := bytes.Repeat([]byte("abcd"), 3<<20)
@@ -162,11 +202,12 @@ func TestP4InterruptAndPriority(t *testing.T) {
 		t.Fatal("no interruption")
 	}
 	linkResult := a.send(ctx)
-	ev := b.next(t, "offer")
-	if ev.Kind != "link" || b.Accept(ev.ID) != nil {
+	var last int64
+	ev := nextDuringFile(t, b.events, offer, &last)
+	if ev.Type != "offer" || ev.Kind != "link" || ev.PeerID != "peer" || ev.ID == "" || ev.URL != "" || b.Accept(ev.ID) != nil {
 		t.Fatal("link blocked")
 	}
-	if b.next(t, "received").URL != link {
+	if delivered := nextDuringFile(t, b.events, offer, &last); delivered.Type != "received" || delivered.ID != ev.ID || delivered.PeerID != ev.PeerID || delivered.Kind != "link" || delivered.URL != link {
 		t.Fatal("link missing")
 	}
 	if err := <-linkResult; err != nil {

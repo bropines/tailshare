@@ -160,7 +160,7 @@ func (c *streamController) observe(epoch int, n int64, t blockTiming) {
 
 func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src source, failed func()) (blockTiming, error) {
 	var timing blockTiming
-	err := retry(ctx, func() error {
+	attempt := func(req *message) error {
 		release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, src.inline != "" || src.info.Size() <= smallFile)
 		if err != nil {
 			return err
@@ -209,12 +209,27 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 		reader := &blockReader{input: input, left: b.n}
 		p := paced{ctx, e, reader, &timing.local}
 		start = time.Now()
-		err = e.exchange(ctx, peer, "PUT", route, &message{Total: b.n, payload: p}, "stored")
+		req.Total, req.payload = b.n, p
+		err = e.exchange(ctx, peer, "PUT", route, req, "stored")
 		timing.exchange = time.Since(start)
 		if reader.failed {
 			return ErrFile
 		}
-		if err != nil && failed != nil {
+		return err
+	}
+	err := retry(ctx, func() error {
+		var req message
+		err := attempt(&req)
+		// An idle socket can expire between checkout and the PUT. Repeat
+		// this idempotent block once with a new reader and a fresh dial.
+		if req.reused && staleSocket(err) && ctx.Err() == nil && e.ctx.Err() == nil {
+			err = attempt(&message{fresh: true})
+		}
+		switch err {
+		case nil, ErrBusy, ErrFile, ErrClosed, ErrRejected, ErrUntrusted, ErrProtocol, ErrExpired:
+			return err
+		}
+		if failed != nil && ctx.Err() == nil && e.ctx.Err() == nil {
 			failed()
 			failed = nil
 		}
@@ -253,19 +268,24 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 	}
 	limit := streamBudget(e.cfg, m.Streams)
 	results := make(chan response, limit)
-	controller := newStreamController(limit, list)
+	flow := e.windows.join(peer, limit, list)
 	i, off, active := 0, m.Offset, 0
 	for i < len(list) || active > 0 {
-		for result == nil && active < controller.lanes && i < len(list) {
+		var ready <-chan struct{}
+		for result == nil && active < limit && i < len(list) {
 			if off >= list[i].Total {
 				i++
 				off = 0
 				continue
 			}
+			epoch, wait := flow.reserve()
+			if wait != nil {
+				ready = wait
+				break
+			}
 			b := block{i, off, min(chunkSize, list[i].Total-off)}
 			off += b.n
 			active++
-			epoch := controller.epoch
 			go func() {
 				timing, err := e.uploadBlock(ctx, peer, m.ID, b, sources[b.index], func() {
 					results <- response{epoch: epoch, failure: true}
@@ -273,16 +293,30 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 				results <- response{epoch: epoch, n: b.n, timing: timing, err: err}
 			}()
 		}
-		if active == 0 {
+		if active == 0 && ready == nil {
 			break
 		}
-		r := <-results
+		var r response
+		if ready != nil {
+			select {
+			case <-ready:
+				continue
+			case <-ctx.Done():
+				flow.stopWaiting()
+				result = ctx.Err()
+				continue
+			case r = <-results:
+			}
+		} else {
+			r = <-results
+		}
 		if r.failure {
-			controller.failure(r.epoch)
+			flow.failure(r.epoch)
 			pool.trim(0)
 			continue
 		}
 		active--
+		lanes := flow.complete(r.epoch, r.n, r.timing, result == nil && r.err == nil)
 		if result != nil {
 			continue
 		}
@@ -291,8 +325,7 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 			cancel()
 			continue
 		}
-		controller.observe(r.epoch, r.n, r.timing)
-		pool.trim(controller.lanes)
+		pool.trim(lanes)
 		ev.Done += r.n
 		if sample.update(&ev) {
 			e.mu.Lock()
@@ -302,6 +335,7 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 			e.mu.Unlock()
 		}
 	}
+	flow.leave()
 	if result != nil {
 		return result
 	}

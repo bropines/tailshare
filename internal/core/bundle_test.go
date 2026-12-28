@@ -84,7 +84,7 @@ func TestRejectAmbiguousWiFi(t *testing.T) {
 	}
 }
 func TestStreamCloseWhileQueued(t *testing.T) {
-	a, b := pair(t, 0, -1)
+	a, b := streamSlotPair(t)
 	for i := 0; i < a.cfg.MaxStreams; i++ {
 		release, err := a.uploads.acquire(context.Background(), a.cfg.MaxStreams, false)
 		if err != nil {
@@ -96,6 +96,10 @@ func TestStreamCloseWhileQueued(t *testing.T) {
 	go func() {
 		done <- a.SendStream(context.Background(), "peer", "a.bin", "application/octet-stream", 1, strings.NewReader("a"))
 	}()
+	offer := b.next(t, "offer")
+	if offer.Kind != "stream" || b.Accept(offer.ID) != nil {
+		t.Fatal("stream offer not accepted")
+	}
 	deadline := time.Now().Add(time.Second)
 	for {
 		a.uploads.mu.Lock()
@@ -111,6 +115,6 @@ func TestStreamCloseWhileQueued(t *testing.T) {
 	}
 	a.Close()
 	if p7Wait(t, done) == nil || len(b.events) != 0 {
-		t.Fatal("unexpected offer")
+		t.Fatal("queued stream started after close")
 	}
 }

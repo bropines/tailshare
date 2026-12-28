@@ -23,6 +23,8 @@ type message struct {
 	Chunks  bool     `json:"chunks,omitempty"`
 	Entries manifest `json:"entries,omitempty"`
 	payload io.Reader
+	// Local chunk attempt only. A forced dial can still return to the pool.
+	fresh, reused bool
 
 	Protocol int    `json:"protocol,omitempty"`
 	ID       string `json:"id,omitempty"`
@@ -256,7 +258,11 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 			return ErrProtocol
 		}
 	}
-	ch := pool.take()
+	var ch *channelConn
+	if pool != nil && !body.fresh {
+		ch = pool.take()
+		body.reused = ch != nil
+	}
 	if ch == nil {
 		raw, err := e.cfg.Dial(ctx, peer)
 		if err != nil {

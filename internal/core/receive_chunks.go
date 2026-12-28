@@ -24,7 +24,6 @@ type target struct {
 }
 type reception struct {
 	reuse   bool
-	prefix  int64
 	ctx     context.Context
 	ready   chan struct{}
 	initErr error
@@ -33,6 +32,7 @@ type reception struct {
 	batch   bool
 	targets []target
 	// The following state and all status bytes are guarded by Engine.mu.
+	prefix         int64
 	active         int
 	commit, closed bool
 	last           time.Time
@@ -52,7 +52,7 @@ func (e *Engine) startReception(o *offer) {
 	s := &reception{reuse: o.meta.Reuse, ctx: ctx, ready: make(chan struct{}), batch: o.meta.Kind == "batch", signal: make(chan struct{}, 1), ev: o.event("progress")}
 	o.session = s
 	o.abort = cancel
-	go e.runReception(o, s)
+	go e.runReception(o, s, checkpoint)
 }
 
 func (e *Engine) setup(o *offer, s *reception) error {
@@ -111,7 +111,7 @@ func (e *Engine) setup(o *offer, s *reception) error {
 	s.sample = speedSample{start: s.last, base: s.base}
 	return nil
 }
-func (e *Engine) runReception(o *offer, s *reception) {
+func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) error) {
 	defer o.abort()
 	id := o.meta.ID
 	s.part = filepath.Join(e.cfg.ReceiveDir, "."+o.localID+".batch")
@@ -140,29 +140,7 @@ func (e *Engine) runReception(o *offer, s *reception) {
 	if !s.batch {
 		defer os.Remove(s.part + ".writing")
 	}
-	timer := time.NewTimer(3 * time.Minute)
-	defer timer.Stop()
-	for {
-		e.mu.Lock()
-		stopped := s.ctx.Err() != nil
-		left := 3*time.Minute - time.Since(s.last)
-		if s.active == 0 && (stopped || s.commit || left <= 0) {
-			s.closed = true
-			e.mu.Unlock()
-			break
-		}
-		e.mu.Unlock()
-		if stopped {
-			<-s.signal
-			continue
-		}
-		timer.Reset(max(time.Second, left))
-		select {
-		case <-s.ctx.Done():
-		case <-s.signal:
-		case <-timer.C:
-		}
-	}
+	e.waitForChunks(s, save)
 	success := s.commit && s.ctx.Err() == nil && e.verify(s)
 	if !success && !s.batch {
 		if s.commit && s.ctx.Err() == nil {
@@ -204,6 +182,45 @@ func (e *Engine) runReception(o *offer, s *reception) {
 	}
 	e.completed[id] = receipt{o.peer, o.pin, state, now.Add(2 * time.Minute)}
 	e.cfg.Event(ev)
+}
+
+// The reception owner is the only journal writer. Chunk workers can
+// advance the verified prefix during I/O, coalescing any missed boundaries.
+// The same owner finalizes .part only after this loop returns.
+func (e *Engine) waitForChunks(s *reception, save func(string, int64) error) {
+	timer := time.NewTimer(3 * time.Minute)
+	defer timer.Stop()
+	var checkpointed int64
+	for {
+		e.mu.Lock()
+		stopped := s.ctx.Err() != nil
+		if !s.batch && !stopped && s.prefix/16 > checkpointed/16 {
+			checkpointed = s.prefix
+			offset := min(s.targets[0].total, s.base+checkpointed*chunkSize)
+			e.mu.Unlock()
+			// Best effort, as before. After a crash an incomplete journal
+			// causes recovery to fall back to a smaller verified prefix.
+			_ = save(s.part, offset)
+			continue
+		}
+		left := 3*time.Minute - time.Since(s.last)
+		if s.active == 0 && (stopped || s.commit || left <= 0) {
+			s.closed = true
+			e.mu.Unlock()
+			break
+		}
+		e.mu.Unlock()
+		if stopped {
+			<-s.signal
+			continue
+		}
+		timer.Reset(max(time.Second, left))
+		select {
+		case <-s.ctx.Done():
+		case <-s.signal:
+		case <-timer.C:
+		}
+	}
 }
 
 func (e *Engine) verify(s *reception) bool {
@@ -377,12 +394,8 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 		inboxBudget.written[s.part] = s.ev.Done
 		inboxBudget.Unlock()
 		if !s.batch {
-			old := s.prefix
 			for s.prefix < int64(len(t.status)) && t.status[s.prefix] == 2 {
 				s.prefix++
-			}
-			if old/16 < s.prefix/16 {
-				_ = checkpoint(s.part, min(t.total, s.base+s.prefix*chunkSize))
 			}
 		}
 		if s.sample.update(&s.ev) {

@@ -45,6 +45,7 @@ type offer struct {
 }
 type Engine struct {
 	uploads   uploadSlots
+	windows   streamWindows
 	receiving int
 	manifests chan struct{}
 	speed     governor

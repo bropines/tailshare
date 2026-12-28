@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod bridge;
+mod material;
 mod setup;
 mod shell;
 mod style;
@@ -110,6 +111,7 @@ struct Decision {
     clear: bool,
 }
 struct App {
+    material: material::Material,
     bridge: Option<bridge::Bridge>,
     tray: Option<shell::Tray>,
     setup: setup::Setup,
@@ -141,6 +143,7 @@ impl App {
             .unwrap_or_else(|| "Подключаемся…".into());
         let tray = shell::Tray::for_window(cc).ok();
         let mut a = Self {
+            material: material::Material::new(cc),
             tray,
             setup: Default::default(),
             tab: 0,
@@ -352,7 +355,7 @@ impl App {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(c.panel)
+                    .fill(self.material.background(c.panel, false))
                     .inner_margin(Margin::symmetric(12, 14)),
             )
             .show(ctx, |ui| {
@@ -424,7 +427,11 @@ impl App {
                             };
                             let f =
                                 Frame::new()
-                                    .fill(if chosen { c.selected } else { c.panel })
+                                    .fill(if chosen {
+                                        c.selected
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
                                     .inner_margin(8)
                                     .corner_radius(4)
                                     .show(ui, |ui| {
@@ -753,6 +760,9 @@ impl App {
     }
 }
 impl eframe::App for App {
+    fn clear_color(&self, _: &Visuals) -> [f32; 4] {
+        [0.; 4]
+    }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         for _ in 0..64 {
             match self.bridge.as_ref().and_then(bridge::Bridge::poll) {
@@ -792,12 +802,13 @@ impl eframe::App for App {
                 self.warn("Нужны локальные файлы")
             }
         }
+        self.material.sync(ctx);
         self.sidebar(ctx);
         let c = palette(ctx);
         TopBottomPanel::bottom("status")
             .frame(
                 Frame::new()
-                    .fill(c.panel)
+                    .fill(self.material.background(c.panel, false))
                     .inner_margin(Margin::symmetric(22, 10)),
             )
             .show(ctx, |ui| {
@@ -815,13 +826,14 @@ impl eframe::App for App {
                         .on_hover_text(&self.status);
                 });
             });
-        CentralPanel::default().frame(Frame::new().fill(c.bg).inner_margin(Margin::symmetric(24, 14))).show(ctx, |ui| {
+        CentralPanel::default().frame(Frame::new().fill(self.material.background(c.bg,true)).inner_margin(Margin::symmetric(24, 14))).show(ctx, |ui| {
             ScrollArea::vertical().id_salt(("page", self.tab)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(12.);
                 ui.heading(["Отправить", "Входящие", "Сопряжение", "Настройки"][self.tab]);
                 ui.add_space(8.);
                 self.activity(ui, false);
                 if self.tab == 3 {
+self.material.settings(ui);
                     card(ui).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
