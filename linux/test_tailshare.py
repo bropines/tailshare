@@ -183,6 +183,79 @@ class AppTest(unittest.TestCase):
         self.w.event(dict(type="disconnected"))
         self.assertEqual(self.w.outgoing, {})
 
+    def test_transfer_stages_and_cancel(self):
+        w = self.w
+        w.set_default_size(360, 600)
+        meta = dict(id="case", peer="nOne", kind="file", name="архив" * 36 + ".zip")
+        w.event(dict(meta, type="started", outgoing=True))
+        sent = w.outgoing["case"]
+        self.assertIn("Подготовка", sent.detail.get_text())
+        self.assertTrue(sent.spinner.get_spinning())
+        self.assertIsNone(w.progress_timer)
+        event = dict(meta, type="progress", done=999, total=1000, speed=16000, eta=3785)
+        w.event(dict(event, outgoing=True))
+        w.event(event)
+        incoming = w.progress["case"]
+        for item in (sent, incoming):
+            self.assertAlmostEqual(item.bar.get_fraction(), .999)
+            self.assertIn("99%", item.detail.get_text())
+            self.assertIn("1:03:05", item.detail.get_text())
+            self.assertFalse(item.spinner.get_spinning())
+        sent.cancel.emit("clicked")
+        self.pipe.post.assert_called_with("cancel", id="case", outgoing=True)
+        incoming.cancel.emit("clicked")
+        self.pipe.post.assert_called_with("cancel", id="case")
+        for tab in ("send", "inbox"):
+            w.stack.set_visible_child_name(tab)
+            spin(.15)
+            self.assertLessEqual(w.get_width(), 380)
+
+        w.event(dict(event, done=1000, outgoing=True))
+        w.event(dict(event, done=1000))
+        self.assertIn("подтверждения доставки", sent.detail.get_text())
+        self.assertIn("Проверка и сохранение", incoming.detail.get_text())
+        for item in (sent, incoming):
+            self.assertFalse(item.bar.get_visible())
+            self.assertTrue(item.spinner.get_spinning())
+            self.assertNotIn("осталось", item.detail.get_text())
+        self.assertFalse(w.history)
+        w.event(dict(meta, type="received"))
+        self.assertEqual(len(w.history), 1)
+        self.assertFalse(w.progress)
+        w.event(dict(meta, type="finished", outgoing=True, message=""))
+        self.assertFalse(w.outgoing)
+
+    def test_stalled_progress_survives_inbox_redraw(self):
+        w = self.w
+        data = dict(id="a", peer="nOne", kind="batch", type="progress", done=512,
+                    total=2048, speed=128, eta=12)
+        with patch("tailshare.time.monotonic", return_value=100):
+            w.event(data)
+            w.event(dict(data, outgoing=True))
+        self.assertIsNotNone(w.progress_timer)
+        with patch("tailshare.time.monotonic", return_value=116):
+            w.event(dict(type="offer", id="b", peer="nOne", kind="text", total=10))
+            self.assertTrue(w.refresh_progress())
+            for item in (w.progress["a"], w.outgoing["a"]):
+                self.assertIn("Ожидание данных", item.detail.get_text())
+                self.assertNotIn("осталось", item.detail.get_text())
+                self.assertIn("25%", item.detail.get_text())
+            w.event(dict(data, done=1024))
+            self.assertIn("50%", w.progress["a"].detail.get_text())
+            self.assertNotIn("Ожидание данных", w.progress["a"].detail.get_text())
+            self.assertIn("Ожидание данных", w.outgoing["a"].detail.get_text())
+        w.event(dict(type="disconnected"))
+        self.assertIsNone(w.progress_timer)
+        self.assertFalse(w.progress or w.outgoing)
+
+    def test_zero_total_is_indeterminate(self):
+        self.w.event(dict(type="progress", id="empty", peer="nOne", kind="file", done=0, total=0))
+        item = self.w.progress["empty"]
+        self.assertTrue(item.spinner.get_spinning())
+        self.assertFalse(item.bar.get_visible())
+        self.assertIsNone(self.w.progress_timer)
+        self.assertNotIn("%", item.detail.get_text())
+
     def test_p4_batch_and_settings(self):
         paths = ["/tmp/test.png", "/tmp/file"]
         with patch.object(self.w, "choose", side_effect=lambda mode, fn: fn(paths)), \

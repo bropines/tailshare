@@ -22,6 +22,10 @@ struct RenderWindow {
         let frames = [
             #"{"type":"offer","id":"demo","peer":"demo-phone","kind":"batch","count":24,"total":12456712002}"#,
             #"{"type":"progress","outgoing":true,"id":"upload","name":"Travel.mov","peer":"demo-phone","kind":"file","done":1446127942,"total":3215678945,"speed":13456789,"eta":130}"#,
+            #"{"type":"started","id":"test","kind":"file","name":"Project.zip","peer":"demo-phone","outgoing":true}"#,
+            #"{"type":"finished","id":"test","outgoing":true,"message":"rejected"}"#,
+            #"{"type":"offer","id":"doc","peer":"demo-phone","kind":"file","name":"Guide.pdf","total":3400}"#,
+            #"{"type":"progress","id":"doc","done":3400}"#,
             #"{"type":"received","id":"link","peer":"demo-phone","kind":"link","total":20,"value":"https://example.org/"}"#
         ]
         for frame in frames {

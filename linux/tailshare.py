@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit
 import unicodedata
 
@@ -64,13 +65,23 @@ def title_of(event):
     return plain(title)
 
 
-def progress_text(event):
+def progress_text(event, stalled=False):
+    if event.get("type") == "started":
+        return "Подготовка или ожидание подтверждения"
+    if event.get("total", 0) <= 0:
+        return "Ожидание подтверждения" if event.get("outgoing") else "Приём…"
+    if event["done"] >= event["total"]:
+        return "Ожидание подтверждения доставки…" if event.get("outgoing") else "Проверка и сохранение…"
     text = f"{GLib.format_size(event['done'])} из {GLib.format_size(event['total'])}"
+    if stalled:
+        return text + " · Ожидание данных…"
     if event.get("speed", 0) > 0:
         text += " · " + GLib.format_size(event["speed"]) + "/с"
     if event.get("eta", 0) > 0:
         m, s = divmod(event["eta"], 60)
-        text += f" · осталось {m}:{s:02d}"
+        h, m = divmod(m, 60)
+        eta = f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+        text += " · осталось " + eta
     return text
 
 
@@ -97,6 +108,55 @@ def row(title, subtitle="", icon=None):
     if icon:
         item.add_prefix(Gtk.Image(icon_name=icon))
     return item
+
+
+class TransferRow(Adw.PreferencesRow):
+    """The last byte is not a delivery receipt."""
+
+    def __init__(self, cancel):
+        super().__init__(use_markup=False)
+        box = Gtk.Box(spacing=12, margin_start=16, margin_end=12, margin_top=12, margin_bottom=12)
+        self.set_child(box)
+        details = Gtk.Box(orientation=V, spacing=5, hexpand=True)
+        box.append(details)
+        self.name = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+        details.append(self.name)
+        self.bar = Gtk.ProgressBar()
+        details.append(self.bar)
+        self.detail = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+        self.detail.add_css_class("caption")
+        details.append(self.detail)
+        self.spinner = Gtk.Spinner()
+        box.append(self.spinner)
+        self.cancel = button(cancel, icon="process-stop-symbolic", tip="Отменить передачу", style="flat")
+        box.append(self.cancel)
+
+    def update(self, event):
+        self.event = event
+        name = title_of(event)
+        if self.get_title() != name:
+            self.set_title(name)
+            self.name.set_label(name)
+            self.name.set_tooltip_text(name)
+            self.cancel.set_tooltip_text("Отменить передачу · " + name)
+            self.bar.update_property([Gtk.AccessibleProperty.LABEL], [name])
+        total, done = event.get("total", 0), event.get("done", 0)
+        self.transferring = total > 0 and done < total
+        self.bar.set_visible(self.transferring)
+        if self.transferring:
+            self.bar.set_fraction(done / total)
+        self.spinner.set_visible(not self.transferring)
+        self.spinner.set_spinning(not self.transferring)
+        self.render()
+
+    def render(self):
+        event = self.event
+        waiting = self.transferring and time.monotonic() - event["updated"] >= 15
+        text = progress_text(event, waiting)
+        if self.transferring:
+            # Floor the percentage so the last incomplete block never shows 100%.
+            text = f"{100 * event['done'] // event['total']}% · " + text
+        self.detail.set_label(plain(event.get("peer", "")) + " · " + text)
 
 
 class Bridge:
@@ -185,6 +245,7 @@ class Window(Adw.ApplicationWindow):
         self.pending = {}
         self.history = []
         self.progress = {}
+        self.progress_timer = None
         self.outgoing = {}
         self.staged = {}
         self.addresses = []
@@ -276,7 +337,7 @@ class Window(Adw.ApplicationWindow):
         transfers = Adw.PreferencesGroup()
         transfers.add(self.transfer)
         self.transfers = transfers
-        page.append(transfers)
+        page.insert_child_after(transfers, group)
         self.transfer.set_visible(False)
 
     def pair_ui(self):
@@ -350,6 +411,7 @@ class Window(Adw.ApplicationWindow):
                      "Применить", lambda: self.post("settings", quota=quota << 20, rate=rate << 10))
 
     def close_bridge(self, *_):
+        self.stop_timer()
         if self.bridge:
             self.bridge.close()
             self.bridge = None
@@ -376,6 +438,7 @@ class Window(Adw.ApplicationWindow):
         for item in self.outgoing.values():
             self.transfers.remove(item)
         self.outgoing.clear()
+        self.stop_timer()
         self.pending.clear()
         self.history.clear()
         self.redraw_inbox()
@@ -683,6 +746,27 @@ class Window(Adw.ApplicationWindow):
     def save(self, ident):
         self.choose("save", lambda paths: self.post("save", id=ident, value=paths[0]))
 
+    def stop_timer(self):
+        if self.progress_timer is not None:
+            GLib.source_remove(self.progress_timer)
+            self.progress_timer = None
+
+    def refresh_progress(self):
+        # Don't retain windows or wake the app when no byte counter is active.
+        active = False
+        for item in (*self.progress.values(), *self.outgoing.values()):
+            if item.transferring:
+                item.render()
+                active = True
+        if not active:
+            self.progress_timer = None
+        return active
+
+    def update_transfer(self, item, event):
+        item.update(event)
+        if item.transferring and self.progress_timer is None:
+            self.progress_timer = GLib.timeout_add_seconds(3, self.refresh_progress)
+
     def redraw_inbox(self):
         self.progress.clear()
         while self.inbox.get_first_child():
@@ -693,16 +777,19 @@ class Window(Adw.ApplicationWindow):
             ident = e["id"]
             group = Adw.PreferencesGroup()
             amount = GLib.format_size(e.get("total", 0))
+            if e["type"] == "progress":
+                item = TransferRow(lambda i=ident: self.post("cancel", id=i))
+                self.progress[ident] = item
+                self.update_transfer(item, e)
+                group.add(item)
+                self.inbox.append(group)
+                continue
             item = row(title_of(e), f"{e['peer']} · {amount}")
             if e["type"] == "offer":
                 item.add_suffix(button(lambda i=ident: self.post("reject", id=i), icon="window-close-symbolic",
                                        tip="Отклонить", style="flat"))
                 item.add_suffix(button(lambda i=ident: self.post("accept", id=i),
                                        label="Принять", style="suggested-action"))
-            elif e["type"] == "progress":
-                self.progress[ident] = item
-                item.set_subtitle(plain(e["peer"]) + " · " + progress_text(e))
-                item.add_suffix(button(lambda i=ident: self.post("cancel", id=i), label="Отменить"))
             elif e["kind"] in ("text", "link"):
                 if e["kind"] == "link" and link_scheme(e["value"]):
                     item.add_suffix(button(lambda v=e["value"]: self.open_link(v), label="Открыть…"))
@@ -782,23 +869,20 @@ class Window(Adw.ApplicationWindow):
         elif self.session and kind in ("started", "progress") and e.get("outgoing"):
             ident = e["id"]
             if ident not in self.outgoing:
-                item = row(title_of(e))
-                item.add_suffix(button(lambda: self.post("cancel", id=ident, outgoing=True),
-                                       icon="process-stop-symbolic", tip="Отменить"))
+                item = TransferRow(lambda: self.post("cancel", id=ident, outgoing=True))
                 self.outgoing[ident] = item
                 self.transfers.add(item)
-            self.outgoing[ident].set_title(title_of(e))
-            detail = "Подготовка или ожидание подтверждения" if kind == "started" else progress_text(e)
-            self.outgoing[ident].set_subtitle(plain(e.get("peer", "")) + " · " + detail)
+            self.update_transfer(self.outgoing[ident], dict(e, updated=time.monotonic()))
             self.transfer.set_subtitle("")
             self.transfer.set_visible(True)
         elif self.session and kind in ("offer", "received", "progress", "expired", "cancelled", "failed") and not e.get("outgoing"):
             if kind in ("offer", "progress"):
+                e = dict(e, updated=time.monotonic())
                 self.pending[e["id"]] = e
                 if kind == "offer":
                     self.toast("Новый запрос на передачу")
                 elif e["id"] in self.progress:
-                    self.progress[e["id"]].set_subtitle(plain(e["peer"]) + " · " + progress_text(e))
+                    self.update_transfer(self.progress[e["id"]], e)
                     return
             else:
                 self.pending.pop(e["id"], None)

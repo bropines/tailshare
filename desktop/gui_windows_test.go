@@ -34,7 +34,7 @@ func TestDialogPaths(t *testing.T) {
 func TestGUIOffscreen(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	g := &desktopWindow{scale: 96, width: 938, height: 612, fonts: map[fontKey]win.HFONT{}, edit: 1, key: 2, addr: 3, quota: 4, rate: 5}
+	g := &desktopWindow{scale: 96, width: 938, height: 612, fonts: map[fontKey]win.HFONT{}, edit: 1, key: 2, addr: 3, quota: 4, rate: 5, streams: 6}
 	defer g.dropFonts()
 	g.session = &guiSession{id: "workstation", name: "Desktop", fp: strings.Repeat("a", 64), pins: &pinStore{pins: map[string]string{"phone": strings.Repeat("b", 64)}}}
 	g.peers = []guiPeer{{"phone", "Телефон", true, true}, {"notpinned", "Tablet", false, false}}
@@ -43,6 +43,7 @@ func TestGUIOffscreen(t *testing.T) {
 	}
 	g.lanIPs = []string{"192.168.9.4", "192.168.6.1", "172.16.0.4"}
 	g.inbox.update(tailshare.Event{Type: "offer", ID: "test-offer", Kind: "file", Name: "document.pdf", PeerID: "phone", Total: 65536})
+	g.inbox.update(tailshare.Event{Type: "received", ID: "done", Kind: "file", Name: "document.pdf", Path: `C:\inbox\opaque`})
 	g.icon.HIcon = makeDesktopIcon()
 	if g.icon.HIcon == 0 {
 		t.Fatal("icon")
@@ -76,11 +77,49 @@ func TestGUIOffscreen(t *testing.T) {
 					t.Errorf("action %q out of bounds at %d dpi", a.key, scale)
 				}
 			}
+			if page == pageSettings {
+				var bottom int32
+				for _, field := range []win.HWND{g.quota, g.rate, g.streams} {
+					r, ok := c.edits[field]
+					if !ok || r.Top <= bottom || r.Left < 0 || r.Right > g.px(g.width) || r.Bottom >= g.px(g.height-65) {
+						t.Errorf("missing or overlapping limit field %d at %d dpi: %v", field, scale, r)
+					}
+					bottom = r.Bottom
+				}
+				for _, a := range g.actions {
+					if a.key == "saveLimits" && (a.rect.Top <= bottom || a.rect.Bottom >= g.px(g.height-65)) {
+						t.Errorf("save action overlaps fields or footer at %d dpi", scale)
+					}
+				}
+			} else if _, ok := c.edits[g.streams]; ok {
+				t.Errorf("stream field visible on page %d", page)
+			}
 			if page == pagePair && len(g.qr) == 0 {
 				t.Error("no QR drawn")
 			}
 			if page == pageSend && g.peer != "" && c.edits[g.edit].Right == 0 {
 				t.Error("missing composer")
+			}
+			if page == pageInbox {
+				if slices.ContainsFunc(g.actions, func(a windowAction) bool { return strings.HasPrefix(a.key, "copyPath") }) {
+					t.Error("offered path exposed before receipt")
+				}
+				g.inIndex = 1
+				g.actions = nil
+				c.render()
+				var right int32
+				for _, key := range []string{"exportdone", "folderdone", "copyPathdone"} {
+					idx := slices.IndexFunc(g.actions, func(a windowAction) bool { return a.key == key })
+					if idx < 0 {
+						t.Fatalf("missing action %s", key)
+					}
+					r := g.actions[idx].rect
+					if r.Left <= right || r.Right > g.px(g.width-28) || r.Bottom >= g.px(g.height-65) {
+						t.Errorf("overlapping or clipped %s at %d dpi: %v", key, scale, r)
+					}
+					right = r.Right
+				}
+				g.inIndex = 0
 			}
 			g.peer = "phone"
 		}

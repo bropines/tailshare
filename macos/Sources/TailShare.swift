@@ -73,8 +73,13 @@ struct MainPane: View {
                         .foregroundStyle(model.failed ? Color.orange : Color.secondary)
                     Text(model.note).lineLimit(2).font(.callout).textSelection(.enabled)
                     Spacer()
-                    if let progress = model.inbox.progress {
+                    if model.inbox.verifying {
+                        Label("Проверка", systemImage: "doc.badge.clock")
+                            .font(.callout).help("Ожидаем проверки и подтверждения доставки")
+                    }
+                    if let progress = model.inbox.progress, progress < 1 {
                         ProgressView(value: progress).frame(width: 100)
+                            .accessibilityLabel("Общий прогресс отправки")
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)
@@ -89,8 +94,35 @@ struct MainPane: View {
                 .help("Обновить список устройств и сетей")
                 Button { model.send(Command("cancel")) } label: {
                     Label("Прервать отправку", systemImage: "stop.circle")
-                }.disabled(!model.connected).help("Прервать все отправки")
+                }.disabled(model.inbox.outgoing.isEmpty).help("Прервать все отправки")
             }
+        }
+    }
+}
+
+private struct TransferProgress: View {
+    let item: Transfer
+    let outgoing: Bool
+
+    var body: some View {
+        if item.verifying {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text(outgoing ? "Все данные отправлены. Ждём подтверждения получателя…"
+                              : "Все данные получены. Проверяем и сохраняем…")
+                    .font(.callout)
+            }
+        } else if let fraction = item.fraction {
+            HStack(spacing: 10) {
+                ProgressView(value: fraction)
+                    .accessibilityLabel(outgoing ? "Отправка" : "Приём")
+                Text("\(min(99, Int(fraction * 100)))%")
+                    .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        } else {
+            ProgressView().progressViewStyle(.linear)
+                .accessibilityLabel(outgoing ? "Подготовка отправки" : "Приём")
         }
     }
 }
@@ -163,15 +195,34 @@ struct SendPane: View {
                                 Spacer()
                                 Button("Прервать") { model.send(Command("cancel", id: item.id, outgoing: true)) }
                             }
-                            if let done = item.done {
-                                ProgressView(value: Double(done), total: Double(max(item.total, 1)))
-                                Text(item.details).font(.caption).foregroundStyle(.secondary)
+                            TransferProgress(item: item, outgoing: true)
+                            if item.done != nil {
+                                Text(item.details).font(.caption).monospacedDigit().foregroundStyle(.secondary)
                             } else {
                                 Text(item.peer + " · Подготовка или ожидание подтверждения")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
+                }
+            }
+            if !model.inbox.results.isEmpty {
+                Section("Результаты отправки") {
+                    ForEach(model.inbox.results) { result in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Image(systemName: result.error == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(result.error == nil ? Color.green : Color.orange)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(result.label).lineLimit(1).truncationMode(.middle)
+                                Text(result.peer).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(result.error ?? "Доставлено")
+                                .font(.callout).multilineTextAlignment(.trailing)
+                        }.textSelection(.enabled)
+                    }
+                    Button("Очистить список") { model.inbox.results.removeAll() }
                 }
             }
         }.formStyle(.grouped)
@@ -272,12 +323,12 @@ struct InboxPane: View {
                 }.frame(maxWidth: .infinity).padding(32)
             }
             if !model.inbox.pending.isEmpty {
-                Section("Ожидают приёма") {
+                Section("Запросы и передача") {
                     ForEach(model.inbox.pending) { item in
                         VStack(alignment: .leading, spacing: 10) {
                             metadata(item)
                             if item.accepted {
-                                ProgressView(value: Double(item.done ?? 0), total: Double(max(item.total, 1)))
+                                TransferProgress(item: item, outgoing: false)
                                 Button("Прервать") { model.send(Command("cancel", id: item.id)) }
                             } else {
                                 HStack {

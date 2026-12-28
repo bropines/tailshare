@@ -339,6 +339,8 @@ func (g *desktopWindow) openSettings() {
 	}
 	putText(g.quota, strconv.FormatInt(g.session.prefs.Quota>>20, 10))
 	putText(g.rate, strconv.FormatInt(g.session.prefs.Rate>>10, 10))
+	putText(g.streams, strconv.Itoa(g.session.prefs.Streams))
+	g.limitError = ""
 	g.nav(pageSettings)
 }
 func (g *desktopWindow) saveSettings() {
@@ -346,16 +348,15 @@ func (g *desktopWindow) saveSettings() {
 	if s == nil {
 		return
 	}
-	prefs := s.prefs
-	quota, e1 := strconv.ParseUint(editText(g.quota), 10, 24)
-	rate, e2 := strconv.ParseUint(editText(g.rate), 10, 31)
-	if e1 != nil || e2 != nil {
-		g.note("", errors.New("Введите целые числа"))
+	prefs, err := parseGUILimits(s.prefs, editText(g.quota), editText(g.rate), editText(g.streams))
+	g.limitError = ""
+	if err != nil {
+		g.limitError = err.Error()
+		g.invalidate()
 		return
 	}
-	prefs.Quota, prefs.Rate = int64(quota)<<20, int64(rate)<<10
-	if err := prefs.validate(); err != nil {
-		g.note("", err)
+	if prefs.Quota == s.prefs.Quota && prefs.Rate == s.prefs.Rate && prefs.Streams == s.prefs.Streams {
+		g.nav(pageNetwork)
 		return
 	}
 	if (len(g.running) > 0 || len(g.inbox.waiting) > 0) && !g.ask("Изменить ограничения?", "Все передачи и очередь будут остановлены.") {
@@ -365,7 +366,8 @@ func (g *desktopWindow) saveSettings() {
 		return
 	}
 	if err := prefs.save(s.dir); err != nil {
-		g.note("", err)
+		g.limitError = err.Error()
+		g.invalidate()
 		return
 	}
 	g.reconnect(s.ip)

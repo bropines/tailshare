@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -168,5 +169,57 @@ func TestGUIScreenQR(t *testing.T) {
 				t.Fatal(peer, key, addr, err)
 			}
 		}
+	}
+}
+
+func TestGUIStreamLimits(t *testing.T) {
+	dir := t.TempDir()
+	// Older profiles have no streams setting and may carry byte-precise CLI limits.
+	old := settings{Quota: 8<<30 + 123, Rate: 64<<10 + 7, Apps: map[string]string{"https": "browser"}}
+	if err := old.save(dir); err != nil {
+		t.Fatal(err)
+	}
+	prefs, err := loadSettings(dir)
+	if err != nil || prefs.Streams != 0 {
+		t.Fatal(prefs, err)
+	}
+	for _, n := range []int{1, 8, tailshare.StreamLimit, 0} {
+		modified, err := parseGUILimits(prefs, "8192", "64", fmt.Sprint(n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = modified.save(dir); err != nil {
+			t.Fatal(err)
+		}
+		prefs, err = loadSettings(dir)
+		if err != nil || prefs.Streams != n || prefs.Quota != old.Quota || prefs.Rate != old.Rate || prefs.Apps["https"] != "browser" {
+			t.Fatal(prefs, err)
+		}
+	}
+	for _, bad := range []string{"", "-1", "1.5", "33", "4294967297"} {
+		if _, err := parseGUILimits(prefs, "8192", "64", bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	for _, n := range []int{-1, tailshare.StreamLimit + 1} {
+		prefs.Streams = n
+		if err := prefs.save(dir); err == nil {
+			t.Errorf("saved invalid streams %d", n)
+		}
+	}
+	prefs, err = parseGUILimits(prefs, "16384", "0", "4")
+	if err != nil || prefs.Quota != 16<<30 || prefs.Rate != 0 || prefs.Streams != 4 {
+		t.Fatal(prefs, err)
+	}
+	if err = prefs.save(dir); err != nil {
+		t.Fatal(err)
+	}
+	c := &console{dir: dir, out: io.Discard}
+	if _, err = c.command(context.Background(), []string{"settings", "1048576", "65536"}); err != nil {
+		t.Fatal(err)
+	}
+	prefs, err = loadSettings(dir)
+	if err != nil || prefs.Streams != 4 || prefs.Rate != 65536 || prefs.Quota != 1048576 {
+		t.Fatal(prefs, err)
 	}
 }

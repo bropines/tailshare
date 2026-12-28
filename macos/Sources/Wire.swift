@@ -92,14 +92,20 @@ struct Transfer: Identifiable {
         self.peer = peer
         self.kind = kind
         self.name = event.name ?? ""
-        self.total = event.total ?? 0
+        self.total = max(0, event.total ?? 0)
         self.count = event.count
-        self.done = event.type == "progress" ? event.done : nil
+        self.done = event.type == "progress" ? event.done.map { min(max(0, $0), max(0, event.total ?? 0)) } : nil
         self.speed = event.speed
         self.eta = event.eta
         if event.type == "received" { value = event.value }
     }
     var isFile: Bool { kind == "file" || kind == "image" || kind == "batch" }
+    // "progress" counts acknowledged bytes. Only finished/received proves delivery.
+    var verifying: Bool { isFile && total > 0 && done == total }
+    var fraction: Double? {
+        guard let done, total > 0 else { return nil }
+        return Double(done) / Double(total)
+    }
     var details: String {
         var parts = [String]()
         if !peer.isEmpty { parts.append(peer) }
@@ -109,10 +115,10 @@ struct Transfer: Identifiable {
         } else {
             parts.append(totalLabel)
         }
-        if let speed, speed > 0 {
+        if !verifying, let speed, speed > 0 {
             parts.append(ByteCountFormatter.string(fromByteCount: speed, countStyle: .file) + "/с")
         }
-        if let eta, eta > 0 {
+        if !verifying, let eta, eta > 0 {
             parts.append(String(format: "осталось %lld:%02lld", eta / 60, eta % 60))
         }
         return parts.joined(separator: " · ")
@@ -124,10 +130,33 @@ struct Transfer: Identifiable {
     }
 }
 
+// Retain the result separately from the transient status bar. No message bodies,
+// source paths or commands are needed to distinguish concurrent sends.
+struct SendResult: Identifiable {
+    let id, label, peer: String
+    let error: String?
+    init(_ item: Transfer, message: String?) {
+        id = item.id
+        label = item.label
+        peer = item.peer
+        switch message {
+        case nil, "": error = nil
+        case "context canceled": error = "Отправка прервана"
+        case "context deadline exceeded", "expired": error = "Время ожидания истекло"
+        case "untrusted peer": error = "Проверьте доверие к устройству"
+        case "rejected": error = "Получатель отклонил запрос"
+        case "invalid or changed file": error = "Проверьте, доступен ли исходный файл"
+        default: error = "Доставка не подтверждена"
+        }
+    }
+}
+
 struct Inbox {
     var pending = [Transfer]()
     var history = [Transfer]()
     var outgoing = [Transfer]()
+    var results = [SendResult]()
+    var verifying: Bool { outgoing.contains { $0.verifying } || pending.contains { $0.verifying } }
     var progress: Double? {
         let bytes = outgoing.reduce(0.0) { $0 + Double($1.total) }
         guard bytes > 0 else { return nil }
@@ -138,13 +167,21 @@ struct Inbox {
         if event.outgoing == true {
             guard let id = event.id else { return }
             if event.type == "finished" {
-                outgoing.removeAll { $0.id == id }
+                guard let index = outgoing.firstIndex(where: { $0.id == id }) else { return }
+                let item = outgoing.remove(at: index)
+                results.insert(SendResult(item, message: event.message), at: 0)
+                if results.count > 16 { results.removeLast() }
             } else if event.type == "started" || event.type == "progress" {
                 var transfer = event
-                transfer.kind = event.kind ?? "file"
-                transfer.peer = event.peer ?? ""
+                let index = outgoing.firstIndex { $0.id == id }
+                let previous = index.map { outgoing[$0] }
+                transfer.kind = event.kind ?? previous?.kind ?? "file"
+                transfer.peer = event.peer ?? previous?.peer ?? ""
+                transfer.name = event.name ?? previous?.name
+                transfer.total = event.total ?? previous?.total
+                transfer.count = event.count ?? previous?.count
                 if let item = Transfer(transfer) {
-                    if let index = outgoing.firstIndex(where: { $0.id == id }) {
+                    if let index {
                         outgoing[index] = item
                     } else { outgoing.append(item) }
                 }
@@ -158,7 +195,8 @@ struct Inbox {
         case "accepted", "progress":
             if let index = pending.firstIndex(where: { $0.id == id }) {
                 pending[index].accepted = true
-                pending[index].done = event.done
+                let total = pending[index].total
+                pending[index].done = event.done.map { min(max(0, $0), total) }
                 pending[index].speed = event.speed
                 pending[index].eta = event.eta
             }

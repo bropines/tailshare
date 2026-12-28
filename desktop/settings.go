@@ -3,17 +3,24 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/bropines/tailshare"
 )
 
 type settings struct {
-	Quota int64             `json:"quota"`
-	Rate  int64             `json:"rate"`
-	Apps  map[string]string `json:"apps,omitempty"`
+	Quota   int64             `json:"quota"`
+	Rate    int64             `json:"rate"`
+	Streams int               `json:"streams,omitempty"`
+	Apps    map[string]string `json:"apps,omitempty"`
 }
 
 func (s settings) validate() error {
+	if s.Streams < 0 || s.Streams > tailshare.StreamLimit {
+		return fmt.Errorf("Укажите максимум от 1 до %d потоков или 0 для автоподбора", tailshare.StreamLimit)
+	}
 	if s.Quota < 1<<20 || s.Quota > 8<<40 || s.Rate < 0 || s.Rate > 1<<40 || (s.Rate != 0 && s.Rate < 64<<10) {
 		return errors.New("Квота от 1 МиБ до 8 ТиБ, скорость от 64 КиБ/с до 1 ТиБ/с или 0 без ограничения")
 	}

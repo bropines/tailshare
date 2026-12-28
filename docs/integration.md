@@ -4,12 +4,14 @@ SDK импортируется как `github.com/bropines/tailshare`. Паке�
 
 ## Зависимость
 
+С `appctr` проверена версия P6 `v0.0.0-20261228071719-23632125682e`. Для проверки опубликованной зависимости отключите локальное рабочее пространство переменной `GOWORK=off` и убедитесь, что в go.mod отсутствует локальный replace для TailShare.
+
 При локальной разработке расположите оба проекта рядом. В `tailsocks/appctr` выполните
 
 ```sh
 go mod edit -require=github.com/bropines/tailshare@v0.0.0
 go mod edit -replace=github.com/bropines/tailshare=../../tailshare
-go test ./... -run 'Share'
+go test -ldflags=-checklinkname=0 -run Share .
 ```
 
 Для независимой сборки укажите проверенный полный SHA коммита TailShare в REV. Выполните в том же модуле и проверьте изменения go.mod и go.sum перед фиксацией.
@@ -18,7 +20,7 @@ go test ./... -run 'Share'
 go mod edit -dropreplace=github.com/bropines/tailshare
 go get "github.com/bropines/tailshare@${REV:?set REV to a reviewed commit}"
 go list -m github.com/bropines/tailshare
-go test ./... -run 'Share'
+go test -ldflags=-checklinkname=0 -run Share .
 ```
 
 Пересоберите AAR и затем APK. Изменение Go-файлов без обновления AAR не обновит ядро в приложении.
@@ -28,7 +30,7 @@ go test ./... -run 'Share'
 1. В `appctr/run.go` привяжите запуск к жизненному циклу текущего демона. В `appctr/tailshare.go` функции shareStart, shareSwitch, shareBackendChanged и shareRelease управляют сессией. Сверяйте StableNodeID, состояние Running, режим без TUN и явное включение обмена. При смене профиля закрывайте старую сессию вместе с listener и контекстом.
 2. Создайте сертификат и хранилище в приватной области no-backup текущего профиля и узла. Используйте подтверждённые отпечатки только для соответствующего ID. После изменения доверия пересоздайте сессию. Не передавайте ключ в Kotlin.
 3. В `appctr/tailshare_transport.go` исходящий dial разрешает ID через LocalAPI и обращается к TCP 28116 через SOCKS демона на loopback. При ошибке SOCKS завершайте операцию. Для входящих соединений нужен маршрут от userspace-стека демона на 127.0.0.1:28116. В identify проверяйте исходный узел через loopbackCaller и LocalAPI. Адрес 127.0.0.1 сам по себе ничего не говорит об отправителе. Проверьте конфликты порта, разрешения tailnet и строгий режим.
-4. В `appctr/tailshare.go` передайте Dial, Identify, Pin, Event и ReceiveDir в Config. MaxStreams задаёт верхний предел на направление для каждого Engine. Для LAN используется отдельная сессия с отдельным доверием в `tailshare_lan.go`. Правила квоты и скорости находятся в `tailshare_limits.go`.
+4. В `appctr/tailshare.go` передайте Dial, Identify, Pin, Event и ReceiveDir в Config. Для повторного использования соединений укажите ValidateReuse. Сравните текущий адрес пира с тем, на который SOCKS открывал соединение, и проверьте активный профиль перед каждым блоком. MaxStreams задаёт верхний предел на направление для каждого Engine. Для LAN используется отдельная сессия с отдельным доверием в `tailshare_lan.go`. Правила квоты и скорости находятся в `tailshare_limits.go`.
 5. Свяжите SetShareDelegate с Kotlin через короткий обработчик событий и очередь. Обновляйте состояние через ShareStateJSON. Для проверки используйте ShareProbe. Решение пользователя передавайте через ShareAccept или ShareReject с ID предложения. Содержимое открывайте только по отдельному действию.
 6. В Kotlin см. `core/TailShare.kt`, `TailSharePair.kt`, `TailShareFiles.kt`, `TailShareFolder.kt` и `TailscaledService.kt`. В UI точки входа находятся в SettingsSharing, PeerDetailsPage и TailShareActivity. Для SAF подготовьте неизменяемый снимок. Передайте UUID и метаданные через `appctr/tailshare_files.go`. Учитывайте место и для снимка, и для сохранённой копии. Привяжите отмену к заданию и профилю.
 

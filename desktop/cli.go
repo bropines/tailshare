@@ -18,7 +18,18 @@ import (
 	"github.com/bropines/tailshare/lan"
 )
 
+func isCLICommand(name string) bool {
+	switch name {
+	case "send", "receive", "probe", "peers", "whoami", "listen", "stdio", "lan", "lan-addresses":
+		return true
+	}
+	return false
+}
+
 const programHelp = `Usage:
+  tailshare --version
+  tailshare whoami [--lan PRIVATE_IP] [--qr NEW.png]
+  tailshare peers [--lan PRIVATE_IP]
   tailshare send --peer ID [options] text TEXT | link URL | file PATH...
   tailshare send --peer ID [options] text - | link - | file -
   tailshare receive --peer ID --accept --kind text|link|file|image|batch [options]
@@ -27,12 +38,14 @@ const programHelp = `Usage:
   tailshare listen                interactive console
   tailshare lan-addresses | lan PRIVATE_IP
 
-All one-shot commands require an existing verified pin. Flags precede the kind.
+Send, receive and probe require an existing verified pin. Flags precede the kind.
   --lan PRIVATE_IP     select an explicit LAN profile instead of Tailscale
   --timeout 30m        network transfer and offer deadline (Go duration)
+  --progress           stream file progress as JSON lines on stderr (send/receive)
   --streams N          maximum parallel file streams, 1..32
   --name NAME          display name for file - (stdin.bin by default)
   --max-bytes N        upper bound on one accepted object
+  --output PATH        receive a copy at a new path (file/image/batch), keep inbox
   --stdout             receive only, write raw payload instead of JSON (no batches)
 
 A dash reads stdin. Binary input is staged privately until the send finishes.
@@ -41,12 +54,12 @@ The default result is one JSON record on stdout. Errors go to stderr.`
 var errUsage = errors.New("invalid arguments")
 
 type cliOptions struct {
-	command, id, ip, kind, name string
-	values                      []string
-	streams                     int
-	accept, raw                 bool
-	maxBytes                    int64
-	timeout                     time.Duration
+	command, id, ip, kind, name, output string
+	values                              []string
+	streams                             int
+	accept, raw, progress               bool
+	maxBytes                            int64
+	timeout                             time.Duration
 }
 
 func parseCLI(command string, args []string) (cliOptions, error) {
@@ -57,11 +70,13 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 	fs.StringVar(&o.ip, "lan", "", "")
 	fs.DurationVar(&o.timeout, "timeout", 30*time.Minute, "")
 	if command != "probe" {
+		fs.BoolVar(&o.progress, "progress", false, "")
 		fs.IntVar(&o.streams, "streams", 0, "")
 	}
 	if command == "receive" {
 		fs.StringVar(&o.kind, "kind", "", "")
 		fs.BoolVar(&o.accept, "accept", false, "")
+		fs.StringVar(&o.output, "output", "", "")
 		fs.BoolVar(&o.raw, "stdout", false, "")
 		fs.Int64Var(&o.maxBytes, "max-bytes", 1<<40, "")
 	}
@@ -101,6 +116,9 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 			return o, errUsage
 		}
 	case "receive":
+		if explicit["output"] && (o.raw || strings.TrimSpace(o.output) == "" || o.kind == "text" || o.kind == "link") {
+			return o, errUsage
+		}
 		if fs.NArg() != 0 || !o.accept || o.maxBytes < 0 || o.maxBytes > 1<<40 {
 			return o, errUsage
 		}
@@ -201,6 +219,9 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 	if err != nil {
 		return err
 	}
+	if o.streams == 0 {
+		o.streams = prefs.Streams
+	}
 	cfg := tailshare.Config{Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: o.streams, MarkFile: markDownload,
 		Event: func(tailshare.Event) {},
 		Pin: func(id string) string {
@@ -215,11 +236,30 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 			return pin
 		},
 	}
+	if o.progress {
+		report, finish := progressSink(diag)
+		defer finish()
+		cfg.Event = report
+	}
 	if a != nil {
 		cfg.Identify, cfg.Dial = a.Identify, a.Dial
 		cfg.ValidateReuse = a.ValidateReuse
 	}
 	if o.command == "receive" {
+		if o.output != "" {
+			o.output, err = filepath.Abs(o.output)
+			if err != nil {
+				return err
+			}
+			if _, err := os.Lstat(o.output); err == nil {
+				return fmt.Errorf("%s: %w", o.output, os.ErrExist)
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+			if st, err := os.Stat(filepath.Dir(o.output)); err != nil || !st.IsDir() {
+				return errors.New("output parent must be an existing directory")
+			}
+		}
 		cfg.ReceiveDir = filepath.Join(dir, "inbox")
 		if err := os.MkdirAll(cfg.ReceiveDir, 0700); err != nil {
 			return err
@@ -349,8 +389,12 @@ func (o cliOptions) receive(parent context.Context, cfg tailshare.Config, n netw
 			}
 		}
 	}
+	report := cfg.Event
 	cfg.Event = func(ev tailshare.Event) {
 		if ev.Type == "progress" {
+			if report != nil {
+				report(ev)
+			}
 			return
 		}
 		select {
@@ -367,7 +411,11 @@ func (o cliOptions) receive(parent context.Context, cfg tailshare.Config, n netw
 	defer e.Close()
 	stopped := make(chan error, 1)
 	go func() { stopped <- e.Serve(l) }()
-	fmt.Fprintln(diag, "TailShare: listening")
+	if o.progress {
+		fmt.Fprintln(diag, `{"type":"listening"}`)
+	} else {
+		fmt.Fprintln(diag, "TailShare: listening")
+	}
 	var accepted string
 	for {
 		select {
@@ -411,6 +459,18 @@ func (o cliOptions) receive(parent context.Context, cfg tailshare.Config, n netw
 				return parent.Err()
 			}
 			e.Close()
+			if o.output != "" {
+				save := export
+				if ev.Kind == "batch" {
+					save = exportBatch
+				}
+				if err := save(ev.Path, o.output); err != nil {
+					return fmt.Errorf("delivery complete, retained %q, export failed: %w", ev.Path, err)
+				}
+				data := eventMessage(ev)
+				data["path"], data["mime"], data["output"] = ev.Path, ev.MIME, o.output
+				return json.NewEncoder(out).Encode(data)
+			}
 			return emitReceived(out, ev, o.raw)
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -114,6 +115,7 @@ func startSession(ctx context.Context, api localAPI, ip string, listen func(stri
 	cfg.MarkFile = markDownload
 	cfg.MaxInboxBytes = s.prefs.Quota
 	cfg.BytesPerSecond = s.prefs.Rate
+	cfg.MaxStreams = s.prefs.Streams
 	cfg.ReceiveDir = s.inbox
 	cfg.Pin = s.pins.get
 	cfg.Event = func(e tailshare.Event) {
@@ -242,6 +244,25 @@ func (b *guiInbox) update(e tailshare.Event) {
 			}
 		}
 	}
+}
+
+// CLI settings can contain exact byte counts. Editing only the stream cap
+// must not silently round those values down to whole MiB or KiB.
+func parseGUILimits(prefs settings, quotaText, rateText, streamsText string) (settings, error) {
+	quota, e1 := strconv.ParseUint(quotaText, 10, 24)
+	rate, e2 := strconv.ParseUint(rateText, 10, 31)
+	streams, e3 := strconv.ParseUint(streamsText, 10, 8)
+	if e1 != nil || e2 != nil || e3 != nil {
+		return settings{}, errors.New("Введите целые числа в пределах указанных значений")
+	}
+	if int64(quota) != prefs.Quota>>20 {
+		prefs.Quota = int64(quota) << 20
+	}
+	if int64(rate) != prefs.Rate>>10 {
+		prefs.Rate = int64(rate) << 10
+	}
+	prefs.Streams = int(streams)
+	return prefs, prefs.validate()
 }
 
 func humanSize(n int64) string {

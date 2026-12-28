@@ -411,9 +411,13 @@ func (c *canvas) inboxPage(x, w int32) {
 		if e.Path != "" {
 			c.label(x+25, y+148, w-50, 28, 15, muted, "Сохранено в папке входящих под локальным именем")
 			c.mono(x+25, y+182, w-50, 28, ink, filepath.Base(e.Path))
-			c.button(x+24, y+h-72, 202, 45, "export"+e.ID, "\ue74e", "Сохранить копию", sea, white, func() { c.save(e) })
-			c.button(x+237, y+h-72, 207, 45, "folder"+e.ID, "\ue8b7", "Папка входящих", fog, ink, func() {
+			col := min(int32(210), (w-68)/3)
+			c.button(x+24, y+h-72, col, 45, "export"+e.ID, "\ue74e", "Сохранить копию", sea, white, func() { c.save(e) })
+			c.button(x+34+col, y+h-72, col, 45, "folder"+e.ID, "\ue8b7", "Папка входящих", fog, ink, func() {
 				win.ShellExecute(c.h, wide("open"), wide(c.session.inbox), nil, nil, win.SW_SHOW)
+			})
+			c.button(x+44+2*col, y+h-72, col, 45, "copyPath"+e.ID, "\ue8c8", "Копировать путь", fog, ink, func() {
+				c.note("Путь скопирован", writeClip(e.Path))
 			})
 		} else {
 			t := e.Text + e.URL
@@ -445,14 +449,22 @@ func (c *canvas) inboxPage(x, w int32) {
 func (c *canvas) settingsPage(x, w int32) {
 	c.heading(x, w, "Ограничения", "Настройки текущей сети применяются после переподключения.")
 	y := int32(181)
-	c.box(x, y, w, 302, 16, white)
-	c.bold(x+20, y+18, w-235, 32, 17, ink, "Квота входящих, МиБ")
-	c.label(x+20, y+50, w-235, 27, 14, muted, "От 1 МиБ до 8 ТиБ, включая частичные файлы")
-	c.field(c.quota, x+w-184, y+24, 164, 45)
-	c.box(x+20, y+96, w-40, 1, 0, line)
-	c.bold(x+20, y+116, w-235, 32, 17, ink, "Скорость отдачи, КиБ/с")
-	c.label(x+20, y+148, w-235, 27, 14, muted, "От 64 КиБ/с или 0 без ограничения")
-	c.field(c.rate, x+w-184, y+122, 164, 45)
-	c.button(x+20, y+230, 242, 46, "saveLimits", "", "Сохранить и подключиться", sea, white, c.saveSettings)
-	c.button(x+276, y+230, 110, 46, "backNetwork", "", "Назад", fog, ink, func() { c.nav(pageNetwork) })
+	c.box(x, y, w, 344, 16, white)
+	row := func(dy int32, h win.HWND, title, hint string) {
+		c.bold(x+20, y+dy, w-225, 28, 17, ink, title)
+		c.label(x+20, y+dy+28, w-225, 25, 14, muted, hint)
+		c.field(h, x+w-184, y+dy+4, 164, 45)
+	}
+	row(12, c.quota, "Квота входящих, МиБ", "От 1 МиБ до 8 ТиБ, включая частичные файлы")
+	c.box(x+20, y+78, w-40, 1, 0, line)
+	row(91, c.rate, "Скорость отдачи, КиБ/с", "От 64 КиБ/с или 0 без ограничения")
+	c.box(x+20, y+157, w-40, 1, 0, line)
+	row(170, c.streams, "Максимум потоков", fmt.Sprintf("От 1 до %d на каждое направление. 0 — авто", tailshare.StreamLimit))
+	if c.limitError != "" {
+		c.label(x+20, y+234, w-40, 28, 14, red, c.limitError)
+	} else {
+		c.label(x+20, y+234, w-40, 28, 14, muted, "Число потоков меняется по ходу передачи в пределах лимита.")
+	}
+	c.button(x+20, y+277, 242, 46, "saveLimits", "", "Сохранить и подключиться", sea, white, c.saveSettings)
+	c.button(x+276, y+277, 110, 46, "backNetwork", "", "Назад", fog, ink, func() { c.nav(pageNetwork) })
 }

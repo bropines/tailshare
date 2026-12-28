@@ -33,7 +33,7 @@ func (g *desktopWindow) applyTheme() {
 		enabled = 1
 		theme = "DarkMode_Explorer"
 	}
-	for _, h := range []win.HWND{g.edit, g.key, g.addr, g.quota, g.rate} {
+	for _, h := range g.editControls() {
 		win.SetWindowTheme(h, wide(theme), nil)
 		win.InvalidateRect(h, nil, true)
 	}

@@ -162,6 +162,10 @@ final class Model: ObservableObject {
             }
         default:
             inbox.update(event)
+            if event.type == "received" {
+                failed = false
+                note = "Получено во входящих"
+            }
             if event.type == "failed" {
                 failed = true
                 note = "Не удалось завершить приём."

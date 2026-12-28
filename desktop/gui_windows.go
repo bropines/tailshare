@@ -38,7 +38,9 @@ type desktopWindow struct {
 	cancel                              context.CancelFunc
 	callbacks                           chan func()
 	workers                             sync.WaitGroup
-	edit, key, addr, quota, rate        win.HWND
+	edit, key, addr                     win.HWND
+	quota, rate, streams                win.HWND
+	limitError                          string
 	editPos                             map[win.HWND]win.RECT
 	editShown                           map[win.HWND]bool
 	fonts                               map[fontKey]win.HFONT
@@ -203,6 +205,11 @@ func (g *desktopWindow) at(l uintptr) windowAction {
 	}
 	return windowAction{}
 }
+
+// Shared order for Tab navigation, visibility, DPI and theme changes.
+func (g *desktopWindow) editControls() [6]win.HWND {
+	return [6]win.HWND{g.edit, g.addr, g.key, g.quota, g.rate, g.streams}
+}
 func (g *desktopWindow) keyboard(msg win.MSG) bool {
 	if msg.Message != win.WM_KEYDOWN || g.modal {
 		return false
@@ -211,7 +218,7 @@ func (g *desktopWindow) keyboard(msg win.MSG) bool {
 	case win.VK_TAB:
 		var order []windowAction
 		order = append(order, g.actions...)
-		for _, e := range []win.HWND{g.edit, g.addr, g.key, g.quota, g.rate} {
+		for _, e := range g.editControls() {
 			if !g.editShown[e] {
 				continue
 			}
@@ -233,7 +240,7 @@ func (g *desktopWindow) keyboard(msg win.MSG) bool {
 		a := order[(i+step+len(order))%len(order)]
 		win.SetFocus(g.h)
 		g.focus = a.key
-		for _, e := range []win.HWND{g.edit, g.addr, g.key, g.quota, g.rate} {
+		for _, e := range g.editControls() {
 			if a.key == fmt.Sprint(e) {
 				a.run()
 			}
@@ -426,7 +433,8 @@ func windowsDesktop() {
 	g.addr = g.createEdit(win.ES_AUTOHSCROLL, 132)
 	g.quota = g.createEdit(win.ES_NUMBER, 8)
 	g.rate = g.createEdit(win.ES_NUMBER, 10)
-	if g.edit == 0 || g.key == 0 || g.addr == 0 || g.quota == 0 || g.rate == 0 {
+	g.streams = g.createEdit(win.ES_NUMBER, 10)
+	if g.edit == 0 || g.key == 0 || g.addr == 0 || g.quota == 0 || g.rate == 0 || g.streams == 0 {
 		win.DestroyWindow(g.h)
 		return
 	}

@@ -28,7 +28,7 @@ func TestOneShotArguments(t *testing.T) {
 	for _, line := range []string{
 		"send text -", "send --peer phone text a b", "send --peer phone file - path", "send --peer phone --name ../file file -", "send --peer phone --name foo text x", "send --peer phone --streams 33 file a", "send --peer phone --streams 0 file a",
 		"receive --peer phone --kind text", "receive --accept --kind text", "receive --accept --peer phone", "receive --peer phone --accept --kind batch --stdout", "receive --peer phone --accept --kind text --max-bytes -1", "receive --peer phone --accept --kind text --timeout 0s",
-		"probe --peer phone --accept", "probe --peer phone extra", "send --peer phone --lan= text hi",
+		"receive --peer phone --accept --kind text --output no", "receive --peer phone --accept --kind file --stdout --output no", "receive --peer phone --accept --kind image --output=", "probe --peer phone --accept", "probe --peer phone extra", "send --peer phone --lan= text hi",
 	} {
 		args := strings.Fields(line)
 		if _, err := parseCLI(args[0], args[1:]); exitCode(err) != 2 {

@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,7 +36,7 @@ const help = `Commands:
   clipboard-image <peer-id>       (Windows PNG or bitmap)
   folder <peer-id> <directory>     (direct directory transfer)
   zip <peer-id> <directory>        (legacy archive up to 2 GiB)
-  settings [<quota-bytes> <upload-bytes/s>]  (restart to apply)
+  settings [<quota-bytes> <upload-bytes/s> [<streams>]]  (restart to apply)
   file <peer-id> <path> [<path> ...]    (double quote paths with spaces)
   copy <received-id>
   save <received-id> <new-path>
@@ -57,9 +58,31 @@ func main() {
 	defer stop()
 	var err error
 	switch {
+	case len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "version"):
+		revision := "dev"
+		if info, ok := debug.ReadBuildInfo(); ok {
+			if info.Main.Version != "" && info.Main.Version != "(devel)" {
+				revision = info.Main.Version
+			}
+			for _, s := range info.Settings {
+				if s.Key == "vcs.revision" && len(s.Value) >= 12 {
+					revision = s.Value[:12]
+				}
+				if s.Key == "vcs.modified" && s.Value == "true" {
+					revision += "-dirty"
+				}
+			}
+		}
+		fmt.Printf("TailShare %s (%s/%s, %s)\n", revision, runtime.GOOS, runtime.GOARCH, runtime.Version())
+		return
 	case len(os.Args) == 2 && (os.Args[1] == "--help" || os.Args[1] == "help" || os.Args[1] == "-h"):
 		fmt.Println(programHelp)
 		return
+	case len(os.Args) == 3 && (os.Args[2] == "--help" || os.Args[2] == "-h") && isCLICommand(os.Args[1]):
+		fmt.Println(programHelp)
+		return
+	case len(os.Args) > 1 && (os.Args[1] == "peers" || os.Args[1] == "whoami"):
+		err = inspectProfile(ctx, &local.Client{}, os.Args[1], os.Args[2:], os.Stdout)
 	case len(os.Args) > 1 && (os.Args[1] == "send" || os.Args[1] == "receive" || os.Args[1] == "probe"):
 		err = oneShot(ctx, &local.Client{}, os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	case len(os.Args) == 2 && (os.Args[1] == "ui" || os.Args[1] == "stdio"):
@@ -205,7 +228,7 @@ func runConsole(ctx context.Context, n network, a *lan.Adapter, selfID, host str
 	}
 	events := make(chan tailshare.Event, 128)
 	listener, engine, err := listenAndOpen(n, a, net.Listen, tailshare.Config{
-		MarkFile: markDownload, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, ReceiveDir: inbox, Certificate: cert, Identify: identify, Dial: dial, Pin: pins.get,
+		MarkFile: markDownload, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: prefs.Streams, ReceiveDir: inbox, Certificate: cert, Identify: identify, Dial: dial, Pin: pins.get,
 		Event: func(e tailshare.Event) {
 			if e.Type == "progress" && len(events) > 32 {
 				return
@@ -292,12 +315,12 @@ func (c *console) command(ctx context.Context, args []string) (bool, error) {
 		c.cancelAll()
 		return false, nil
 	}
-	if cmd == "settings" && (len(args) == 1 || len(args) == 3) {
+	if cmd == "settings" && (len(args) == 1 || len(args) == 3 || len(args) == 4) {
 		prefs, err := loadSettings(c.dir)
 		if err != nil {
 			return false, err
 		}
-		if len(args) == 3 {
+		if len(args) >= 3 {
 			prefs.Quota, err = strconv.ParseInt(args[1], 10, 64)
 			if err != nil {
 				return false, err
@@ -306,12 +329,18 @@ func (c *console) command(ctx context.Context, args []string) (bool, error) {
 			if err != nil {
 				return false, err
 			}
+			if len(args) == 4 {
+				prefs.Streams, err = strconv.Atoi(args[3])
+				if err != nil {
+					return false, err
+				}
+			}
 			if err = prefs.save(c.dir); err != nil {
 				return false, err
 			}
 			fmt.Fprintln(c.out, "Saved. Restart to apply.")
 		}
-		fmt.Fprintf(c.out, "Configured inbox quota %d bytes; upload %d bytes/s (0 = unlimited).\n", prefs.Quota, prefs.Rate)
+		fmt.Fprintf(c.out, "Configured inbox quota %d bytes, upload %d bytes/s (0 = unlimited), streams %d (0 = auto).\n", prefs.Quota, prefs.Rate, prefs.Streams)
 		return false, nil
 	}
 	if cmd == "quit" {

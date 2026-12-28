@@ -172,7 +172,7 @@ func (c *canvas) field(h win.HWND, x, y, w, height int32) {
 	c.edits[h] = c.rect(x+11, y+10, w-22, height-20)
 }
 func (c *canvas) place() {
-	for _, h := range []win.HWND{c.edit, c.key, c.addr, c.quota, c.rate} {
+	for _, h := range c.editControls() {
 		r, show := c.edits[h]
 		if show && c.editPos[h] != r {
 			c.editPos[h] = r
@@ -205,7 +205,7 @@ func (g *desktopWindow) paint() {
 	// Preserve the entire layout on short displays at high scaling.
 	scale := max(1, min(int32(win.GetDpiForWindow(g.h)), r.Right*96/938, r.Bottom*96/612))
 	if scale != g.scale {
-		for _, e := range []win.HWND{g.edit, g.key, g.addr, g.quota, g.rate} {
+		for _, e := range g.editControls() {
 			win.SendMessage(e, win.WM_SETFONT, 0, 0)
 		}
 		g.dropFonts()

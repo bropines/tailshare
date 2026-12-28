@@ -36,6 +36,46 @@ inbox.update(decode(#"{"type":"finished","id":"y","outgoing":true,"message":"Int
 precondition(inbox.outgoing.count == 1 && inbox.progress == 0.5)
 inbox.update(decode(#"{"type":"finished","id":"x","outgoing":true}"#))
 precondition(inbox.outgoing.isEmpty && inbox.progress == nil)
+precondition(inbox.results.map(\.id) == ["x", "y"])
+precondition(inbox.results[0].error == nil && inbox.results[0].peer == "demo")
+precondition(inbox.results[1].error != nil)
+
+// All bytes acknowledged is still an active job. Don't keep displaying stale ETA or speed.
+var jobs = Inbox()
+jobs.update(decode(#"{"type":"started","id":"a","outgoing":true,"peer":"desk","kind":"file","name":"video.mov"}"#))
+jobs.update(decode(#"{"type":"progress","id":"a","outgoing":true,"done":10737572561,"total":10737572561,"speed":30000000,"eta":1}"#))
+precondition(jobs.verifying && jobs.results.isEmpty && jobs.progress == 1)
+let waiting = jobs.outgoing[0]
+precondition(waiting.verifying && waiting.label == "video.mov" && waiting.peer == "desk")
+precondition(!waiting.details.contains("осталось") && !waiting.details.contains("/с"))
+jobs.update(decode(#"{"type":"started","id":"b","outgoing":true,"peer":"phone","kind":"link"}"#))
+jobs.update(decode(#"{"type":"finished","id":"b","outgoing":true,"message":""}"#))
+precondition(jobs.verifying && jobs.results.count == 1 && jobs.results[0].error == nil)
+jobs.update(decode(#"{"type":"finished","id":"a","outgoing":true,"message":"rejected"}"#))
+jobs.update(decode(#"{"type":"finished","id":"a","outgoing":true,"message":""}"#))
+precondition(!jobs.verifying && jobs.results.map(\.id) == ["a","b"])
+precondition(jobs.results[0].label == "video.mov" && jobs.results[0].error == "Получатель отклонил запрос")
+
+jobs.update(decode(#"{"type":"offer","id":"t","kind":"batch","peer":"phone","total":10}"#))
+jobs.update(decode(#"{"type":"progress","id":"t","done":0}"#))
+precondition(!jobs.verifying && jobs.pending[0].fraction == 0)
+jobs.update(decode(#"{"type":"progress","id":"t","done":10}"#))
+precondition(jobs.verifying && jobs.history.isEmpty)
+jobs.update(decode(#"{"type":"failed","id":"t"}"#))
+precondition(!jobs.verifying && jobs.history.isEmpty)
+jobs.update(decode(#"{"type":"offer","id":"zero","kind":"file","peer":"phone","total":0}"#))
+jobs.update(decode(#"{"type":"progress","id":"zero","done":0}"#))
+precondition(!jobs.verifying && jobs.pending[0].fraction == nil)
+jobs.update(decode(#"{"type":"received","id":"zero","kind":"file","peer":"phone","total":0}"#))
+precondition(jobs.history.count == 1 && jobs.pending.isEmpty)
+for i in 1...20 {
+    let id = String(i)
+    jobs.update(Message(type: "started", id: id, peer: "p", kind: "text", outgoing: true))
+    jobs.update(Message(type: "finished", id: id, message: "/sensitive/path", outgoing: true))
+}
+precondition(jobs.results.count == 16 && jobs.results.first?.id == "20")
+precondition(jobs.results.first?.error == "Доставка не подтверждена")
+
 let files = try Command("files", id: "n1", paths: ["file a", "file b"]).line()
 let batch = try JSONSerialization.jsonObject(with: files) as! [String: Any]
 precondition((batch["paths"] as? [String]) == ["file a", "file b"])
