@@ -16,7 +16,8 @@ import (
 )
 
 type message struct {
-	Streams int `json:"streams,omitempty"`
+	Reuse   bool `json:"reuse,omitempty"`
+	Streams int  `json:"streams,omitempty"`
 	auth    string
 	Chunks  bool     `json:"chunks,omitempty"`
 	Entries manifest `json:"entries,omitempty"`
@@ -54,14 +55,13 @@ func readJSON(r io.Reader, n int64, max int64, m *message) error {
 	}
 	data := make([]byte, n)
 	_, err := io.ReadFull(r, data)
-	if err != nil || int64(len(data)) != n {
-		return ErrProtocol
+	if err != nil {
+		return err
 	}
 	return json.Unmarshal(data, m)
 }
 
-// Serve consumes a listener supplied by the host. One request per authenticated
-// connection keeps each offer and payload bound to a fresh identity lookup.
+// Serve consumes a listener supplied by the host. Only v2 chunk PUTs can share a connection.
 func (e *Engine) Serve(l net.Listener) error {
 	e.mu.Lock()
 	if e.ctx.Err() != nil {
@@ -111,7 +111,8 @@ func (e *Engine) handle(c net.Conn) {
 		return
 	}
 	lim := &io.LimitedReader{R: conn, N: 8192}
-	req, err := http.ReadRequest(bufio.NewReader(lim))
+	br := bufio.NewReader(lim)
+	req, err := http.ReadRequest(br)
 	if err != nil || req.Host != "tailshare" || len(req.TransferEncoding) > 0 || req.URL.RawQuery != "" {
 		return
 	}
@@ -121,7 +122,7 @@ func (e *Engine) handle(c net.Conn) {
 	lim.N = maxBody
 	state := "invalid"
 	var offset int64
-	var negotiated bool
+	var negotiated, reuse bool
 	var streams int
 	switch {
 	case req.Method == "GET" && req.RequestURI == hello && req.ContentLength == 0:
@@ -170,6 +171,7 @@ func (e *Engine) handle(c net.Conn) {
 								state = "busy"
 							} else {
 								negotiated = true
+								reuse = m.Reuse
 								streams = e.cfg.MaxStreams
 								offset = o.session.base
 							}
@@ -190,10 +192,8 @@ func (e *Engine) handle(c net.Conn) {
 			}
 		}
 	case req.Method == "PUT" && strings.HasPrefix(req.RequestURI, chunks):
-		if req.ContentLength > 0 && req.ContentLength <= chunkSize {
-			lim.N = req.ContentLength
-			state = e.receiveChunk(peer, strings.TrimPrefix(req.RequestURI, chunks), req.Body, req.ContentLength, c)
-		}
+		e.serveBlocks(c, conn, peer, lim, br, req)
+		return
 	case req.Method == "POST" && req.ContentLength == 0 && strings.HasPrefix(req.RequestURI, finish):
 		state = e.endSession(peer, strings.TrimPrefix(req.RequestURI, finish), false)
 	case req.Method == "POST" && req.ContentLength == 0 && strings.HasPrefix(req.RequestURI, abort):
@@ -214,7 +214,7 @@ func (e *Engine) handle(c net.Conn) {
 			state = "delivered"
 		}
 	}
-	data, _ := json.Marshal(message{Protocol: 1, Streams: streams, Chunks: negotiated, State: state, Offset: offset})
+	data, _ := json.Marshal(message{Protocol: 1, Streams: streams, Reuse: reuse, Chunks: negotiated, State: state, Offset: offset})
 	_, writeErr := fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(data), data)
 	if writeErr == nil && state == "delivered" && e.cfg.OnDelivered != nil {
 		e.cfg.OnDelivered(peer)
@@ -239,19 +239,48 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	defer cancel()
 	unhook := context.AfterFunc(e.ctx, cancel)
 	defer unhook()
-	c, err := e.cfg.Dial(ctx, peer)
-	if err != nil {
+	var pool *chunkPool
+	if body != nil && body.payload != nil {
+		pool, _ = parent.Value(chunkPoolKey{}).(*chunkPool)
+		if pool != nil && (peer != pool.peer || !strings.HasPrefix(path, chunks+pool.id+"/")) {
+			return ErrProtocol
+		}
+	}
+	ch := pool.take()
+	if ch == nil {
+		raw, err := e.cfg.Dial(ctx, peer)
+		if err != nil {
+			return err
+		}
+		ch = &channelConn{raw: raw, born: time.Now()}
+	}
+	c := ch.raw
+	interrupt := context.AfterFunc(parent, func() { c.Close() })
+	shutdown := context.AfterFunc(e.ctx, func() { c.Close() })
+	reusable := false
+	defer func() {
+		stopped := interrupt()
+		if shutdown() && stopped && reusable && result == nil && parent.Err() == nil && e.ctx.Err() == nil {
+			pool.put(ch)
+		} else {
+			c.Close()
+		}
+	}()
+	if err := c.SetDeadline(time.Now().Add(ioTimeout)); err != nil {
 		return err
 	}
-	defer c.Close()
-	interrupt := context.AfterFunc(parent, func() { c.Close() })
-	defer interrupt()
-	shutdown := context.AfterFunc(e.ctx, func() { c.Close() })
-	defer shutdown()
-	c.SetDeadline(time.Now().Add(ioTimeout))
-	conn, err := e.secure(ctx, c, peer, false)
-	if err != nil {
-		return err
+	if ch.tls == nil {
+		secured, err := e.secure(ctx, c, peer, false)
+		if err != nil {
+			return err
+		}
+		ch.tls = secured
+	} else if e.cfg.ValidateReuse == nil || e.cfg.ValidateReuse(ctx, peer, c) != nil {
+		return ErrUntrusted
+	}
+	conn := ch.tls
+	if !e.stillTrusted(conn, peer) {
+		return ErrUntrusted
 	}
 	if pin, ok := parent.Value(expectedPin{}).(string); ok && pin != digest(conn.ConnectionState().PeerCertificates[0].Raw) {
 		return ErrUntrusted
@@ -269,6 +298,9 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 		r = idleReader{body.payload, conn}
 		conn.SetDeadline(time.Now().Add(streamTimeout))
 	} else if body != nil {
+		if (path == offers || path == batchOffers) && body.Chunks {
+			body.Reuse = e.cfg.ValidateReuse != nil
+		}
 		data, err := json.Marshal(body)
 		if err != nil {
 			return err
@@ -291,7 +323,7 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 		req.ContentLength = body.Total
 		req.Header.Set("Content-Type", "application/octet-stream")
 	}
-	req.Close = true
+	req.Close = pool == nil
 	if err = req.Write(conn); err != nil {
 		return err
 	}
@@ -301,22 +333,42 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	if path == offers || path == batchOffers {
 		conn.SetReadDeadline(time.Now().Add(time.Minute + ioTimeout))
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, 8192)), req)
+	br := bufio.NewReader(io.LimitReader(conn, 8192))
+	resp, err := http.ReadResponse(br, req)
 	if err != nil {
 		return err
 	}
+	if len(resp.TransferEncoding) > 0 || resp.ContentLength < 1 || resp.ContentLength > 512 {
+		return ErrProtocol
+	}
 	defer resp.Body.Close()
 	var reply message
-	if resp.StatusCode != 200 || readJSON(resp.Body, resp.ContentLength, 512, &reply) != nil || reply.Protocol != 1 {
+	if decodeErr := readJSON(resp.Body, resp.ContentLength, 512, &reply); decodeErr != nil {
+		if pool != nil && (decodeErr == io.ErrUnexpectedEOF || decodeErr == io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
+		return ErrProtocol
+	}
+	if resp.StatusCode != 200 || reply.Protocol != 1 {
 		return ErrProtocol
 	}
 	switch reply.State {
 	case want:
+		if pool != nil && !resp.Close && resp.ProtoMajor == 1 && resp.ProtoMinor == 1 {
+			if br.Buffered() != 0 {
+				return ErrProtocol
+			}
+			if !e.stillTrusted(conn, peer) {
+				return ErrUntrusted
+			}
+			reusable = true
+		}
 		if path == offers || path == batchOffers {
 			if reply.Offset < 0 || reply.Offset > body.Total {
 				return ErrProtocol
 			}
 			body.Offset = reply.Offset
+			body.Reuse = body.Reuse && reply.Reuse && reply.Chunks
 			body.Chunks = reply.Chunks
 			if reply.Streams < 0 || reply.Streams > StreamLimit {
 				return ErrProtocol

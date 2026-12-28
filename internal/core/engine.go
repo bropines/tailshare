@@ -44,7 +44,7 @@ type offer struct {
 	timer     *time.Timer
 }
 type Engine struct {
-	uploads   chan struct{}
+	uploads   uploadSlots
 	receiving int
 	manifests chan struct{}
 	speed     governor
@@ -79,7 +79,7 @@ func New(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	return &Engine{uploads: make(chan struct{}, cfg.MaxStreams), manifests: make(chan struct{}, 2), completed: make(map[string]receipt), cfg: cfg, ctx: ctx, stop: stop, pending: make(map[string]*offer), seen: make(map[string]time.Time)}, nil
+	return &Engine{manifests: make(chan struct{}, 2), completed: make(map[string]receipt), cfg: cfg, ctx: ctx, stop: stop, pending: make(map[string]*offer), seen: make(map[string]time.Time)}, nil
 }
 
 // Close stops listening and cancels outstanding calls. The engine cannot restart.

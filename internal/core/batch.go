@@ -100,9 +100,10 @@ func validateBatch(list []entry, limit int64) (int64, error) {
 }
 
 type source struct {
-	item Item
-	info os.FileInfo
-	file *os.File // borrowed for SendOpenFile
+	item   Item
+	info   os.FileInfo
+	file   *os.File      // borrowed for SendOpenFile
+	hashes []blockDigest // immutable after the offer, single files only
 }
 
 func (s source) open() (*os.File, func(), error) {

@@ -94,6 +94,15 @@ func (a *Adapter) Dial(ctx context.Context, id string) (net.Conn, error) {
 	d := net.Dialer{Timeout: 8 * time.Second, LocalAddr: net.TCPAddrFromAddrPort(netip.AddrPortFrom(a.subnet.Addr(), 0))}
 	return d.DialContext(ctx, "tcp4", net.JoinHostPort(strings.TrimPrefix(id, "lan:"), strconv.Itoa(tailshare.Port)))
 }
+
+// ValidateReuse verifies that the current LAN still permits this peer.
+func (a *Adapter) ValidateReuse(ctx context.Context, id string, c net.Conn) error {
+	got, err := a.Identify(ctx, c)
+	if err != nil || got != id || !a.ValidPeer(id) {
+		return errAddress
+	}
+	return ctx.Err()
+}
 func (a *Adapter) Identify(ctx context.Context, c net.Conn) (string, error) {
 	remote, err := netip.ParseAddrPort(c.RemoteAddr().String())
 	if err != nil || !a.valid(remote.Addr()) {

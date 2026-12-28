@@ -247,7 +247,7 @@ func TestAggregateRate(t *testing.T) {
 	results := make(chan error, 2)
 	for range 2 {
 		go func() {
-			r := paced{ctx, e, bytes.NewReader(make([]byte, 64<<10)), false}
+			r := paced{ctx, e, bytes.NewReader(make([]byte, 64<<10)), nil}
 			_, err := io.Copy(io.Discard, r)
 			results <- err
 		}()

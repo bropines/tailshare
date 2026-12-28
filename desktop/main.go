@@ -151,6 +151,10 @@ func runLAN(ctx context.Context, ip string, in io.Reader, out io.Writer) error {
 // New recovers interrupted writes in the inbox. Claim the endpoint first so
 // a second desktop process cannot mistake active transfers for stale ones.
 func listenAndOpen(n network, a *lan.Adapter, listen func(string, string) (net.Listener, error), cfg tailshare.Config) (net.Listener, *tailshare.Engine, error) {
+	cfg.ValidateReuse = n.validateReuse
+	if a != nil {
+		cfg.ValidateReuse = a.ValidateReuse
+	}
 	var listener net.Listener
 	var err error
 	if a != nil {

@@ -23,6 +23,7 @@ type target struct {
 	status     []byte // 0 missing, 1 writing, 2 verified
 }
 type reception struct {
+	reuse   bool
 	prefix  int64
 	ctx     context.Context
 	ready   chan struct{}
@@ -48,7 +49,7 @@ func (s *reception) wake() {
 }
 func (e *Engine) startReception(o *offer) {
 	ctx, cancel := context.WithCancel(e.ctx)
-	s := &reception{ctx: ctx, ready: make(chan struct{}), batch: o.meta.Kind == "batch", signal: make(chan struct{}, 1), ev: o.event("progress")}
+	s := &reception{reuse: o.meta.Reuse, ctx: ctx, ready: make(chan struct{}), batch: o.meta.Kind == "batch", signal: make(chan struct{}, 1), ev: o.event("progress")}
 	o.session = s
 	o.abort = cancel
 	go e.runReception(o, s)
@@ -300,7 +301,7 @@ func (i idleReader) Read(b []byte) (int, error) {
 	return i.r.Read(b)
 }
 
-func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Conn) string {
+func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Conn, bound **reception) string {
 	args := strings.Split(path, "/")
 	if len(args) != 4 || len(args[3]) != 64 {
 		return "invalid"
@@ -315,10 +316,11 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	}
 	e.mu.Lock()
 	s := e.session(peer, args[0])
-	if s == nil || s.closed || s.commit || idx >= len(s.targets) || off < s.base || (off-s.base)%chunkSize != 0 {
+	if s == nil || (*bound != nil && s != *bound) || s.closed || s.commit || idx >= len(s.targets) || off < s.base || (off-s.base)%chunkSize != 0 {
 		e.mu.Unlock()
 		return "failed"
 	}
+	*bound = s
 	t := s.targets[idx]
 	k := (off - s.base) / chunkSize
 	if k >= int64(len(t.status)) || n != min(chunkSize, t.total-off) {
@@ -364,7 +366,7 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	e.receiving--
 	s.last = time.Now()
 	s.wake()
-	if err != nil || written != n || hex.EncodeToString(h.Sum(nil)) != args[3] || s.ctx.Err() != nil {
+	if e.session(peer, args[0]) != s || err != nil || written != n || hex.EncodeToString(h.Sum(nil)) != args[3] || s.ctx.Err() != nil {
 		if !duplicate {
 			t.status[k] = 0
 		}

@@ -32,6 +32,10 @@ type Config struct {
 	Identify func(context.Context, net.Conn) (string, error)
 	// Dial takes a stable peer ID. Resolve it and dial its current address on Port.
 	Dial func(context.Context, string) (net.Conn, error)
+	// ValidateReuse opts into outgoing connection reuse for one accepted v2 job.
+	// Recheck local profile and peer policy before every subsequent PUT.
+	// A nil hook keeps fresh connections. Never read or write the connection.
+	ValidateReuse func(context.Context, string, net.Conn) error
 	// Pin returns the trusted SHA256 leaf certificate digest in lowercase hex, or empty.
 	Pin func(peerID string) string
 	// Event must return promptly and must not call back into Engine synchronously.

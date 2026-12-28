@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -36,7 +35,7 @@ func TestBudget(t *testing.T) {
 	}
 }
 
-// Hold the final 32 requests at a barrier after TCP connect. No timing
+// Hold the final 32 chunk workers at a barrier while opening their inputs. No timing
 // assumptions about the host's network speed or Go's scheduler.
 func TestThirtyTwoStreams(t *testing.T) {
 	a, b := pair(t, 0, -1)
@@ -52,34 +51,31 @@ func TestThirtyTwoStreams(t *testing.T) {
 	for i := range 60 {
 		items = append(items, Item{Path: input, Name: fmt.Sprintf("%02d.txt", i)})
 	}
-	dial := a.cfg.Dial
+	var sending atomic.Bool
 	var attempts, held atomic.Int32
 	gate := make(chan struct{})
 	var once sync.Once
 	release := func() { once.Do(func() { close(gate) }) }
 	defer release()
-	a.cfg.Dial = func(ctx context.Context, id string) (net.Conn, error) {
-		c, err := dial(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		n := attempts.Add(1)
-		if n > 29 && n <= 61 {
-			if held.Add(1) == 32 {
-				release()
+	for i := range items {
+		items[i].Open = func() (*os.File, error) {
+			if sending.Load() && attempts.Add(1) > 28 {
+				if held.Add(1) == 32 {
+					release()
+				}
+				select {
+				case <-gate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
 			}
-			select {
-			case <-gate:
-			case <-ctx.Done():
-				c.Close()
-				return nil, ctx.Err()
-			}
+			return os.Open(input)
 		}
-		return c, nil
 	}
 	sent := make(chan error, 1)
 	go func() { sent <- a.SendBatch(ctx, "peer", items) }()
 	ev := b.next(t, "offer")
+	sending.Store(true)
 	if err := b.Accept(ev.ID); err != nil {
 		t.Fatal(err)
 	}

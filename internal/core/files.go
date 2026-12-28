@@ -220,24 +220,88 @@ func validFile(m message, limit int64) bool {
 
 func (e *Engine) fileHash(ctx context.Context, r io.Reader) (string, error) {
 	h := sha256.New()
+	if err := e.hashReader(ctx, r, h); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (e *Engine) hashReader(ctx context.Context, r io.Reader, dst io.Writer) error {
 	buf := buffers.Get().(*[128 << 10]byte)
 	defer releaseBuffer(buf)
 	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if e.ctx.Err() != nil {
+			return ErrClosed
+		}
+		n, err := r.Read(buf[:])
+		if _, writeErr := dst.Write(buf[:n]); writeErr != nil {
+			return writeErr
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+type blockDigest [sha256.Size]byte
+
+const maxBlockHashes = (1 << 20) / sha256.Size
+
+// Hash the same bytes for the offer and its aligned chunks. A 1 MiB index
+// covers the first 128 GiB. Never share it across offers or with the receiver.
+func (s *source) hashFile(ctx context.Context, e *Engine) (string, error) {
+	size := s.info.Size()
+	s.hashes = make([]blockDigest, min(maxBlockHashes, (size+chunkSize-1)/chunkSize))
+	whole := sha256.New()
+	input := &io.LimitedReader{R: s.file, N: size}
+	if size > chunkSize {
+		part := sha256.New()
+		both := io.MultiWriter(whole, part)
+		for i := range s.hashes {
+			part.Reset()
+			block := &io.LimitedReader{R: input, N: min(input.N, chunkSize)}
+			if err := e.hashReader(ctx, block, both); err != nil {
+				return "", err
+			}
+			if block.N != 0 {
+				return "", ErrFile
+			}
+			part.Sum(s.hashes[i][:0])
+		}
+	}
+	if input.N > 0 || size == 0 {
+		if err := e.hashReader(ctx, input, whole); err != nil {
+			return "", err
+		}
+		if input.N != 0 {
+			return "", ErrFile
+		}
+	}
+	if len(s.hashes) == 1 {
+		whole.Sum(s.hashes[0][:0])
+	}
+	return hex.EncodeToString(whole.Sum(nil)), nil
+}
+
+func (s source) blockHash(ctx context.Context, e *Engine, f *os.File, b block) (string, error) {
+	i := b.offset / chunkSize
+	if s.file == f && b.offset >= 0 && b.offset%chunkSize == 0 && i < int64(len(s.hashes)) &&
+		b.n == min(chunkSize, s.info.Size()-b.offset) {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		if e.ctx.Err() != nil {
 			return "", ErrClosed
 		}
-		n, err := r.Read(buf[:])
-		h.Write(buf[:n])
-		if err == io.EOF {
-			return hex.EncodeToString(h.Sum(nil)), nil
-		}
-		if err != nil {
-			return "", err
-		}
+		return hex.EncodeToString(s.hashes[i][:]), nil
 	}
+	return e.fileHash(ctx, io.NewSectionReader(f, b.offset, b.n))
 }
 
 // SendFile reads a regular file. Only its display name, size, media type and
@@ -289,7 +353,8 @@ func (e *Engine) SendOpenFile(ctx context.Context, peer string, f *os.File, name
 		return err
 	}
 	m := message{ID: id, Name: name, Kind: kind, MIME: media, Total: info.Size()}
-	m.SHA256, err = e.fileHash(ctx, io.LimitReader(f, m.Total))
+	src := source{file: f, info: info}
+	m.SHA256, err = src.hashFile(ctx, e)
 	if err != nil {
 		return err
 	}
@@ -308,7 +373,7 @@ func (e *Engine) SendOpenFile(ctx context.Context, peer string, f *os.File, name
 		return ErrFile
 	}
 	if m.Chunks {
-		return e.sendChunks(ctx, peer, m, []source{{file: f, info: info}}, []entry{{Name: name, MIME: media, Total: m.Total, SHA256: m.SHA256}})
+		return e.sendChunks(ctx, peer, m, []source{src}, []entry{{Name: name, MIME: media, Total: m.Total, SHA256: m.SHA256}})
 	}
 	return e.request(ctx, peer, "PUT", files+id, &m, "delivered", f)
 }
@@ -383,7 +448,7 @@ func (m *meter) Read(b []byte) (int, error) {
 func (e *Engine) uploadReader(ctx context.Context, c net.Conn, f *os.File, peer string, m message) io.Reader {
 	ev := Event{Type: "progress", Outgoing: true, Kind: m.Kind, PeerID: peer, ID: m.ID, Name: m.Name, MIME: m.MIME, Total: m.Total, Done: m.Offset}
 	ev.Tag, _ = ctx.Value(tagKey{}).(string)
-	return &meter{r: paced{ctx, e, io.LimitReader(f, m.Total-m.Offset), m.Total <= 256<<10}, conn: c, emit: func(p Event) {
+	return &meter{r: paced{ctx, e, io.LimitReader(f, m.Total-m.Offset), nil}, conn: c, emit: func(p Event) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if e.ctx.Err() == nil {

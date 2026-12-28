@@ -201,7 +201,7 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 	if err != nil {
 		return err
 	}
-	cfg := tailshare.Config{Certificate: cert, Identify: n.identify, Dial: n.dial, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: o.streams, MarkFile: markDownload,
+	cfg := tailshare.Config{Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: o.streams, MarkFile: markDownload,
 		Event: func(tailshare.Event) {},
 		Pin: func(id string) string {
 			if id != o.id {
@@ -217,6 +217,7 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 	}
 	if a != nil {
 		cfg.Identify, cfg.Dial = a.Identify, a.Dial
+		cfg.ValidateReuse = a.ValidateReuse
 	}
 	if o.command == "receive" {
 		cfg.ReceiveDir = filepath.Join(dir, "inbox")

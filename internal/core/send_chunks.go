@@ -6,16 +6,14 @@ import (
 	"fmt"
 	"io"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
 var errVerifying = errors.New("verifying")
 
 type governor struct {
-	mu     sync.Mutex
-	next   time.Time
-	urgent atomic.Int32
+	mu   sync.Mutex
+	next time.Time
 }
 
 func pause(ctx context.Context, d time.Duration) error {
@@ -33,22 +31,21 @@ type paced struct {
 	ctx    context.Context
 	engine *Engine
 	input  io.Reader
-	small  bool
+	local  *time.Duration
 }
 
 func (p paced) Read(b []byte) (int, error) {
 	g := &p.engine.speed
-	if !p.small && g.urgent.Load() > 0 {
-		if err := pause(p.ctx, 15*time.Millisecond); err != nil {
-			return 0, err
-		}
-	}
 	if err := p.ctx.Err(); err != nil {
 		return 0, err
 	}
 	rate := p.engine.cfg.BytesPerSecond
 	if rate > 0 {
 		b = b[:min(int64(len(b)), max(1, rate/32))]
+	}
+	if p.local != nil {
+		start := time.Now()
+		defer func() { *p.local += time.Since(start) }()
 	}
 	n, err := p.input.Read(b)
 	if n > 0 && rate > 0 {
@@ -129,42 +126,100 @@ type block struct {
 	offset, n int64
 }
 
-func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src source) error {
-	// Limit descriptors and hashing buffers across concurrent jobs.
-	select {
-	case e.uploads <- struct{}{}:
-		defer func() { <-e.uploads }()
-	case <-ctx.Done():
-		return ctx.Err()
+// Distinguish a failing or truncated local source from a socket failure.
+// Request.Write may wrap either in the same kind of error.
+type blockReader struct {
+	input  io.Reader
+	left   int64
+	failed bool
+}
+
+func (r *blockReader) Read(b []byte) (int, error) {
+	n, err := r.input.Read(b)
+	r.left -= int64(n)
+	if err != nil && (err != io.EOF || r.left != 0) {
+		r.failed = true
 	}
-	f, release, err := src.open()
-	if err != nil {
-		return err
+	return n, err
+}
+
+// blockTiming measures only the last attempt. Time waiting for a slot and
+// retry backoff never enter a controller sample.
+type blockTiming struct{ prepare, local, exchange time.Duration }
+
+func (c *streamController) observe(epoch int, n int64, t blockTiming) {
+	remote := t.exchange - t.local
+	// A source-bound block is not evidence that the path could use more
+	// connections, or that it stalled. Tiny batches amortize fixed costs.
+	if !c.tiny && t.prepare+t.local >= remote {
+		return
 	}
-	defer release()
-	if !src.unchanged(f) {
-		return ErrFile
-	}
-	sum, err := e.fileHash(ctx, io.NewSectionReader(f, b.offset, b.n))
-	if err != nil {
-		return err
-	}
-	route := fmt.Sprintf("%s%s/%d/%d/%s", chunks, id, b.index, b.offset, sum)
-	small := src.info.Size() <= 256<<10
-	if small {
-		e.speed.urgent.Add(1)
-		defer e.speed.urgent.Add(-1)
-	}
-	return retry(ctx, func() error {
+	c.ack(epoch, n, remote)
+}
+
+func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src source, failed func()) (blockTiming, error) {
+	var timing blockTiming
+	err := retry(ctx, func() error {
+		release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, src.info.Size() <= smallFile)
+		if err != nil {
+			return err
+		}
+		defer release()
+		start := time.Now()
+		f, closeFile, err := src.open()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err == ErrClosed {
+				return err
+			}
+			return ErrFile
+		}
+		defer closeFile()
 		if !src.unchanged(f) {
 			return ErrFile
 		}
-		p := paced{ctx, e, io.NewSectionReader(f, b.offset, b.n), small}
-		return e.exchange(ctx, peer, "PUT", route, &message{Total: b.n, payload: p}, "stored")
+		sum, err := src.blockHash(ctx, e, f, b)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err == ErrClosed {
+				return err
+			}
+			return ErrFile
+		}
+		if !src.unchanged(f) {
+			return ErrFile
+		}
+		route := fmt.Sprintf("%s%s/%d/%d/%s", chunks, id, b.index, b.offset, sum)
+		timing = blockTiming{prepare: time.Since(start)}
+		reader := &blockReader{input: io.NewSectionReader(f, b.offset, b.n), left: b.n}
+		p := paced{ctx, e, reader, &timing.local}
+		start = time.Now()
+		err = e.exchange(ctx, peer, "PUT", route, &message{Total: b.n, payload: p}, "stored")
+		timing.exchange = time.Since(start)
+		if reader.failed {
+			return ErrFile
+		}
+		if err != nil && failed != nil {
+			failed()
+			failed = nil
+		}
+		return err
 	})
+	return timing, err
 }
+
 func (e *Engine) sendChunks(parent context.Context, peer string, m message, sources []source, list []entry) (result error) {
 	ctx, cancel := context.WithCancel(parent)
+	var pool *chunkPool
+	if m.Reuse {
+		pool = &chunkPool{peer: peer, id: m.ID}
+		ctx = context.WithValue(ctx, chunkPoolKey{}, pool)
+		defer pool.close()
+	}
 	defer cancel()
 	stop := context.AfterFunc(e.ctx, cancel)
 	defer stop()
@@ -179,21 +234,18 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 	ev.Done = m.Offset
 	sample := speedSample{start: time.Now(), base: m.Offset}
 	type response struct {
+		epoch   int
+		failure bool
 		n       int64
-		elapsed time.Duration
+		timing  blockTiming
 		err     error
 	}
 	limit := streamBudget(e.cfg, m.Streams)
 	results := make(chan response, limit)
-	// Ramp up on acknowledgements, back off on stalled lanes. Small batches
-	// start with parallel files. The sorted manifest puts tiny items first.
-	lanes := min(limit, 4, len(list))
-	if e.cfg.BytesPerSecond > 0 && e.cfg.BytesPerSecond < 1<<20 {
-		lanes = 1
-	}
+	controller := newStreamController(limit, list)
 	i, off, active := 0, m.Offset, 0
 	for i < len(list) || active > 0 {
-		for result == nil && active < lanes && i < len(list) {
+		for result == nil && active < controller.lanes && i < len(list) {
 			if off >= list[i].Total {
 				i++
 				off = 0
@@ -202,16 +254,23 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 			b := block{i, off, min(chunkSize, list[i].Total-off)}
 			off += b.n
 			active++
+			epoch := controller.epoch
 			go func() {
-				start := time.Now()
-				err := e.uploadBlock(ctx, peer, m.ID, b, sources[b.index])
-				results <- response{b.n, time.Since(start), err}
+				timing, err := e.uploadBlock(ctx, peer, m.ID, b, sources[b.index], func() {
+					results <- response{epoch: epoch, failure: true}
+				})
+				results <- response{epoch: epoch, n: b.n, timing: timing, err: err}
 			}()
 		}
 		if active == 0 {
 			break
 		}
 		r := <-results
+		if r.failure {
+			controller.failure(r.epoch)
+			pool.trim(0)
+			continue
+		}
 		active--
 		if result != nil {
 			continue
@@ -221,11 +280,8 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 			cancel()
 			continue
 		}
-		if r.elapsed > 5*time.Second {
-			lanes = max(1, lanes/2)
-		} else if e.cfg.BytesPerSecond == 0 || e.cfg.BytesPerSecond >= 1<<20 {
-			lanes = min(limit, lanes+1)
-		}
+		controller.observe(r.epoch, r.n, r.timing)
+		pool.trim(controller.lanes)
 		ev.Done += r.n
 		if sample.update(&ev) {
 			e.mu.Lock()
@@ -237,6 +293,9 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 	}
 	if result != nil {
 		return result
+	}
+	if pool != nil {
+		pool.close()
 	}
 	return retry(ctx, func() error { return e.exchange(ctx, peer, "POST", finish+m.ID, nil, "delivered") })
 }

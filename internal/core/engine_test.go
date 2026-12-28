@@ -47,7 +47,7 @@ func pairLimits(t testing.TB, ttl time.Duration, bad int, limits [2]int) (node, 
 		if bad == i {
 			pin = strings.Repeat("0", 64)
 		}
-		e, err := New(Config{MaxStreams: limits[i], ReceiveDir: t.TempDir(), Certificate: c[i], OfferTTL: ttl, Pin: func(p string) string {
+		e, err := New(Config{ValidateReuse: func(ctx context.Context, _ string, _ net.Conn) error { return ctx.Err() }, MaxStreams: limits[i], ReceiveDir: t.TempDir(), Certificate: c[i], OfferTTL: ttl, Pin: func(p string) string {
 			if p == "peer" {
 				return pin
 			}

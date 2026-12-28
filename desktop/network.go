@@ -86,6 +86,25 @@ func peer(s *ipnstate.Status, id string) (*ipnstate.PeerStatus, error) {
 	return nil, errors.New("unknown or expired Tailscale peer")
 }
 
+func (n network) validateReuse(ctx context.Context, id string, c net.Conn) error {
+	s, err := n.status(ctx)
+	if err != nil {
+		return err
+	}
+	p, err := peer(s, id)
+	if err != nil {
+		return err
+	}
+	ip, err := primaryIP(p)
+	if err != nil {
+		return err
+	}
+	remote, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	if err != nil || remote.Addr().Unmap() != ip.Unmap() {
+		return errors.New("Tailscale peer address changed")
+	}
+	return ctx.Err()
+}
 func (n network) dial(ctx context.Context, id string) (net.Conn, error) {
 	s, err := n.status(ctx)
 	if err != nil {

@@ -11,6 +11,7 @@
 
 ![Windows, демонстрационные устройства](docs/screens/windows-send.png)
 
+- [P6. Соединения, очередь отправки и замеры](docs/P6-validation.md)
 - [P5. Проверки ядра, потоков, CLI и GUI](docs/P5-validation.md)
 - [P4. Большие файлы, папки, ссылки и приоритеты](docs/P4.md)
 - [Испытания P4 на WSA и Windows](docs/P4-validation.md)
