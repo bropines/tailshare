@@ -67,8 +67,12 @@ Source: "TailShare.ico"; DestDir: "{app}"; Flags: ignoreversion
 Name: explorer; Description: "{cm:Explorer}"; Flags: unchecked
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Bropines.TailShare"; ValueType: string; ValueName: "DisplayName"; ValueData: "TailShare"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Bropines.TailShare"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\TailShare.ico"; Flags: uninsdeletevalue uninsdeletekeyifempty
+
 [Icons]
-Name: "{userprograms}\TailShare"; Filename: "{app}\tailshare.exe"; IconFilename: "{app}\TailShare.ico"
+Name: "{userprograms}\TailShare"; Filename: "{app}\tailshare.exe"; IconFilename: "{app}\TailShare.ico"; AppUserModelID: "Bropines.TailShare"
 Name: "{userdesktop}\TailShare"; Filename: "{app}\tailshare.exe"; IconFilename: "{app}\TailShare.ico"; Tasks: desktopicon
 
 [Run]

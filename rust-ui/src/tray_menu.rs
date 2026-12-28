@@ -10,7 +10,7 @@ struct Row {
 fn rows(state: TrayState) -> Vec<Row> {
     use TrayAction::*;
     let mut items = vec![Row {
-        label: format!("TailShare · {}", state.activity.label()),
+        label: format!("TailShare · {}", state.label()),
         action: None,
     }];
     let mut add = |label: &str, action| {

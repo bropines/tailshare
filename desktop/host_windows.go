@@ -68,7 +68,7 @@ func runShellDesktop(listener net.Listener, request *shareRequest) error {
 	windows.NewLazySystemDLL("kernel32.dll").NewProc("FreeConsole").Call()
 	cmd := exec.Command(path, "--host-stdio")
 	cmd.Dir = filepath.Dir(path)
-	if trayLaunch() {
+	if trayLaunch() || (request != nil && validPin(request.Target)) {
 		cmd.Args = append(cmd.Args, "--tray")
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}

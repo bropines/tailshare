@@ -24,7 +24,7 @@
 ```sh
 # Сверьте версии, SOURCE.txt, ссылки веб-клиента и проверенный SHA-256 в legal.py.
 # Используйте Python 3.11+ для упаковки исходников и локальные кеши Go и Cargo.
-cp dist/THIRD-PARTY-NOTICES.zip dist/release/
+cp third_party/THIRD-PARTY-NOTICES.zip dist/release/
 python3 installer/check_licenses.py --archive dist/release/THIRD-PARTY-NOTICES.zip
 python3 installer/source_bundle.py dist/release
 # Используйте тот же архив Windows и SHA256SUMS.windows, что и для сборки мастера.
@@ -58,6 +58,6 @@ tar -tzf dist/release/TailShare-Source.tar.gz | head
 
 ## Архив соответствующих исходников
 
-При сборке v0.3.3 используется проверенный набор уведомлений из v0.3.2. Сохраните его в `dist/THIRD-PARTY-NOTICES.zip` перед сборкой. Если файла нет, `legal.py` скачивает его с GitHub и проверяет SHA-256. При смене зависимостей заново подготовьте уведомления и обновите контрольную сумму.
+Архив уведомлений хранится в `third_party/THIRD-PARTY-NOTICES.zip`. Перед упаковкой `legal.py` проверяет SHA-256. При смене зависимостей заново подготовьте уведомления и обновите контрольную сумму.
 
 The source archive includes the tracked tree, the source commit in `REVISION`, the reviewed notices, Go module sources in file proxy layout and original compressed Rust crates for Windows and the Linux cross-build host. Use the versions in `desktop/go.mod` and `rust-ui/Cargo.lock`. From the extracted TailShare directory, set `export GOWORK=off GOPROXY="file://$PWD/dependencies/go"` before running `sh desktop/build.sh`. With a populated crates.io index, copy the files from `dependencies/crates/` into the matching Cargo registry cache and run `cargo build --offline --locked --release --target x86_64-pc-windows-gnu` in `rust-ui`. A normal online Cargo build also verifies the locked checksums. System SDKs, compilers and registry indexes are separate prerequisites.

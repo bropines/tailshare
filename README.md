@@ -40,7 +40,7 @@ The previews use sample data. Desktop clients and the browser interface support 
 
 For two-way transfers, allow TCP 28116 between the two devices in your tailnet policy and local firewall. Keep the port off the public internet. Keep `identity.pem` private.
 
-To share from the file manager, use **Send to → TailShare** in Explorer after `tailshare.exe shell install`, **Open With** or the Nautilus script in GNOME Files, or **Services** in Finder. Review the selection and confirm the recipient before sending.
+To share from the file manager, use **Send to → TailShare** in Explorer after `tailshare.exe shell install`, **Open With** or the Nautilus script in GNOME Files, or **Services** in Finder. In Windows, **Choose a recipient…** opens a review dialog. Clicking a paired device in the TailShare submenu immediately sends the selection, including hidden files inside folders. The receiver still approves the transfer.
 
 ## Large transfers
 
@@ -75,7 +75,7 @@ go run ./examples/loopback
 
 Type `y` to accept or press Enter to decline. The [example](examples/loopback/main.go) shows how to create endpoints, pin keys and handle consent.
 
-To embed the standard-library-only SDK in your Go module, run `go get github.com/bropines/tailshare@v0.3.3`. The host supplies transport, peer identification, trust policy and consent UI.
+To embed the standard-library-only SDK in your Go module, run `go get github.com/bropines/tailshare@v0.3.4`. The host supplies transport, peer identification, trust policy and consent UI.
 
 ### Build the desktop client
 

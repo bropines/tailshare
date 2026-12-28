@@ -38,8 +38,19 @@ impl Activity {
 pub struct TrayState {
     pub russian: bool,
     pub activity: Activity,
+    pub percent: Option<u8>,
     pub web: bool,
     pub tailscale: bool,
+}
+
+#[cfg(any(windows, test))]
+impl TrayState {
+    pub fn label(self) -> String {
+        match (self.activity, self.percent) {
+            (Activity::Transfer, Some(n)) => format!("{} · {n}%", self.activity.label()),
+            _ => self.activity.label().into(),
+        }
+    }
 }
 
 /// Supersample the same pair of arrows as the sidebar at the target size.
@@ -497,7 +508,7 @@ mod native {
         fn tip(&self) -> [u16; 128] {
             wide(&format!(
                 "TailShare · {}{}",
-                self.state.activity.label(),
+                self.state.label(),
                 if self.state.web {
                     tr(" · Веб-интерфейс включён", " · Web UI on")
                 } else {

@@ -1,5 +1,12 @@
 # TailShare changelog
 
+## [v0.3.4](https://github.com/bropines/tailshare/releases/tag/v0.3.4)
+
+- Clicking a paired device in the Windows context menu now sends the selection immediately in the background. The receiver still approves the transfer.
+- Choose a recipient in a single review dialog with clearer spacing, attachment names and folder warnings.
+- Follow quick sends in one Windows notification and check progress in the tray.
+- Embed the TailShare icon in Windows executables for Explorer and Send To. Include the reviewed notices archive for offline packaging.
+
 ## [v0.3.3](https://github.com/bropines/tailshare/releases/tag/v0.3.3)
 
 - Designate the SDK under BSD-3-Clause, explicitly covering v0.3.0 through v0.3.2. Set AGPL-3.0-only for the current client tree. Document notices, component scope and release checks.

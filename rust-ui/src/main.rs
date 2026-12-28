@@ -3,13 +3,17 @@ mod appearance;
 mod bridge;
 #[cfg(windows)]
 mod chrome;
+mod direct;
 mod locale;
 mod material;
+mod review;
 mod setup;
 mod shell;
 #[cfg(windows)]
 mod startup;
 mod style;
+#[cfg(windows)]
+mod toast;
 #[cfg(windows)]
 fn portable() -> Option<&'static std::path::Path> {
     static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
@@ -49,6 +53,22 @@ fn recipient_id<'a>(peers: &'a [Value], target: &str) -> Option<&'a str> {
         .find(|p| yes(p, "trusted") && s(p, "target") == target && !s(p, "fp").is_empty())
         .map(|p| s(p, "id"))
 }
+fn transfer_percent(active: &[Value]) -> Option<u8> {
+    transfer_percent_iter(active.iter())
+}
+fn transfer_percent_iter<'a>(active: impl Iterator<Item = &'a Value>) -> Option<u8> {
+    let (mut done, mut total) = (0u128, 0u128);
+    for v in active.filter(|v| s(v, "type") == "progress") {
+        let n = v["total"].as_u64()?;
+        if n == 0 {
+            return None;
+        }
+        total += u128::from(n);
+        done += u128::from(v["done"].as_u64()?.min(n));
+    }
+    (total > 0).then(|| (done * 100 / total) as u8)
+}
+
 fn amount(n: u64) -> String {
     let mut value = n as f64;
     let suffixes = if locale::russian() {
@@ -155,6 +175,7 @@ impl Draft {
     }
 }
 struct Decision {
+    review: Option<review::Review>,
     title: String,
     details: String,
     command: Value,
@@ -170,7 +191,7 @@ struct App {
     me: String,
     network: String,
     selected: String,
-    shell_target: String,
+    direct: direct::Direct,
     peers: Vec<Value>,
     status: Status,
     error: bool,
@@ -212,7 +233,7 @@ impl App {
             me: String::new(),
             network: String::new(),
             selected: String::new(),
-            shell_target: String::new(),
+            direct: Default::default(),
             peers: vec![],
             status,
             error: bridge.is_err(),
@@ -247,7 +268,7 @@ impl App {
     }
     fn reset(&mut self) {
         self.peers.clear();
-        self.shell_target.clear();
+        self.direct = Default::default();
         self.selected.clear();
         self.me.clear();
         self.network.clear();
@@ -262,28 +283,17 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
-    fn resolve_target(&mut self) {
-        if self.shell_target.is_empty() {
-            return;
-        }
-        let target = std::mem::take(&mut self.shell_target);
-        if let Some(id) = recipient_id(&self.peers, &target) {
-            self.selected = id.to_owned();
-            self.status = Status::new(
-                "Проверьте получателя и вложения",
-                "Review recipient and attachments",
-            );
-        } else {
-            self.warn(Status::new(
-                "Устройство или ключ изменились. Выберите получателя заново.",
-                "Device or key changed. Choose the recipient again.",
-            ));
-        }
-    }
     fn shell_request(&mut self, ctx: &Context, v: &Value) {
-        self.reveal(ctx);
         let paths: Vec<String> = serde_json::from_value(v["paths"].clone()).unwrap_or_default();
         let value = s(v, "value");
+        let target = s(v, "target");
+        if !target.is_empty() && target != "pair" {
+            let accepted =
+                !paths.is_empty() && value.is_empty() && self.queue_direct(target, paths);
+            self.send(json!({"cmd":"previewed","id":v["id"],"accepted":accepted}));
+            return;
+        }
+        self.reveal(ctx);
         let offered = !paths.is_empty() || !value.is_empty();
         let accepted = !offered || self.draft.empty() && self.confirm.is_none();
         if accepted && offered {
@@ -299,15 +309,17 @@ impl App {
                 "Review the contents and choose a recipient",
             );
             self.error = false;
-            self.shell_target.clear();
-            let target = s(v, "target");
+
             if target == "pair" {
                 self.tab = 2;
-            } else if !target.is_empty() {
-                self.shell_target = target.to_owned();
-                if !self.me.is_empty() {
-                    self.resolve_target();
-                }
+            } else if !self.draft.paths.is_empty() {
+                self.confirm = Some(Decision {
+                    title: tr("Отправить", "Send").into(),
+                    review: Some(review::Review::picker(&self.draft)),
+                    details: String::new(),
+                    command: Value::Null,
+                    clear: true,
+                });
             }
         } else if !accepted {
             self.warn(Status::new(
@@ -319,6 +331,9 @@ impl App {
     }
     fn event(&mut self, ctx: &Context, mut v: Value) {
         self.setup.update(ctx, &v);
+        if s(&v, "type") != "progress" {
+            self.direct_event(&v);
+        }
         if matches!(s(&v, "type"), "error" | "started")
             && self
                 .pending
@@ -350,7 +365,7 @@ impl App {
                     self.selected.clear();
                     self.confirm = None;
                 }
-                self.resolve_target();
+                self.direct_ready();
             }
             "disconnected" => {
                 self.reset();
@@ -384,9 +399,12 @@ impl App {
                     if v["peer"].is_null() {
                         v["peer"] = self.active[i]["peer"].clone()
                     }
-                    self.active[i] = v;
+                    self.active[i] = v.clone();
                 } else {
-                    self.active.push(v)
+                    self.active.push(v.clone())
+                }
+                if s(&v, "type") == "progress" {
+                    self.direct_event(&v);
                 }
             }
             "received" | "finished" | "cancelled" | "failed" | "expired" => {
@@ -412,49 +430,87 @@ impl App {
     }
     fn ask(&mut self, title: &str, details: String, command: Value, clear: bool) {
         self.confirm = Some(Decision {
+            review: None,
             title: title.into(),
             details,
             command,
             clear,
         })
     }
+    fn review_send(&mut self, peer: &Value) {
+        match self.draft.message(peer) {
+            Ok(command) => {
+                self.confirm = Some(Decision {
+                    title: tr("Проверить отправку", "Review transfer").into(),
+                    review: Some(review::Review::new(s(peer, "name"), &self.draft)),
+                    details: String::new(),
+                    command,
+                    clear: true,
+                });
+            }
+            Err(err) => self.warn(err),
+        }
+    }
     fn dialog(&mut self, ctx: &Context) {
-        let Some(ref d) = self.confirm else { return };
+        let Some(ref mut d) = self.confirm else {
+            return;
+        };
         let mut decision = None;
-        let r = egui::Modal::new(Id::new("confirm")).show(ctx, |ui| {
-            ui.set_width(460.);
-            ui.heading(&d.title);
-            ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                ui.add(Label::new(&d.details).wrap());
+        let c = palette(ctx);
+        let frame = Frame::popup(&ctx.style())
+            .fill(c.panel)
+            .stroke(Stroke::new(1.0_f32, c.border))
+            .corner_radius(10)
+            .inner_margin(Margin::symmetric(24, 21));
+        let r = egui::Modal::new(Id::new("confirm"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() - 88.).clamp(230., 432.));
+                ui.label(RichText::new(&d.title).size(20.).strong());
+                ui.add_space(12.);
+                ScrollArea::vertical()
+                    .id_salt(&d.title)
+                    .max_height((ctx.screen_rect().height() - 200.).clamp(80., 340.))
+                    .show(ui, |ui| {
+                        if let Some(review) = &d.review {
+                            if review.picker {
+                                review.choose(ui, &self.peers, &self.draft, &mut d.command);
+                            }
+                            review.show(ui, s(&d.command, "id"));
+                        } else {
+                            ui.add(Label::new(&d.details).wrap());
+                        }
+                    });
+                ui.add_space(13.);
+                ui.separator();
+                ui.add_space(10.);
+                ui.columns(2, |cols| {
+                    let action = if d.clear {
+                        tr("Отправить", "Send")
+                    } else {
+                        tr("Подтвердить", "Confirm")
+                    };
+                    if cols[0]
+                        .with_layout(Layout::top_down_justified(Align::Center), |ui| {
+                            ui.add_enabled_ui(!d.command.is_null(), |ui| primary(ui, action))
+                                .inner
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        decision = Some(true)
+                    }
+                    if cols[1]
+                        .add_sized(
+                            [cols[1].available_width(), 32.],
+                            Button::new(tr("Отменить", "Cancel")),
+                        )
+                        .clicked()
+                    {
+                        decision = Some(false)
+                    }
+                });
             });
-            ui.add_space(8.);
-            ui.separator();
-            ui.columns(2, |cols| {
-                let action = if d.clear {
-                    tr("Отправить", "Send")
-                } else {
-                    tr("Подтвердить", "Confirm")
-                };
-                if cols[0]
-                    .with_layout(Layout::top_down_justified(Align::Center), |ui| {
-                        primary(ui, action)
-                    })
-                    .inner
-                    .clicked()
-                {
-                    decision = Some(true)
-                }
-                if cols[1]
-                    .add_sized(
-                        [cols[1].available_width(), 32.],
-                        Button::new(tr("Отменить", "Cancel")),
-                    )
-                    .clicked()
-                {
-                    decision = Some(false)
-                }
-            });
-        });
         if r.should_close() {
             decision = Some(false)
         }
@@ -626,7 +682,6 @@ impl App {
                                 );
                             }
                             if r.clicked() {
-                                self.shell_target.clear();
                                 self.selected = id.into();
                                 if !self.error {
                                     self.status = Status::new(
@@ -797,16 +852,10 @@ impl App {
                         } else {
                             tr("Добавьте файл или сообщение","Add a file or a message")
                         }).clicked() {
-                        match self.draft.message(&peer) {
-                            Ok(msg) => {
-                                let details = local_format!("Получатель · {}\n{}\n\n{}\n{}\n\nПапки отправляются целиком, включая скрытые файлы.","Recipient · {}\n{}\n\n{}\n{}\n\nFolders include all their contents, including hidden files.", name, s(&peer, "id"), self.draft.paths.join("\n"), self.draft.text);
-                                self.ask(tr("Проверить отправку","Review transfer"), details, msg, true)
-                            }
-                            Err(e) => self.warn(e),
-                        }
+                        self.review_send(&peer);
                     }
                     if ui.add_enabled(!self.draft.empty(),Button::new(tr("Очистить","Clear"))).clicked() {
-                        self.shell_target.clear();
+
                         self.draft = Default::default()
                     }
                 });
@@ -1044,6 +1093,7 @@ impl eframe::App for App {
             tray.update(shell::TrayState {
                 russian: locale::russian(),
                 activity,
+                percent: transfer_percent(&self.active),
                 web: self.web,
                 tailscale: self.network == "Tailscale",
             });
@@ -1183,6 +1233,16 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_is_weighted_by_bytes() {
+        let mut active = vec![json!({"type":"started"})];
+        assert_eq!(transfer_percent(&active), None);
+        active.push(json!({"type":"progress","done":5,"total":10}));
+        active.push(json!({"type":"progress","done":3,"total":30}));
+        assert_eq!(transfer_percent(&active), Some(20));
+        active.push(json!({"type":"progress","done":0,"total":0}));
+        assert_eq!(transfer_percent(&active), None);
+    }
     #[test]
     fn menu_target_needs_current_trust() {
         let peers = [
