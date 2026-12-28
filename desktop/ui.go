@@ -145,7 +145,14 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		q.running = nil
 		history = guiInbox{}
 	}
-	defer closeSession()
+	defer func() {
+		// The hosted UI owns both pipes. Once it exits, teardown events
+		// have no reader. Keep reporting any earlier write failure.
+		if hosted {
+			write = func(uiMsg) {}
+		}
+		closeSession()
+	}()
 	peers := func() error {
 		all, err := s.peers()
 		if err != nil {

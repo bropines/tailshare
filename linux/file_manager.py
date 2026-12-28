@@ -19,7 +19,7 @@ Type=Application
 Name=TailShare
 Comment=Review files and choose a trusted recipient
 Comment[ru]=Проверить файлы и выбрать доверенное устройство
-Icon=mail-send
+Icon=io.github.bropines.TailShare
 Exec=/usr/bin/python3 "{script}" -- %F
 Terminal=false
 Categories=Network;FileTransfer;
@@ -42,6 +42,10 @@ if len(sys.argv) > 1 and uri.scheme == "file" and not uri.netloc:
 
 def update(root, script, install):
     items = launchers(root, script)
+    for folder, suffix in (("scalable", ""), ("symbolic", "-symbolic")):
+        name = f"io.github.bropines.TailShare{suffix}.svg"
+        path = root / "icons/hicolor" / folder / "apps" / name
+        items.append((path, Path(__file__).with_name(name).read_bytes(), 0o644))
     if install and not (script.is_file() and os.access(script.with_name("tailshare"), os.X_OK)):
         raise ValueError("Нужны соседние файлы tailshare.py и исполняемый tailshare")
     created = []
@@ -61,6 +65,10 @@ def update(root, script, install):
                     f.write(data)
                     os.fchmod(f.fileno(), mode)
                 continue
+            # Versions that used the mail-send stock icon can be uninstalled
+            # from the same directory without accepting arbitrary desktop files.
+            if not install and path == items[0][0] and info.st_size < len(data):
+                data = data.replace(b"Icon=io.github.bropines.TailShare", b"Icon=mail-send")
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_size != len(data) or path.read_bytes() != data):
                 raise ValueError(f"Файл не принадлежит этой установке, оставлен без изменений — {path}")

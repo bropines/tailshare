@@ -2,43 +2,115 @@
 //! Only typed actions are forwarded to the GUI thread.
 use eframe::egui;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrayAction {
     Show,
+    Inbox,
+    Settings,
     WebOpen,
     WebStop,
     Exit,
 }
 
-/// Native window icon. Also used for the tray without a temporary .ico file.
-pub fn app_icon() -> egui::IconData {
-    let mut rgba = Vec::with_capacity(32 * 32 * 4);
-    for y in 0_i32..32 {
-        for x in 0_i32..32 {
-            let dx = (7 - x).max(x - 24).max(0);
-            let dy = (7 - y).max(y - 24).max(0);
-            let (a, b) = if y < 16 { (x, y) } else { (31 - x, 31 - y) };
-            let arrow = (6..=24).contains(&a) && (9..=11).contains(&b)
-                || (18..=25).contains(&a)
-                    && (4..=15).contains(&b)
-                    && ((13..=16).contains(&(a - b)) || (33..=36).contains(&(a + b)));
-            let color = if dx * dx + dy * dy > 49 {
-                [0, 0, 0, 0]
-            } else if !arrow {
-                [6, 115, 104, 255]
-            } else if y < 16 {
-                [255, 255, 255, 255]
-            } else {
-                [103, 226, 201, 255]
-            };
-            rgba.extend_from_slice(&color);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Activity {
+    #[default]
+    Offline,
+    Ready,
+    Transfer,
+    Request,
+}
+#[cfg(windows)]
+impl Activity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Offline => "Нет подключения",
+            Self::Ready => "Готов к обмену",
+            Self::Transfer => "Идёт передача",
+            Self::Request => "Запрос на приём",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrayState {
+    pub activity: Activity,
+    pub web: bool,
+    pub tailscale: bool,
+}
+
+/// Supersample the same pair of arrows as the sidebar at the target size.
+/// Keep file, network and device names out of Explorer's icon cache.
+fn icon(size: u32, activity: Activity) -> egui::IconData {
+    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let mut sum = [0_u32; 3];
+            let mut coverage = 0;
+            for dy in 0..4 {
+                for dx in 0..4 {
+                    let sample = |i: u32, d: u32| ((i * 4 + d) as f32 + 0.5) * 8. / size as f32;
+                    let (u, v) = (sample(x, dx), sample(y, dy));
+                    let distance = (u - 25.).hypot(v - 25.);
+                    let shade = match activity {
+                        Activity::Request => Some([255, 187, 37]),
+                        Activity::Transfer => Some([54, 216, 135]),
+                        Activity::Offline => Some([174, 181, 189]),
+                        Activity::Ready => None,
+                    };
+                    let color = if let Some(badge) = shade.filter(|_| distance < 7.) {
+                        if distance < 5.2 {
+                            badge
+                        } else {
+                            [21, 38, 44]
+                        }
+                    } else {
+                        if ((u - 16.).abs() - 8.)
+                            .max(0.)
+                            .hypot(((v - 16.).abs() - 8.).max(0.))
+                            > 8.
+                        {
+                            continue;
+                        }
+                        let (a, b) = if v < 16. { (u, v) } else { (32. - u, 32. - v) };
+                        let shaft = (6.0..=24.).contains(&a) && (b - 10.5).abs() < 1.65;
+                        let head =
+                            (17.0..=26.).contains(&a) && (a + (b - 10.5).abs() - 24.).abs() < 2.12;
+                        if shaft || head {
+                            if v < 16. {
+                                [255, 255, 255]
+                            } else {
+                                [138, 249, 225]
+                            }
+                        } else {
+                            let gradient = ((32. - v) * 0.95) as u32;
+                            [4, 101 + gradient, 95 + gradient]
+                        }
+                    };
+                    for i in 0..3 {
+                        sum[i] += color[i];
+                    }
+                    coverage += 1;
+                }
+            }
+            rgba.extend(sum.map(|n| (n / coverage.max(1)) as u8));
+            rgba.push(((coverage * 255 + 8) / 16) as u8);
         }
     }
     egui::IconData {
         rgba,
-        width: 32,
-        height: 32,
+        width: size,
+        height: size,
     }
+}
+pub fn app_icon() -> egui::IconData {
+    icon(64, Activity::Ready)
+}
+
+static STYLE_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn appearance_changed() -> bool {
+    STYLE_CHANGED.swap(false, std::sync::atomic::Ordering::AcqRel)
 }
 
 #[cfg(not(windows))]
@@ -49,12 +121,10 @@ impl Tray {
     pub fn for_window(_: &eframe::CreationContext<'_>) -> Result<Self, String> {
         Err("Трей доступен в Windows".into())
     }
-    pub fn new(_: egui::Context) -> Result<Self, String> {
-        Err("Трей доступен в Windows".into())
-    }
     pub fn poll(&self) -> Option<TrayAction> {
         None
     }
+    pub fn update(&mut self, _: TrayState) {}
     pub fn notify(&self, _title: &str, _message: &str) {}
 }
 
@@ -69,7 +139,7 @@ pub fn wake_window() {}
 
 #[cfg(windows)]
 mod native {
-    use super::{app_icon, egui, TrayAction};
+    use super::{egui, icon, Activity, TrayAction, TrayState, STYLE_CHANGED};
     use std::{
         cell::Cell,
         mem::{size_of, zeroed},
@@ -81,12 +151,19 @@ mod native {
         core::w,
         Win32::{
             Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+            Graphics::Gdi::{
+                CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+                DIB_RGB_COLORS,
+            },
             System::LibraryLoader::GetModuleHandleW,
             UI::{Shell::*, WindowsAndMessaging::*},
         },
     };
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
     static MAIN_WINDOW: AtomicUsize = AtomicUsize::new(0);
 
     fn main_window() -> Option<HWND> {
@@ -130,6 +207,8 @@ mod native {
     const RESTORE: u32 = WM_APP + 12;
     const NOTIFY: u32 = WM_APP + 13;
     const STOP: u32 = WM_APP + 14;
+    const STATUS: u32 = WM_APP + 15;
+    const THEME: u32 = WM_APP + 16;
     const KEY_SELECT: u32 = NIN_SELECT | 1;
     thread_local! {static TASKBAR: Cell<u32> = const { Cell::new(0) };}
 
@@ -153,6 +232,8 @@ mod native {
         hwnd: usize,
         actions: Receiver<TrayAction>,
         notices: SyncSender<Notice>,
+        state: TrayState,
+        updates: Arc<Mutex<TrayState>>,
         worker: Option<JoinHandle<()>>,
     }
     impl Tray {
@@ -170,6 +251,8 @@ mod native {
             let (ready, rx) = mpsc::sync_channel(1);
             let (sender, actions) = mpsc::sync_channel(8);
             let (notices, incoming) = mpsc::sync_channel(2);
+            let updates = Arc::new(Mutex::new(TrayState::default()));
+            let states = Arc::clone(&updates);
             let worker = thread::Builder::new()
                 .name("tailshare-tray".into())
                 .spawn(move || {
@@ -183,7 +266,7 @@ mod native {
                     if ready.send(Ok(shell.hwnd as usize)).is_err() {
                         return;
                     }
-                    shell.run(ctx, sender, incoming);
+                    shell.run(ctx, sender, incoming, states);
                 })
                 .map_err(|e| e.to_string())?;
             let hwnd = rx.recv().map_err(|e| e.to_string())??;
@@ -191,11 +274,26 @@ mod native {
                 hwnd,
                 actions,
                 notices,
+                state: TrayState::default(),
+                updates,
                 worker: Some(worker),
             })
         }
         pub fn poll(&self) -> Option<TrayAction> {
             self.actions.try_recv().ok()
+        }
+
+        pub fn update(&mut self, state: TrayState) {
+            if self.state == state {
+                return;
+            }
+            // A native popup pumps its own message loop and can swallow a
+            // queued update. Keep the latest state even if the menu stays
+            // open across several transfers.
+            *self.updates.lock().unwrap() = state;
+            if unsafe { PostMessageW(self.hwnd as HWND, STATUS, 0, 0) } != 0 {
+                self.state = state;
+            }
         }
 
         /// Supply generic UI strings only. Keep clipboard data, filenames
@@ -235,6 +333,10 @@ mod native {
     // them to the owning message loop to avoid re-entrant mutation of state.
     unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         match msg {
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                PostMessageW(hwnd, THEME, 0, 0);
+                DefWindowProcW(hwnd, msg, w, l)
+            }
             SHELL_EVENT => {
                 PostMessageW(hwnd, ACTION, w, l);
                 0
@@ -262,6 +364,7 @@ mod native {
     struct ShellWindow {
         hwnd: HWND,
         icon: HICON,
+        state: TrayState,
     }
     impl ShellWindow {
         fn open() -> Result<Self, String> {
@@ -296,27 +399,98 @@ mod native {
                 let mut shell = Self {
                     hwnd,
                     icon: null_mut(),
+                    state: TrayState::default(),
                 };
                 if hwnd.is_null() {
                     return Err("Не удалось создать окно трея".into());
                 }
-                let mut pixels = app_icon().rgba;
-                for pixel in pixels.chunks_exact_mut(4) {
-                    pixel.swap(0, 2);
-                }
-                shell.icon = CreateIcon(
-                    instance,
-                    32,
-                    32,
-                    1,
-                    32,
-                    [0_u8; 128].as_ptr(),
-                    pixels.as_ptr(),
-                );
+                shell.icon = Self::render_icon(shell.state.activity);
                 if shell.icon.is_null() || !shell.install() {
                     return Err("Не удалось добавить значок в трей".into());
                 }
                 Ok(shell)
+            }
+        }
+        fn render_icon(activity: Activity) -> HICON {
+            unsafe {
+                let size = GetSystemMetrics(SM_CXSMICON).clamp(16, 64);
+                let mut pixels = icon(size as u32, activity).rgba;
+                for p in pixels.chunks_exact_mut(4) {
+                    p.swap(0, 2);
+                    let alpha = p[3] as u16;
+                    for c in &mut p[..3] {
+                        *c = ((*c as u16 * alpha + 127) / 255) as u8;
+                    }
+                }
+                // A top-down DIB keeps the activity badge at bottom right.
+                // CreateIconIndirect copies the two temporary GDI objects.
+                let info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: size,
+                        biHeight: -size,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB,
+                        ..zeroed()
+                    },
+                    ..zeroed()
+                };
+                let mut bits = null_mut();
+                let color =
+                    CreateDIBSection(null_mut(), &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                if color.is_null() {
+                    return null_mut();
+                }
+                let mask = CreateBitmap(size, size, 1, 1, null());
+                if mask.is_null() || bits.is_null() {
+                    DeleteObject(color);
+                    if !mask.is_null() {
+                        DeleteObject(mask);
+                    }
+                    return null_mut();
+                }
+                std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast(), pixels.len());
+                let handle = CreateIconIndirect(&ICONINFO {
+                    fIcon: 1,
+                    hbmColor: color,
+                    hbmMask: mask,
+                    ..zeroed()
+                });
+                DeleteObject(color);
+                DeleteObject(mask);
+                handle
+            }
+        }
+        fn tip(&self) -> [u16; 128] {
+            wide(&format!(
+                "TailShare · {}{}",
+                self.state.activity.label(),
+                if self.state.web {
+                    " · Веб-интерфейс включён"
+                } else {
+                    ""
+                }
+            ))
+        }
+        fn update_icon(&mut self, state: TrayState) {
+            let changed = state.activity != self.state.activity;
+            self.state = state;
+            let mut data = self.data();
+            data.uFlags = NIF_TIP | NIF_SHOWTIP;
+            data.szTip = self.tip();
+            if changed {
+                let new_icon = Self::render_icon(state.activity);
+                if !new_icon.is_null() {
+                    data.uFlags |= NIF_ICON;
+                    data.hIcon = new_icon;
+                    unsafe {
+                        DestroyIcon(std::mem::replace(&mut self.icon, new_icon));
+                    }
+                }
+            }
+            unsafe {
+                Shell_NotifyIconW(NIM_MODIFY, &data);
             }
         }
         fn data(&self) -> NOTIFYICONDATAW {
@@ -331,7 +505,7 @@ mod native {
             let mut data = self.data();
             data.uFlags = NIF_MESSAGE | NIF_TIP | NIF_ICON | NIF_SHOWTIP;
             data.uCallbackMessage = SHELL_EVENT;
-            data.szTip = wide("TailShare");
+            data.szTip = self.tip();
             data.hIcon = self.icon;
             unsafe {
                 if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
@@ -347,9 +521,26 @@ mod native {
                 if menu.is_null() {
                     return Some(TrayAction::Show);
                 }
+                let caption = wide::<96>(&format!("TailShare · {}", self.state.activity.label()));
+                AppendMenuW(menu, MF_DISABLED | MF_GRAYED, 0, caption.as_ptr());
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 AppendMenuW(menu, MF_STRING, 1, w!("Открыть TailShare"));
-                AppendMenuW(menu, MF_STRING, 3, w!("Открыть в браузере"));
-                AppendMenuW(menu, MF_STRING, 4, w!("Остановить веб-интерфейс"));
+                AppendMenuW(menu, MF_STRING, 5, w!("Входящие"));
+                AppendMenuW(menu, MF_STRING, 6, w!("Настройки"));
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+                AppendMenuW(
+                    menu,
+                    if self.state.tailscale {
+                        MF_STRING
+                    } else {
+                        MF_GRAYED
+                    },
+                    3,
+                    w!("Открыть в браузере"),
+                );
+                if self.state.web {
+                    AppendMenuW(menu, MF_STRING, 4, w!("Остановить веб-интерфейс"));
+                }
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 AppendMenuW(menu, MF_STRING, 2, w!("Выйти"));
                 SetMenuDefaultItem(menu, 1, 0);
@@ -377,15 +568,18 @@ mod native {
                     2 => Some(TrayAction::Exit),
                     3 => Some(TrayAction::WebOpen),
                     4 => Some(TrayAction::WebStop),
+                    5 => Some(TrayAction::Inbox),
+                    6 => Some(TrayAction::Settings),
                     _ => None,
                 }
             }
         }
         fn run(
-            &self,
+            mut self,
             ctx: egui::Context,
             actions: SyncSender<TrayAction>,
             notices: Receiver<Notice>,
+            states: Arc<Mutex<TrayState>>,
         ) {
             let mut msg: MSG = unsafe { zeroed() };
             while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
@@ -395,6 +589,12 @@ mod native {
                         WM_CONTEXTMENU => self.popup(msg.wParam),
                         _ => None,
                     },
+                    STATUS => None,
+                    THEME => {
+                        STYLE_CHANGED.store(true, Ordering::Release);
+                        ctx.request_repaint();
+                        None
+                    }
                     RESTORE => {
                         if self.install() {
                             None
@@ -422,6 +622,10 @@ mod native {
                         None
                     }
                 };
+                let latest = *states.lock().unwrap();
+                if self.state != latest {
+                    self.update_icon(latest);
+                }
                 if let Some(a) = action {
                     if actions.try_send(a).is_ok() {
                         if matches!(a, TrayAction::WebOpen | TrayAction::WebStop) {
@@ -480,6 +684,24 @@ mod native {
             assert_eq!(wide::<3>("A🌱"), [65, 0, 0]);
             assert_eq!(wide::<4>("A🌱B"), [65, 0xD83C, 0xDF31, 0]);
             assert_eq!(wide::<4>("a\0b"), [97, 0, 0, 0]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+    #[test]
+    fn dpi_and_activity_badges() {
+        for n in [16, 20, 24, 32, 48, 64] {
+            let idle = icon(n, Activity::Ready);
+            assert_eq!(idle.rgba.len(), (n * n * 4) as usize);
+            assert!(idle.rgba.chunks_exact(4).any(|p| p[3] > 0 && p[3] < 255));
+            for state in [Activity::Offline, Activity::Transfer, Activity::Request] {
+                let badge = icon(n, state);
+                assert_ne!(badge.rgba, idle.rgba);
+                assert_eq!(&badge.rgba[..n as usize * 4], &idle.rgba[..n as usize * 4]);
+            }
         }
     }
 }

@@ -172,6 +172,7 @@ class TransferRow(Adw.PreferencesRow):
         details = Gtk.Box(orientation=V, spacing=5, hexpand=True)
         box.append(details)
         self.name = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
+        self.name.add_css_class("heading")
         details.append(self.name)
         self.bar = Gtk.ProgressBar()
         details.append(self.bar)
@@ -210,6 +211,10 @@ class TransferRow(Adw.PreferencesRow):
             text = f"{100 * event['done'] // event['total']}% · " + text
         hint = file_hint(event.get("name", "")) if event.get("kind") == "file" else ""
         self.detail.set_label(hint + plain(event.get("peer", "")) + " · " + text)
+        if waiting:
+            self.detail.add_css_class("warning")
+        else:
+            self.detail.remove_css_class("warning")
 
 
 class Bridge:
@@ -290,6 +295,8 @@ class Bridge:
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, backend):
         super().__init__(application=app, title="TailShare", default_width=820, default_height=710)
+        Gtk.IconTheme.get_for_display(self.get_display()).add_search_path(str(HERE))
+        self.set_icon_name(APP)
         self.generation = 0
         self.bridge = None
         self.session = None
@@ -302,6 +309,7 @@ class Window(Adw.ApplicationWindow):
         self.outgoing = {}
         self.staged = {}
         self.addresses = []
+        self.lan_actions = []
         self.stack = Adw.ViewStack()
         self.overlay = Adw.ToastOverlay()
         self.set_content(self.overlay)
@@ -311,6 +319,9 @@ class Window(Adw.ApplicationWindow):
         header = Adw.HeaderBar(title_widget=title)
         header.pack_start(button(self.refresh, icon="view-refresh-symbolic",
                                  tip="Обновить устройства и сети (Ctrl+R)", style="flat"))
+        self.network_button = button(lambda: self.stack.set_visible_child_name("network"),
+                                     icon="network-offline-symbolic", tip="Сеть", style="flat")
+        header.pack_end(self.network_button)
         shell.add_top_bar(header)
         bar = Adw.ViewSwitcherBar(stack=self.stack)
         title.bind_property("title-visible", bar, "reveal", GObject.BindingFlags.SYNC_CREATE)
@@ -342,11 +353,14 @@ class Window(Adw.ApplicationWindow):
 
     def send_ui(self):
         _, page = self.page("send", "Передача", "mail-send-symbolic")
+        page.set_margin_top(16)
+        page.set_spacing(14)
         group = Adw.PreferencesGroup(title="Получатель")
         self.target = Adw.ComboRow(title="Устройство", use_subtitle=True)
-        self.target.add_prefix(Gtk.Image(icon_name="computer-symbolic"))
+        self.target_icon = Gtk.Image(icon_name="computer-symbolic")
+        self.target.add_prefix(self.target_icon)
         self.target.connect("notify::selected", self.selected)
-        self.manage = button(self.manage_peer, icon="security-high-symbolic", tip="Сопряжение и доверие", style="flat")
+        self.manage = button(self.manage_peer, label="Сопряжение", tip="Проверить устройство и доверие", style="flat")
         group.set_header_suffix(self.manage)
         group.add(self.target)
         page.append(group)
@@ -355,16 +369,22 @@ class Window(Adw.ApplicationWindow):
         self.selection_row = row("Из «Файлов»", icon="folder-symbolic")
         self.selection_row.add_suffix(button(self.discard_selection, icon="window-close-symbolic",
                                              tip="Сбросить выбор", style="flat"))
-        self.selection_row.add_suffix(button(self.review_selection, label="Проверить…",
-                                             style="suggested-action"))
+        self.review_button = button(self.review_selection, label="Проверить…", style="suggested-action")
+        self.selection_row.add_suffix(self.review_button)
         self.selection_group.add(self.selection_row)
         page.append(self.selection_group)
-        self.compose = Gtk.Box(orientation=V, spacing=22)
+        self.guide = Adw.StatusPage()
+        self.guide_action = button(self.follow_guide, style="suggested-action")
+        self.guide_action.set_halign(Gtk.Align.CENTER)
+        self.guide_action.add_css_class("pill")
+        self.guide.set_child(self.guide_action)
+        page.append(self.guide)
+        self.compose = Gtk.Box(orientation=V, spacing=14)
         page.append(self.compose)
         files = Adw.PreferencesGroup(title="Файлы")
         for folder, title, icon, desc in [
-            (False, "Файлы и фотографии", "mail-attachment-symbolic", "Одно подтверждение для всей подборки"),
-            (True, "Папка", "folder-symbolic", "С вложенными файлами, без архива"),
+            (False, "Файлы и фотографии", "mail-attachment-symbolic", "Одно подтверждение"),
+            (True, "Папка", "folder-symbolic", "Целиком, без архива"),
         ]:
             item = row(title, desc, icon)
             choose = button(lambda f=folder: self.files(f), icon="go-next-symbolic", tip="Выбрать", style="flat")
@@ -381,35 +401,61 @@ class Window(Adw.ApplicationWindow):
         message.set_header_suffix(button(self.paste, label="Вставить из буфера", style="flat"))
         self.text = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=14, right_margin=14,
                                  top_margin=12, bottom_margin=12, accepts_tab=False)
+        self.text.update_property([Gtk.AccessibleProperty.LABEL], ["Сообщение"])
         self.text.get_buffer().connect("changed", self.changed)
-        area = Gtk.ScrolledWindow(child=self.text, min_content_height=110)
-        area.add_css_class("card")
-        message.add(area)
+        area = Gtk.ScrolledWindow(child=self.text, min_content_height=84)
+        card = Gtk.Overlay(child=area, overflow=Gtk.Overflow.HIDDEN)
+        card.add_css_class("card")
+        self.placeholder = Gtk.Label(label="Напишите сообщение", can_target=False,
+                                     xalign=0, valign=Gtk.Align.START, margin_start=14, margin_top=12)
+        self.placeholder.add_css_class("dim-label")
+        card.add_overlay(self.placeholder)
+        message.add(card)
         self.compose.append(message)
         controls = Gtk.Box(spacing=10)
         self.link = Gtk.CheckButton(label="Ссылка", hexpand=True)
         controls.append(self.link)
+        self.link.connect("toggled", lambda _: self.changed(self.text.get_buffer()))
+        self.add_files = Gtk.MenuButton(valign=Gtk.Align.CENTER, icon_name="mail-attachment-symbolic",
+                                        tooltip_text="Отправить вместе с вложениями", sensitive=False)
+        self.add_files.add_css_class("circular")
+        controls.append(self.add_files)
         self.send = button(self.send_text, label="Отправить", style="suggested-action")
         self.send.add_css_class("pill")
         self.send.set_sensitive(False)
         controls.append(self.send)
         self.compose.append(controls)
-        self.attach = Gtk.Box(spacing=10, homogeneous=True, sensitive=False)
-        self.attach.append(button(lambda: self.files(False, with_message=True), label="С файлами…"))
-        self.attach.append(button(lambda: self.files(True, with_message=True), label="С папкой…"))
-        self.compose.append(self.attach)
+        self.draft_error = Gtk.Label(wrap=True, xalign=0, visible=False)
+        self.draft_error.add_css_class("error")
+        self.draft_error.add_css_class("caption")
+        self.compose.append(self.draft_error)
+        self.attach = Gtk.Box(orientation=V, spacing=4, sensitive=False)
+        choices = Gtk.Popover(child=self.attach)
+        self.add_files.set_popover(choices)
+        def attach(folder):
+            choices.popdown()
+            self.files(folder, with_message=True)
+        self.attach.append(button(lambda: attach(False), label="С файлами…", style="flat"))
+        self.attach.append(button(lambda: attach(True), label="С папкой…", style="flat"))
         self.transfer = row("Исходящие передачи")
         self.transfer.add_suffix(button(lambda: self.post("cancel"), label="Отменить все"))
-        transfers = Adw.PreferencesGroup()
+        transfers = Adw.PreferencesGroup(visible=False)
         transfers.add(self.transfer)
         self.transfers = transfers
         page.insert_child_after(transfers, group)
+        self.transfer.bind_property("visible", transfers, "visible", GObject.BindingFlags.SYNC_CREATE)
         self.transfer.set_visible(False)
 
+    def follow_guide(self):
+        if not self.session:
+            self.stack.set_visible_child_name("network")
+        else:
+            self.manage_peer()
+
     def pair_ui(self):
-        _, page = self.page("pair", "Сопряжение", "security-high-symbolic")
+        _, page = self.page("pair", "Доверие", "security-high-symbolic")
         self.identity = Adw.PreferencesGroup(title="Это устройство")
-        self.qr = Gtk.Picture(height_request=240, width_request=240, halign=Gtk.Align.CENTER,
+        self.qr = Gtk.Picture(height_request=218, width_request=218, halign=Gtk.Align.CENTER,
                               alternative_text="QR-код для сопряжения")
         self.identity.add(self.qr)
         self.qr.set_margin_top(12)
@@ -430,22 +476,38 @@ class Window(Adw.ApplicationWindow):
         self.pin = Adw.EntryRow(title="Отпечаток SHA-256 или код TailShare")
         self.pair.add(self.peer_id)
         self.pair.add(self.pin)
-        self.trust = button(self.review, label="Проверить и добавить", style="suggested-action")
-        self.unpin = button(self.forget, label="Отозвать доверие", style="destructive-action")
+        self.trust = button(self.review, label="Проверить и добавить…", style="suggested-action")
+        self.unpin = button(self.forget, label="Отозвать доверие…", style="destructive-action")
         actions = Gtk.Box(orientation=V, spacing=8, halign=Gtk.Align.CENTER, margin_top=16)
         for btn in (self.trust, self.unpin):
             btn.add_css_class("pill")
             actions.append(btn)
         self.pair.add(actions)
         self.pair_actions = actions
+        self.peer_id.connect("changed", self.update_pair_actions)
+        self.pin.connect("changed", self.update_pair_actions)
+        self.update_pair_actions()
+
+    def update_pair_actions(self, *_):
+        peer = self.peer_id.get_text().strip()
+        fp = self.pin.get_text().strip()
+        trusted = next((p for p in self.peers if p.get("id") == peer and p.get("trusted")), None)
+        self.unpin.set_visible(bool(trusted))
+        valid = bool(PIN.fullmatch(fp.lower()) and re.fullmatch(r"[a-zA-Z0-9._:-]{1,132}", peer))
+        self.trust.set_sensitive(fp.startswith("tailshare://") or
+                                 (valid and (not trusted or trusted.get("fp") != fp.lower())))
 
     def network_ui(self):
         _, page = self.page("network", "Сеть", "network-wired-symbolic")
         group = Adw.PreferencesGroup(title="Подключение")
-        self.connection = row("TailShare", icon="network-wired-symbolic")
+        self.connection = row("TailShare", icon="network-transmit-receive-symbolic")
         group.add(self.connection)
         tail = row("Tailscale", "Через установленную службу", "network-vpn-symbolic")
-        tail.add_suffix(button(lambda: self.switch(""), label="Подключить"))
+        self.connect_tail = button(lambda: self.switch(""), label="Подключить")
+        tail.add_suffix(self.connect_tail)
+        self.tail_active = Gtk.Image(icon_name="object-select-symbolic", tooltip_text="Подключено", visible=False)
+        self.tail_active.add_css_class("accent")
+        tail.add_suffix(self.tail_active)
         group.add(tail)
         page.append(group)
         self.lan = Adw.PreferencesGroup(title="Локальная сеть",
@@ -460,12 +522,44 @@ class Window(Adw.ApplicationWindow):
         self.rate.set_title("Отправка, КиБ/с")
         limits.add(self.quota)
         limits.add(self.rate)
-        limits.set_header_suffix(button(self.apply_limits, label="Применить…"))
+        self.apply = button(self.apply_limits, label="Применить…", style="suggested-action")
+        limits.set_header_suffix(self.apply)
+        for spin in (self.quota, self.rate):
+            spin.connect("notify::value", self.update_limits)
         page.append(limits)
         self.limits = limits
         note = Gtk.Label(label="Во время приёма оставьте приложение открытым.", wrap=True)
         note.add_css_class("dim-label")
         page.append(note)
+
+    def update_limits(self, *_):
+        rate = int(self.rate.get_value())
+        valid = rate == 0 or rate >= 64
+        if valid:
+            self.rate.remove_css_class("error")
+        else:
+            self.rate.add_css_class("error")
+        self.apply.set_tooltip_text(None if valid else "Минимум 64 КиБ/с или 0 без ограничения")
+        dirty = self.session and (int(self.quota.get_value()) != self.session.get("quota", 8 << 30) >> 20
+                                  or rate != self.session.get("rate", 0) >> 10)
+        self.apply.set_sensitive(bool(dirty and valid))
+
+    def update_network(self):
+        connected = bool(self.session)
+        ip = self.session.get("ip", "") if connected else ""
+        self.network_button.set_icon_name("network-offline-symbolic" if not connected else
+                                          "network-wired-symbolic" if ip else "network-vpn-symbolic")
+        self.network_button.set_tooltip_text("Нет подключения" if not connected else
+                                             "Подключено · " + ("LAN " + ip if ip else "Tailscale"))
+        if connected:
+            self.network_button.add_css_class("accent")
+        else:
+            self.network_button.remove_css_class("accent")
+        self.tail_active.set_visible(connected and not ip)
+        self.connect_tail.set_visible(not self.tail_active.get_visible())
+        for address, action, active in self.lan_actions:
+            active.set_visible(address == ip)
+            action.set_visible(address != ip)
 
     def apply_limits(self):
         quota, rate = int(self.quota.get_value()), int(self.rate.get_value())
@@ -513,6 +607,8 @@ class Window(Adw.ApplicationWindow):
         self.identity.set_sensitive(False)
         self.pair.set_sensitive(False)
         self.connection.set_subtitle("Нет соединения")
+        self.update_network()
+        self.update_limits()
         self.transfer.set_visible(False)
         self.set_peers([])
         # A cold launch can stage files before the initial ready event.
@@ -584,6 +680,7 @@ class Window(Adw.ApplicationWindow):
         self.reselect = stale
         self.target.set_sensitive(bool(peers))
         self.selected()
+        self.update_pair_actions()
 
     def current(self):
         i = self.target.get_selected()
@@ -598,8 +695,44 @@ class Window(Adw.ApplicationWindow):
     def selected(self, *_):
         if self.current():
             self.reselect = False
-        self.compose.set_sensitive(bool(self.recipient()))
+        ready = bool(self.recipient())
+        self.compose.set_sensitive(ready)
+        self.compose.set_visible(ready)
+        self.review_button.set_sensitive(ready)
         self.manage.set_sensitive(bool(self.session))
+        current = self.current()
+        online = bool(current.get("online"))
+        if ready and online:
+            self.target_icon.add_css_class("accent")
+        else:
+            self.target_icon.remove_css_class("accent")
+        if not current:
+            icon = "computer-symbolic"
+        elif not ready:
+            icon = "security-low-symbolic"
+        else:
+            icon = "channel-secure-symbolic" if online else "network-offline-symbolic"
+        self.target_icon.set_from_icon_name(icon)
+        self.target.set_title("Доверенное устройство" if ready else "Устройство")
+        self.guide.set_visible(not ready)
+        if ready:
+            return
+        self.guide_action.set_visible(True)
+        if not self.session:
+            self.guide.set_icon_name("network-offline-symbolic")
+            self.guide.set_title("Нет подключения")
+            self.guide.set_description("Выберите Tailscale или локальную сеть.")
+            self.guide_action.set_label("Выбрать сеть")
+        elif not current and any(self.peers):
+            self.guide.set_icon_name("computer-symbolic")
+            self.guide.set_title("Выберите получателя")
+            self.guide.set_description("Укажите устройство в списке выше.")
+            self.guide_action.set_visible(False)
+        else:
+            self.guide.set_icon_name("security-high-symbolic")
+            self.guide.set_title("Сопрягите устройства" if current else "Добавьте устройство")
+            self.guide.set_description("Сверьте отпечатки на обоих устройствах для первого обмена.")
+            self.guide_action.set_label("Перейти к сопряжению")
 
     def manage_peer(self):
         self.clear_pair()
@@ -760,8 +893,22 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
 
     def changed(self, buf):
-        self.send.set_sensitive(buf.get_char_count() > 0)
-        self.attach.set_sensitive(buf.get_char_count() > 0)
+        count = buf.get_char_count()
+        link = self.link.get_active()
+        self.placeholder.set_label("Вставьте ссылку" if link else "Напишите сообщение")
+        self.placeholder.set_visible(count == 0)
+        error = ""
+        if count:
+            if link:
+                if count > 16384 or not link_scheme(buf.get_text(*buf.get_bounds(), False)):
+                    error = "Укажите ссылку с поддерживаемой схемой, например https://example.org, до 16 КиБ."
+            # A Unicode code point occupies at most four UTF-8 bytes.
+            elif count > 65536 or (count > 16384 and len(buf.get_text(*buf.get_bounds(), False).encode()) > 65536):
+                error = "Максимальный размер текста — 64 КиБ."
+        self.draft_error.set_label(error)
+        self.draft_error.set_visible(bool(error))
+        for control in (self.send, self.attach, self.add_files):
+            control.set_sensitive(bool(count and not error))
 
     def draft(self):
         buf = self.text.get_buffer()
@@ -944,7 +1091,11 @@ class Window(Adw.ApplicationWindow):
         while self.inbox.get_first_child():
             self.inbox.remove(self.inbox.get_first_child())
         self.inbox_page.set_badge_number(len(self.pending))
+        self.inbox_page.set_needs_attention(any(e["type"] == "offer" for e in self.pending.values()))
         self.empty.set_visible(not self.pending and not self.history)
+        icons = {"batch": "folder-symbolic", "file": "text-x-generic-symbolic",
+                 "image": "image-x-generic-symbolic", "link": "insert-link-symbolic",
+                 "text": "insert-text-symbolic"}
         for e in [*self.pending.values(), *self.history]:
             ident = e["id"]
             group = Adw.PreferencesGroup()
@@ -957,7 +1108,7 @@ class Window(Adw.ApplicationWindow):
                 self.inbox.append(group)
                 continue
             hint = file_hint(e.get("name", "")) if e["kind"] == "file" else ""
-            item = row(title_of(e), f"{hint}{e['peer']} · {amount}")
+            item = row(title_of(e), f"{hint}{e['peer']} · {amount}", icons.get(e.get("kind")))
             if e["type"] == "offer":
                 item.add_suffix(button(lambda i=ident: self.post("reject", id=i), icon="window-close-symbolic",
                                        tip="Отклонить", style="flat"))
@@ -990,17 +1141,27 @@ class Window(Adw.ApplicationWindow):
             for item in self.addresses:
                 self.lan.remove(item)
             self.addresses = []
+            self.lan_actions = []
             for ip in e["ips"]:
                 item = row(ip, icon="network-wired-symbolic")
-                item.add_suffix(button(lambda i=ip: self.switch(i), label="Включить LAN"))
+                action = button(lambda i=ip: self.switch(i), label="Включить LAN")
+                active = Gtk.Image(icon_name="object-select-symbolic", tooltip_text="Подключено")
+                active.add_css_class("accent")
+                item.add_suffix(action)
+                item.add_suffix(active)
+                self.lan_actions.append((ip, action, active))
                 self.lan.add(item)
                 self.addresses.append(item)
+            self.update_network()
         elif kind == "ready":
             self.disconnected()
             self.session = e
+            self.selected()
             self.limits.set_sensitive(True)
             self.quota.set_value(e.get("quota", 8 << 30) >> 20)
             self.rate.set_value(e.get("rate", 0) >> 10)
+            self.update_network()
+            self.update_limits()
             self.identity.set_sensitive(True)
             self.pair.set_sensitive(True)
             self.self_row.set_title(plain(e["self"]))
@@ -1012,7 +1173,6 @@ class Window(Adw.ApplicationWindow):
         elif kind == "peers":
             if self.session:
                 self.set_peers(e["peers"])
-                self.unpin.set_visible(any(p and p["id"] == self.peer_id.get_text() and p["trusted"] for p in self.peers))
         elif kind == "pair" and self.session:
             self.confirm_pin(e["id"], e["fp"])
         elif kind in ("error", "status"):

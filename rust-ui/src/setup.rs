@@ -153,7 +153,7 @@ impl Setup {
                     ui.image((texture.id(), egui::Vec2::splat(192.)));
                 }
                 ui.vertical(|ui| {
-                    ui.strong("Это устройство");
+                    ui.horizontal(|ui| style::section(ui, "\u{e770}", "Это устройство"));
                     ui.label("Отсканируйте QR-код на втором устройстве.");
                     ui.horizontal(|ui| {
                         if ui.button("Копировать ID").clicked() {
@@ -178,7 +178,7 @@ impl Setup {
         style::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.strong("Добавить устройство");
+                style::section(ui, "\u{e710}", "Добавить устройство");
                 #[cfg(windows)]
                 if ui.button("Открыть QR из файла").clicked() {
                     if let Some(path) = rfd::FileDialog::new()
@@ -234,7 +234,7 @@ impl Setup {
         style::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.strong("Доверенные устройства в этой сети");
+                style::section(ui, "\u{e72e}", "Доверенные устройства в этой сети");
                 if ui.button("Обновить").clicked() {
                     cmd = Some(json!({"cmd":"peers"}));
                 }
@@ -307,7 +307,7 @@ impl Setup {
         style::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.strong("Подключение");
+                style::section(ui, "\u{e839}", "Подключение");
                 if ui.button("Обновить адреса").clicked() {
                     cmd = Some(json!({"cmd":"interfaces"}));
                 }
@@ -325,11 +325,11 @@ impl Setup {
             );
             ui.label("Включайте LAN только в доверенной сети.");
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Tailscale").clicked() {
+                if style::option(ui, "Tailscale", connected && self.ip.is_empty()).clicked() {
                     cmd = Some(json!({"cmd":"connect","ip":""}));
                 }
                 for ip in &self.ips {
-                    if ui.button(format!("LAN · {ip}")).clicked() {
+                    if style::option(ui, &format!("LAN · {ip}"), self.ip == *ip).clicked() {
                         cmd = Some(json!({"cmd":"connect","ip":ip}));
                     }
                 }
@@ -348,7 +348,7 @@ impl Setup {
         if connected {
             style::card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.strong("Лимиты передачи");
+                ui.horizontal(|ui| style::section(ui, "\u{e9d9}", "Лимиты передачи"));
                 let units = self.units();
                 let labels = [
                     if units[0] == 1 {

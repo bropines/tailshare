@@ -26,6 +26,8 @@ pub fn palette(ctx: &egui::Context) -> Palette {
     let visuals = ctx.style();
     p.accent = visuals.visuals.selection.stroke.color;
     p.link = visuals.visuals.hyperlink_color;
+    p.selected = p.panel.lerp_to_gamma(p.accent, 0.13);
+    p.hover = p.panel.lerp_to_gamma(p.text, 0.056);
     p
 }
 fn colors(dark: bool) -> Palette {
@@ -82,7 +84,6 @@ fn system_accent(p: &mut Palette, dark: bool) {
     if result == 0 && len >= 28 {
         let shade = |i: usize| Color32::from_rgb(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
         p.accent = shade(if dark { 1 } else { 4 });
-        p.link = shade(if dark { 0 } else { 5 });
     }
 }
 fn semibold() -> FontFamily {
@@ -133,14 +134,53 @@ fn install_fonts(ctx: &egui::Context) {
 }
 
 pub fn setup(ctx: &egui::Context) {
-    ctx.set_theme(egui::ThemePreference::System);
     install_fonts(ctx);
+    #[cfg(test)]
+    apply_colors(ctx, None);
+}
+
+// WCAG relative luminance, in linear sRGB. Keeping fills opaque also
+// prevents wallpaper and Acrylic from changing the contrast of labels.
+fn luminance(color: Color32) -> f32 {
+    let c = egui::Rgba::from(color);
+    c.r() * 0.2126 + c.g() * 0.7152 + c.b() * 0.0722
+}
+
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+pub fn on_color(bg: Color32) -> Color32 {
+    if contrast(bg, Color32::WHITE) > contrast(bg, Color32::BLACK) {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    }
+}
+
+fn readable(color: Color32, dark: bool) -> Color32 {
+    let edge = if dark { Color32::WHITE } else { Color32::BLACK };
+    // Reserve room for the active row tint, not just the canvas.
+    let surface = Color32::from_gray(if dark { 63 } else { 211 });
+    (0..=100)
+        .map(|i| color.lerp_to_gamma(edge, i as f32 / 100.))
+        .find(|c| contrast(*c, surface) >= 4.5)
+        .unwrap_or(edge)
+}
+
+pub fn apply_colors(ctx: &egui::Context, custom: Option<Color32>) {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let dark = theme == egui::Theme::Dark;
-        #[allow(unused_mut)]
         let mut p = colors(dark);
-        #[cfg(windows)]
-        system_accent(&mut p, dark);
+        if let Some(color) = custom {
+            p.accent = color;
+        } else {
+            #[cfg(windows)]
+            system_accent(&mut p, dark);
+        }
+        p.accent = readable(p.accent, dark);
+        p.link = p.accent;
         let mut v = theme.default_visuals();
         v.panel_fill = p.bg;
         v.window_fill = p.card;
@@ -160,18 +200,21 @@ pub fn setup(ctx: &egui::Context) {
         if dark {
             v.warn_fg_color = Color32::from_rgb(255, 204, 121);
         }
-        v.selection.bg_fill = p.accent.gamma_multiply(if dark { 0.42 } else { 0.24 });
+        v.selection.bg_fill = p
+            .card
+            .lerp_to_gamma(p.accent, if dark { 0.28 } else { 0.19 });
         v.selection.stroke = Stroke::new(1.5_f32, p.accent);
         v.text_cursor.stroke = Stroke::new(1.5_f32, p.accent);
         v.interact_cursor = Some(CursorIcon::PointingHand);
-        let control = Color32::from_gray(if dark { 45 } else { 251 });
-        let hover = Color32::from_gray(if dark { 50 } else { 246 });
-        let pressed = Color32::from_gray(if dark { 39 } else { 245 });
+        let control = Color32::from_gray(if dark { 57 } else { 253 });
+        let hover = Color32::from_gray(if dark { 65 } else { 243 });
+        let pressed = Color32::from_gray(if dark { 48 } else { 236 });
+        let edge = Color32::from_gray(if dark { 71 } else { 212 });
         for (state, fill, outline, fg) in [
             (&mut v.widgets.noninteractive, p.card, p.border, p.text),
-            (&mut v.widgets.inactive, control, p.border, p.text),
-            (&mut v.widgets.hovered, hover, p.border, p.text),
-            (&mut v.widgets.active, pressed, p.border, p.muted),
+            (&mut v.widgets.inactive, control, edge, p.text),
+            (&mut v.widgets.hovered, hover, edge, p.text),
+            (&mut v.widgets.active, pressed, p.accent, p.muted),
             (&mut v.widgets.open, pressed, p.border, p.text),
         ] {
             state.bg_fill = fill;
@@ -186,7 +229,7 @@ pub fn setup(ctx: &egui::Context) {
             style.animation_time = 0.12;
             style.spacing.item_spacing = vec2(8., 8.);
             style.spacing.window_margin = Margin::same(16);
-            style.spacing.button_padding = vec2(10., 5.);
+            style.spacing.button_padding = vec2(12., 5.);
             style.spacing.interact_size = vec2(36., 32.);
             style.spacing.icon_spacing = 6.;
             style.spacing.scroll.bar_width = 7.;
@@ -209,28 +252,147 @@ pub fn card(ui: &Ui) -> Frame {
         .inner_margin(Margin::symmetric(16, 14))
 }
 
+pub fn section(ui: &mut Ui, glyph: &str, label: &str) {
+    let p = palette(ui.ctx());
+    ui.label(egui::RichText::new(glyph).size(16.).color(p.link));
+    ui.label(egui::RichText::new(label).font(FontId::new(14., semibold())));
+}
+
+pub fn focus_ring(ui: &Ui, r: &Response) {
+    if r.has_focus() && r.enabled() {
+        let c = palette(ui.ctx());
+        ui.painter().rect_stroke(
+            r.rect.expand(2.),
+            6,
+            Stroke::new(2_f32, c.text),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+pub fn option(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    let p = palette(ui.ctx());
+    let mut button = Button::new(label).corner_radius(4);
+    if selected {
+        button = button.fill(p.selected).stroke(Stroke::new(1_f32, p.accent));
+    }
+    let r = ui.add(button);
+    if selected {
+        let center = r.rect.center_bottom() - vec2(0., 1.);
+        ui.painter()
+            .rect_filled(Rect::from_center_size(center, vec2(18., 3.)), 2, p.accent);
+    }
+    focus_ring(ui, &r);
+    r
+}
+
 pub fn primary(ui: &mut Ui, label: &str) -> Response {
-    ui.scope(|ui| {
-        let p = palette(ui.ctx());
-        let ink = if ui.visuals().dark_mode {
-            Color32::BLACK
-        } else {
-            Color32::WHITE
-        };
-        let widgets = &mut ui.visuals_mut().widgets;
-        for (state, fill) in [
-            (&mut widgets.inactive, p.accent),
-            (&mut widgets.hovered, p.accent.gamma_multiply(0.90)),
-            (&mut widgets.active, p.accent.gamma_multiply(0.8)),
-        ] {
-            state.bg_fill = fill;
-            state.weak_bg_fill = fill;
-            state.bg_stroke = Stroke::NONE;
-            state.fg_stroke.color = ink;
-        }
-        ui.add(Button::new(label).min_size(vec2(0., 32.)))
-    })
-    .inner
+    let p = palette(ui.ctx());
+    if !ui.is_enabled() {
+        return ui.add(Button::new(label).min_size(vec2(90., 32.)));
+    }
+    let ink = on_color(p.accent);
+    let response = ui
+        .scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            for (state, mix) in [
+                (&mut widgets.inactive, 0.0),
+                (&mut widgets.hovered, 0.07),
+                (&mut widgets.active, 0.14),
+            ] {
+                let fill = p.accent.lerp_to_gamma(ink, mix);
+                state.bg_fill = fill;
+                state.weak_bg_fill = fill;
+                state.bg_stroke = Stroke::NONE;
+                state.fg_stroke.color = ink;
+            }
+            ui.add(
+                Button::new(egui::RichText::new(label).font(FontId::new(14., semibold())))
+                    .min_size(vec2(90., 32.)),
+            )
+        })
+        .inner;
+    focus_ring(ui, &response);
+    response
+}
+
+pub fn toggle(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
+    let p = palette(ui.ctx());
+    let font = FontId::proportional(14.);
+    let text = ui.painter().layout_no_wrap(label.to_string(), font, p.text);
+    let (rect, mut r) = ui.allocate_exact_size(vec2(48. + text.size().x, 32.), Sense::click());
+    if r.clicked() {
+        *value = !*value;
+        r.mark_changed();
+    }
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *value, label)
+    });
+    let track = Rect::from_center_size(rect.left_center() + vec2(20., 0.), vec2(40., 20.));
+    let t = ui.ctx().animate_bool_with_time(r.id, *value, 0.12);
+    let fill = if *value {
+        p.accent
+    } else if r.hovered() {
+        p.hover
+    } else {
+        p.card
+    };
+    ui.painter().rect(
+        track,
+        10,
+        fill,
+        Stroke::new(1_f32, if *value { p.accent } else { p.muted }),
+        StrokeKind::Inside,
+    );
+    let thumb = track.left_center() + vec2(10. + 20. * t, 0.);
+    ui.painter().circle_filled(
+        thumb,
+        if r.hovered() { 7. } else { 6. },
+        if *value { on_color(fill) } else { p.muted },
+    );
+    ui.painter().galley(
+        rect.left_center() + vec2(48., -text.size().y / 2.),
+        text,
+        p.text,
+    );
+    focus_ring(ui, &r);
+    r
+}
+
+/// This area is also a keyboard-operable file picker.
+pub fn drop_target(ui: &mut Ui) -> Response {
+    let p = palette(ui.ctx());
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 94.), Sense::click());
+    let dragging = ui.input(|i| !i.raw.hovered_files.is_empty());
+    let highlight = r.hovered() || dragging || r.has_focus();
+    let fill = if highlight { p.selected } else { p.bg };
+    let stroke = Stroke::new(
+        if highlight { 1.5_f32 } else { 1_f32 },
+        if highlight { p.accent } else { p.border },
+    );
+    ui.painter().rect(rect, 6, fill, stroke, StrokeKind::Inside);
+    ui.painter().text(
+        rect.center() - vec2(0., 15.),
+        Align2::CENTER_CENTER,
+        "\u{e898}",
+        FontId::proportional(24.),
+        p.accent,
+    );
+    let label = if dragging {
+        "Отпустите, чтобы добавить"
+    } else {
+        "Перетащите файлы и папки или нажмите для выбора"
+    };
+    ui.painter().text(
+        rect.center() + vec2(0., 17.),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(14.),
+        p.muted,
+    );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    focus_ring(ui, &r);
+    r
 }
 
 pub fn logo(ui: &mut Ui) {
@@ -276,9 +438,9 @@ pub fn device(ui: &mut Ui, name: &str, online: bool) {
     let p = ui.painter();
     let c = rect.center();
     let (bg, fg) = if online {
-        (Color32::TRANSPARENT, colors.text)
+        (colors.card, colors.text)
     } else {
-        (Color32::TRANSPARENT, colors.muted)
+        (colors.card, colors.muted)
     };
     p.rect_filled(rect, 10, bg);
     let pen = Stroke::new(1.65_f32, fg);
@@ -337,6 +499,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_accents_keep_controls_readable() {
+        for dark in [true, false] {
+            for r in (0..=255).step_by(17) {
+                for g in (0..=255).step_by(17) {
+                    for b in (0..=255).step_by(17) {
+                        let accent = readable(Color32::from_rgb(r, g, b), dark);
+                        let ink = on_color(accent);
+                        let p = colors(dark);
+                        for surface in [p.card, p.panel, p.panel.lerp_to_gamma(accent, 0.13)] {
+                            assert!(
+                                contrast(accent, surface) >= 4.5,
+                                "{accent:?} on {surface:?}"
+                            );
+                        }
+                        for t in [0., 0.07, 0.14] {
+                            let fill = accent.lerp_to_gamma(ink, t);
+                            assert!(contrast(fill, ink) >= 4.5, "{ink:?} on {fill:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn russian_controls_at_multiple_scales() {
         let ctx = egui::Context::default();
         setup(&ctx);
@@ -374,6 +561,14 @@ mod tests {
 pub fn nav(ui: &mut Ui, glyph: &str, label: &str, active: bool) -> Response {
     let p = palette(ui.ctx());
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            active,
+            label,
+        )
+    });
     let paint = ui.painter();
     if active || r.hovered() || r.has_focus() {
         paint.rect_filled(rect, 4, if active { p.selected } else { p.hover });
@@ -393,7 +588,7 @@ pub fn nav(ui: &mut Ui, glyph: &str, label: &str, active: bool) -> Response {
         Align2::CENTER_CENTER,
         glyph,
         FontId::proportional(16.),
-        p.text,
+        if active { p.accent } else { p.text },
     );
     paint.text(
         rect.left_center() + vec2(44., 0.),

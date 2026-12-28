@@ -36,6 +36,23 @@ class InstallerTest(unittest.TestCase):
             update(self.root, self.script, False)
         self.assertFalse(self.desktop.exists() or self.action.exists())
 
+    def test_icons_and_legacy_uninstall(self):
+        update(self.root, self.script, True)
+        icons = list((self.root / "icons/hicolor").glob("*/apps/*.svg"))
+        self.assertEqual({i.name for i in icons}, {"io.github.bropines.TailShare.svg",
+                                                   "io.github.bropines.TailShare-symbolic.svg"})
+        self.assertIn("Icon=io.github.bropines.TailShare", self.desktop.read_text())
+        icons[0].write_text("foreign")
+        with self.assertRaises(ValueError):
+            update(self.root, self.script, False)
+        self.assertTrue(self.desktop.exists() and self.action.exists())
+        self.assertEqual(icons[0].read_text(), "foreign")
+        for icon in icons:
+            icon.unlink()
+        self.desktop.write_text(self.desktop.read_text().replace("Icon=io.github.bropines.TailShare", "Icon=mail-send"))
+        update(self.root, self.script, False)
+        self.assertFalse(self.desktop.exists() or self.action.exists())
+
     def test_conflicts(self):
         self.action.parent.mkdir(parents=True)
         self.action.write_text("foreign")

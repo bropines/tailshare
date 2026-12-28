@@ -538,13 +538,21 @@ final class FinderDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func present(_ urls: [URL]) -> Bool {
-        let model = Self.model
+    static func showWindow() {
         NSApp.activate(ignoringOtherApps: true)
+        if let modal = NSApp.modalWindow {
+            modal.makeKeyAndOrderFront(nil)
+            return
+        }
         if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
+    }
+
+    private func present(_ urls: [URL]) -> Bool {
+        let model = Self.model
+        Self.showWindow()
         model.page = .send
         guard model.finderSelection == nil, model.sharedDraft == nil, NSApp.modalWindow == nil else {
             model.note = "Сначала отправьте или отмените текущее выделение."

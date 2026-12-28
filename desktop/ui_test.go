@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -56,5 +57,28 @@ func TestNativeUI(t *testing.T) {
 		if want == "ready" && (got["self"] != "self" || got["qr"] == "") {
 			t.Fatal("missing identity")
 		}
+	}
+}
+
+type closingUI struct{ peers bool }
+
+func (w *closingUI) Write(b []byte) (int, error) {
+	if w.peers {
+		return 0, io.ErrClosedPipe
+	}
+	w.peers = bytes.Contains(b, []byte(`"type":"peers"`))
+	return len(b), nil
+}
+
+func TestHostedExitAfterPeers(t *testing.T) {
+	dir := t.TempDir()
+	for _, key := range []string{"LOCALAPPDATA", "XDG_CONFIG_HOME", "HOME", "APPDATA"} {
+		t.Setenv(key, dir)
+	}
+	_, api := testNetwork(t)
+	listen := func(_, _ string) (net.Listener, error) { return net.Listen("tcp4", "127.0.0.1:0") }
+	out := new(closingUI)
+	if err := serveHostedUI(t.Context(), api, strings.NewReader(`{"cmd":"connect"}`), out, listen, make(chan shellPreview)); err != nil || !out.peers {
+		t.Fatal(err, out.peers)
 	}
 }

@@ -1,4 +1,5 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod appearance;
 mod bridge;
 mod material;
 mod setup;
@@ -112,6 +113,7 @@ struct Decision {
 }
 struct App {
     material: material::Material,
+    appearance: appearance::Appearance,
     bridge: Option<bridge::Bridge>,
     tray: Option<shell::Tray>,
     setup: setup::Setup,
@@ -144,6 +146,7 @@ impl App {
         let tray = shell::Tray::for_window(cc).ok();
         let mut a = Self {
             material: material::Material::new(cc),
+            appearance: appearance::Appearance::new(&cc.egui_ctx),
             tray,
             setup: Default::default(),
             tab: 0,
@@ -322,12 +325,27 @@ impl App {
                 ui.add(Label::new(&d.details).wrap());
             });
             ui.add_space(8.);
-            ui.horizontal(|ui| {
-                if ui.button("Отменить").clicked() {
-                    decision = Some(false)
-                }
-                if primary(ui, "Подтвердить").clicked() {
+            ui.separator();
+            ui.columns(2, |cols| {
+                let action = if d.clear {
+                    "Отправить"
+                } else {
+                    "Подтвердить"
+                };
+                if cols[0]
+                    .with_layout(Layout::top_down_justified(Align::Center), |ui| {
+                        primary(ui, action)
+                    })
+                    .inner
+                    .clicked()
+                {
                     decision = Some(true)
+                }
+                if cols[1]
+                    .add_sized([cols[1].available_width(), 32.], Button::new("Отменить"))
+                    .clicked()
+                {
+                    decision = Some(false)
                 }
             });
         });
@@ -346,6 +364,17 @@ impl App {
             } else if ok {
                 self.send(d.command);
             }
+        }
+    }
+    fn tray_activity(&self) -> shell::Activity {
+        if self.me.is_empty() {
+            shell::Activity::Offline
+        } else if self.active.iter().any(|a| s(a, "type") == "offer") {
+            shell::Activity::Request
+        } else if !self.active.is_empty() || self.pending.is_some() {
+            shell::Activity::Transfer
+        } else {
+            shell::Activity::Ready
         }
     }
     fn sidebar(&mut self, ctx: &Context) {
@@ -405,9 +434,14 @@ impl App {
                         }
                     });
                 });
+                let list_gap = 14.;
+                let add_height = 36.;
+                let actions_height = 32.;
+                let footer =
+                    list_gap + add_height + actions_height + 2. * ui.spacing().item_spacing.y;
                 ScrollArea::vertical()
                     .id_salt("peers")
-                    .max_height((ui.available_height() - 98.).max(60.))
+                    .max_height((ui.available_height() - footer).max(0.))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if self.peers.is_empty() {
@@ -425,45 +459,55 @@ impl App {
                             } else {
                                 s(p, "name")
                             };
-                            let f =
-                                Frame::new()
-                                    .fill(if chosen {
-                                        c.selected
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .inner_margin(8)
-                                    .corner_radius(4)
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            device(ui, name, yes(p, "online"));
-                                            ui.vertical(|ui| {
-                                                ui.add(
-                                                    Label::new(RichText::new(name).strong())
-                                                        .truncate(),
-                                                );
-                                                let desc = if !yes(p, "trusted") {
-                                                    "Требуется сопряжение"
-                                                } else if yes(p, "online") {
-                                                    "В сети"
-                                                } else {
-                                                    "Сопряжено"
-                                                };
-                                                ui.label(RichText::new(desc).small().color(
+                            let f = Frame::new()
+                                .fill(if chosen {
+                                    c.selected
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .inner_margin(8)
+                                .corner_radius(4)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        device(ui, name, yes(p, "online"));
+                                        ui.vertical(|ui| {
+                                            ui.add(
+                                                Label::new(RichText::new(name).strong()).truncate(),
+                                            );
+                                            let desc = if !yes(p, "trusted") {
+                                                "Требуется сопряжение"
+                                            } else if yes(p, "online") {
+                                                "В сети"
+                                            } else {
+                                                "Сопряжено"
+                                            };
+                                            ui.add(
+                                                Label::new(RichText::new(desc).small().color(
                                                     if chosen { c.accent } else { c.muted },
-                                                ));
-                                            });
+                                                ))
+                                                .truncate(),
+                                            );
                                         });
                                     });
+                                });
                             let r = ui
                                 .interact(f.response.rect, Id::new(("device", id)), Sense::click())
                                 .on_hover_text(id);
                             if r.hovered() {
                                 ui.painter().rect_stroke(
                                     r.rect,
-                                    10,
-                                    Stroke::new(1.0_f32, c.border),
+                                    4,
+                                    Stroke::new(1.0_f32, c.muted),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            focus_ring(ui, &r);
+                            if chosen {
+                                ui.painter().rect_stroke(
+                                    r.rect,
+                                    4,
+                                    Stroke::new(1_f32, c.accent),
                                     StrokeKind::Inside,
                                 );
                             }
@@ -476,9 +520,10 @@ impl App {
                             }
                         }
                     });
+                ui.add_space(list_gap);
                 if ui
                     .add_sized(
-                        [ui.available_width(), 36.],
+                        [ui.available_width(), add_height],
                         Button::new("\u{e710}   Добавить устройство"),
                     )
                     .clicked()
@@ -486,11 +531,23 @@ impl App {
                     self.tab = 2
                 }
                 ui.horizontal(|ui| {
-                    if self.tray.is_some() && ui.button("В трей").clicked() {
+                    let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+                    ui.spacing_mut().button_padding.x = 7.;
+                    if self.tray.is_some()
+                        && ui
+                            .add_sized([width, actions_height], Button::new("\u{e74b}   В трей"))
+                            .clicked()
+                    {
                         self.hidden = true;
                         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                     }
-                    if ui.button("Выход").clicked() {
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), actions_height],
+                            Button::new("\u{e7e8}   Выход"),
+                        )
+                        .clicked()
+                    {
                         self.exit = true;
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
@@ -524,30 +581,19 @@ impl App {
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.strong("Вложения");
+                section(ui, "\u{e723}", "Вложения");
                 ui.label(RichText::new(format!("{} / 32", self.draft.paths.len())).color(c.muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Выбрать папку").clicked() {
+                    if ui.button("\u{e8b7}   Папка").clicked() {
                         self.choose(true)
                     }
-                    if ui.button("Добавить файлы").clicked() {
+                    if ui.button("\u{e710}   Добавить файлы").clicked() {
                         self.choose(false)
                     }
                 });
             });
             if self.draft.paths.is_empty() {
-                let (rect, r) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 77.), Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 7, if r.hovered() { c.border } else { c.bg });
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "Перетащите файлы и папки сюда",
-                    FontId::proportional(16.),
-                    c.muted,
-                );
-                if r.clicked() {
+                if drop_target(ui).clicked() {
                     self.choose(false)
                 }
             } else {
@@ -558,10 +604,14 @@ impl App {
                     .show(ui, |ui| {
                         for (i, p) in self.draft.paths.iter().enumerate() {
                             ui.horizontal(|ui| {
-                                if ui.small_button("×").clicked() {
+                                if ui
+                                    .add(Button::new("\u{e711}").frame(false))
+                                    .on_hover_text("Убрать из списка")
+                                    .clicked()
+                                {
                                     remove = Some(i)
                                 }
-                                ui.add(Label::new(p).wrap());
+                                ui.add(Label::new(p).truncate()).on_hover_text(p);
                             });
                         }
                     });
@@ -574,9 +624,11 @@ impl App {
         card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.strong("Сообщение");
-                ui.checkbox(&mut self.draft.link, "Передать как ссылку");
-                if yes(&peer, "trusted") && ui.button("Фото из буфера…").clicked() {
+                section(ui, "\u{e8bd}", "Сообщение");
+                ui.add_space(6.);
+                toggle(ui, &mut self.draft.link, "Как ссылку");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if yes(&peer, "trusted") && ui.button("\u{e77f}   Фото из буфера…").clicked() {
                     self.ask(
                         "Отправить фото из буфера?",
                         format!("Получатель · {name}\n{}\nБудет отправлено изображение из буфера на момент подтверждения, отдельно от черновика.", s(&peer, "id")),
@@ -584,8 +636,16 @@ impl App {
                         false,
                     );
                 }
+                });
             });
-            ui.add(TextEdit::multiline(&mut self.draft.text).desired_rows(5).desired_width(f32::INFINITY).hint_text("Текст, ссылка или подпись к файлам…").margin(12));
+            let input = ui.add(TextEdit::multiline(&mut self.draft.text)
+                .desired_rows(if ui.ctx().screen_rect().height() < 610. { 3 } else { 5 }).desired_width(f32::INFINITY)
+                .hint_text(if self.draft.link {"Вставьте ссылку…"} else {"Текст или подпись к файлам…"})
+                .margin(12));
+            if input.has_focus() {
+                let bottom = input.rect.shrink(2.);
+                ui.painter().line_segment([bottom.left_bottom(),bottom.right_bottom()],Stroke::new(2_f32,c.accent));
+            }
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{} / {} КиБ", amount(self.draft.text.len() as u64), if self.draft.link { 16 } else { 64 })).color(c.muted).small());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -594,7 +654,16 @@ impl App {
                         if ui.button("Отменить все…").clicked() {
                             self.ask("Прервать все отправки?", "Остановятся активные и ожидающие отправки.".into(), json!({"cmd":"cancel"}), false)
                         }
-                    } else if primary(ui, "Отправить…").clicked() {
+                    } else if ui
+                        .add_enabled_ui(!self.draft.empty() && yes(&peer, "trusted"), |ui| {
+                            primary(ui,"\u{e724}   Отправить…")
+                        })
+                        .inner
+                        .on_disabled_hover_text(if !yes(&peer,"trusted"){
+                            "Выберите сопряжённое устройство"
+                        } else {
+                            "Добавьте файл или сообщение"
+                        }).clicked() {
                         match self.draft.message(&peer) {
                             Ok(msg) => {
                                 let details = format!("Получатель · {}\n{}\n\n{}\n{}\n\nПапки отправляются целиком, включая скрытые файлы.", name, s(&peer, "id"), self.draft.paths.join("\n"), self.draft.text);
@@ -603,7 +672,7 @@ impl App {
                             Err(e) => self.warn(e),
                         }
                     }
-                    if ui.button("Очистить").clicked() {
+                    if ui.add_enabled(!self.draft.empty(),Button::new("Очистить")).clicked() {
                         self.draft = Default::default()
                     }
                 });
@@ -635,9 +704,9 @@ impl App {
         };
         if inbox {
             ui.horizontal(|ui| {
-                ui.label("Последние 16 получений");
+                ui.label("Недавно полученные");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Папка входящих").clicked() {
+                    if ui.button("\u{e8b7}   Папка входящих").clicked() {
                         self.send(json!({"cmd":"inbox"}));
                     }
                 });
@@ -675,7 +744,7 @@ impl App {
                     });
                     if ty == "offer" {
                         ui.horizontal(|ui| {
-                            if primary(ui, "Принять").clicked() {
+                            if primary(ui, "\u{e73e}   Принять").clicked() {
                                 self.send(json!({"cmd":"accept","id":id}));
                             }
                             if ui.button("Отклонить").clicked() {
@@ -723,16 +792,24 @@ impl App {
                         }
                     } else {
                         let speed = v["speed"].as_u64().unwrap_or_default();
+                        let ratio=(done as f64 / n.max(1) as f64).clamp(0.,1.) as f32;
                         ui.horizontal(|ui| {
-                            ui.add(
-                                ProgressBar::new((done as f64 / n.max(1) as f64) as f32)
-                                    .desired_width((ui.available_width() - 102.).max(60.))
-                                    .text(if ty == "started" { "Ожидаем подтверждения".to_owned() } else { format!("{}  ·  {}/с", amount(done), amount(speed)) }),
-                            );
-                            if ui.button("Остановить").clicked() {
-                                self.send(json!({"cmd":"cancel","id":id,"outgoing":outgoing}));
+                            if ty=="started" {
+                                ui.label("Ожидаем подтверждения");
+                            } else {
+                                ui.strong(format!("{} %",if done<n {(ratio*100.).floor().min(99.) as u32}else{100}));
+                                ui.label(format!("{} из {}  ·  {}/с",amount(done),amount(n),amount(speed)));
                             }
+                            ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
+                                if ui.button("Остановить").clicked() {
+                                    self.send(json!({"cmd":"cancel","id":id,"outgoing":outgoing}));
+                                }
+                            });
                         });
+                        if ty!="started" {
+                            ui.visuals_mut().extreme_bg_color=c.card.lerp_to_gamma(c.text,0.16);
+                            ui.add(ProgressBar::new(ratio).desired_height(5.).fill(c.accent));
+                        }
                     }
                 });
             });
@@ -779,6 +856,16 @@ impl eframe::App for App {
                     self.send(json!({"cmd":"web-stop"}));
                 }
                 shell::TrayAction::Show => self.reveal(ctx),
+                shell::TrayAction::Inbox | shell::TrayAction::Settings => {
+                    self.reveal(ctx);
+                    if self.confirm.is_none() {
+                        self.tab = if action == shell::TrayAction::Inbox {
+                            1
+                        } else {
+                            3
+                        };
+                    }
+                }
                 shell::TrayAction::Exit => {
                     self.exit = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -801,6 +888,18 @@ impl eframe::App for App {
             } else {
                 self.warn("Нужны локальные файлы")
             }
+        }
+        if shell::appearance_changed() {
+            self.appearance.refresh(ctx);
+            self.material.invalidate();
+        }
+        let activity = self.tray_activity();
+        if let Some(tray) = &mut self.tray {
+            tray.update(shell::TrayState {
+                activity,
+                web: self.web,
+                tailscale: self.network == "Tailscale",
+            });
         }
         self.material.sync(ctx);
         self.sidebar(ctx);
@@ -826,19 +925,24 @@ impl eframe::App for App {
                         .on_hover_text(&self.status);
                 });
             });
-        CentralPanel::default().frame(Frame::new().fill(self.material.background(c.bg,true)).inner_margin(Margin::symmetric(24, 14))).show(ctx, |ui| {
-            ScrollArea::vertical().id_salt(("page", self.tab)).auto_shrink([false, false]).show(ui, |ui| {
+        let surface = Frame::new()
+            .fill(self.material.background(c.bg, true))
+            .inner_margin(Margin::symmetric(24, 14));
+        CentralPanel::default().frame(surface).show(ctx, |ui| {
+            let scroll=ScrollArea::vertical().id_salt(("page", self.tab)).auto_shrink([false,false]);
+            scroll.show(ui, |ui| {
                 ui.add_space(12.);
                 ui.heading(["Отправить", "Входящие", "Сопряжение", "Настройки"][self.tab]);
                 ui.add_space(8.);
                 self.activity(ui, false);
                 if self.tab == 3 {
-self.material.settings(ui);
+                    self.appearance.settings(ui);
+                    self.material.settings(ui);
                     card(ui).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
-                            ui.strong("Веб-интерфейс");
-                            ui.label(if self.web { "Работает" } else { "Выключен" });
+                            section(ui,"\u{e774}","Веб-интерфейс");
+                            ui.colored_label(if self.web { c.accent } else { c.muted }, if self.web { "Работает" } else { "Выключен" });
                             if ui.add_enabled(self.network == "Tailscale", Button::new("Открыть в браузере")).clicked() {
                                 self.send(json!({"cmd":"web-open"}));
                             }
@@ -846,7 +950,7 @@ self.material.settings(ui);
                                 self.send(json!({"cmd":"web-stop"}));
                             }
                         });
-                        ui.label(RichText::new("Только для Tailscale на этом компьютере. Браузер покажет новые принятые сообщения и ссылки. Не передавайте адрес страницы другим людям.").small().color(c.muted));
+                        ui.label(RichText::new("Только для Tailscale на этом компьютере. Браузер покажет новые сообщения и ссылки. Не передавайте адрес страницы другим людям.").small().color(c.muted));
                     });
                 }
 

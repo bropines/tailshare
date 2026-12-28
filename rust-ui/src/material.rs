@@ -1,5 +1,6 @@
 //! Per-window composition. Never lower the opacity of text, QR images or controls.
 use eframe::egui::{self, Color32, Ui};
+pub use os::{read_colors, save_colors};
 use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -74,6 +75,9 @@ impl Material {
             saved: true,
         }
     }
+    pub fn invalidate(&mut self) {
+        self.check = Instant::now();
+    }
     pub fn sync(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         if self.choice.mode != Mode::Solid && (self.previous.is_none() || now >= self.check) {
@@ -117,12 +121,9 @@ impl Material {
         crate::style::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Фон окна");
+                crate::style::section(ui, "\u{e7f4}", "Фон окна");
                 for mode in MODES {
-                    if ui
-                        .selectable_label(self.choice.mode == mode, mode.label())
-                        .clicked()
-                    {
+                    if crate::style::option(ui, mode.label(), self.choice.mode == mode).clicked() {
                         self.choice.mode = mode;
                     }
                 }
@@ -215,12 +216,21 @@ mod os {
     pub fn read() -> u32 {
         dword(KEY, w!("WindowMaterial")).unwrap_or(0)
     }
+    pub fn read_colors() -> u32 {
+        dword(KEY, w!("ThemeAccent")).unwrap_or(0)
+    }
+    pub fn save_colors(n: u32) -> bool {
+        write(w!("ThemeAccent"), n)
+    }
     pub fn save(n: u32) -> bool {
+        write(w!("WindowMaterial"), n)
+    }
+    fn write(name: PCWSTR, n: u32) -> bool {
         unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 KEY,
-                w!("WindowMaterial"),
+                name,
                 REG_DWORD,
                 (&n as *const u32).cast(),
                 4,
@@ -346,6 +356,12 @@ mod os {
     }
     pub fn read() -> u32 {
         0
+    }
+    pub fn read_colors() -> u32 {
+        0
+    }
+    pub fn save_colors(_: u32) -> bool {
+        false
     }
     pub fn save(_: u32) -> bool {
         false

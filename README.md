@@ -29,11 +29,11 @@ TailShare работает поверх уже установленного Tail
 | [Терминал](desktop/CLI.md) | Команды, JSON, stdin/stdout | Соберите Go-клиент по инструкции ниже |
 
 <table>
-<tr><td width="33%"><a href="docs/screens/windows-send.png"><img alt="Отправка в Windows" src="docs/screens/windows-send.png"></a></td><td width="33%"><a href="docs/screens/linux-progress.png"><img alt="Передача и проверка в GNOME" src="docs/screens/linux-progress.png"></a></td><td width="33%"><a href="docs/screens/macos-send.png"><img alt="Окно отправки на macOS" src="docs/screens/macos-send.png"></a></td></tr>
+<tr><td width="33%"><a href="docs/screens/windows-fluent-list.png"><img alt="Отправка в Windows" src="docs/screens/windows-fluent-list.png"></a></td><td width="33%"><a href="docs/screens/linux-progress.png"><img alt="Передача и проверка в GNOME" src="docs/screens/linux-progress.png"></a></td><td width="33%"><a href="docs/screens/macos-send.png"><img alt="Окно отправки на macOS" src="docs/screens/macos-send.png"></a></td></tr>
 <tr><th>Windows</th><th>GNOME</th><th>macOS</th></tr>
 </table>
 
-Снимки используют демонстрационные данные. Клиенты в разработке. Каталог `dist` создаётся локально при сборке.
+В предпросмотре egui для Windows и на снимках других клиентов показаны демонстрационные данные. Клиенты в разработке. Каталог `dist` создаётся локально при сборке.
 
 ## Отправка из файлового менеджера
 

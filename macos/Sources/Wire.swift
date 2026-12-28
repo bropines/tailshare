@@ -204,6 +204,8 @@ struct Inbox {
     var history = [Transfer]()
     var outgoing = [Transfer]()
     var results = [SendResult]()
+    var awaitingConsent: Int { pending.filter { !$0.accepted }.count }
+    var activeCount: Int { pending.count - awaitingConsent + outgoing.count }
     var verifying: Bool { outgoing.contains { $0.verifying } || pending.contains { $0.verifying } }
     var progress: Double? {
         let bytes = outgoing.reduce(0.0) { $0 + Double($1.total) }
@@ -255,6 +257,30 @@ struct Inbox {
                 if history.count > 16 { history.removeLast() }
             }
         default: break
+        }
+    }
+}
+
+// Menu bar status deliberately omits names, paths, addresses and message bodies.
+// The same symbol works in light and dark mode and does not rely on color.
+struct MenuStatus {
+    let symbol, title: String
+    init(_ inbox: Inbox, connected: Bool) {
+        if !connected {
+            symbol = "bolt.slash"
+            title = "Нет подключения"
+        } else if inbox.awaitingConsent > 0 {
+            symbol = "tray.and.arrow.down.fill"
+            title = "Ждут ответа · \(inbox.awaitingConsent)"
+        } else if inbox.verifying {
+            symbol = "hourglass"
+            title = "Проверка передачи"
+        } else if inbox.activeCount > 0 {
+            symbol = "arrow.up.arrow.down.circle.fill"
+            title = "Активные передачи · \(inbox.activeCount)"
+        } else {
+            symbol = "arrow.left.arrow.right"
+            title = "Готов к обмену"
         }
     }
 }

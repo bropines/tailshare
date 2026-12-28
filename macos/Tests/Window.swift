@@ -64,7 +64,19 @@ struct RenderWindow {
         w.center()
         w.orderFrontRegardless()
         defer { w.orderOut(nil) }
-        for (page, file) in [(Page.send, "send"), (.send, "share"), (.inbox, "inbox"), (.pair, "pair"), (.network, "network")] {
+        let screens: [(Page, String)] = [
+            (.send, "send"), (.send, "share"), (.inbox, "inbox"), (.pair, "pair"), (.network, "network"),
+            (.send, "compact-dark"), (.inbox, "inbox-dark")
+        ]
+        for (page, file) in screens {
+            let compact = file.hasSuffix("-dark")
+            w.appearance = NSAppearance(named: compact ? .darkAqua : .aqua)
+            w.setContentSize(compact ? NSSize(width: 760, height: 540) : NSSize(width: 940, height: 650))
+            if file == "compact-dark" {
+                model.draft = ""
+                model.asLink = true
+                model.peers.append(Peer(id: "offline", name: "MacBook Air", trusted: true, online: false, fp: fp))
+            }
             model.sharedDraft = file == "share" ? SharedDraft(.link, bytes: Data("https://example.org/travel".utf8)) : nil
             model.page = page
             RunLoop.main.run(until: Date().addingTimeInterval(1))
