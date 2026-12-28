@@ -177,6 +177,14 @@ func (e *Engine) proposeMessage(peer string, m message) (*offer, error) {
 		return nil, ErrProtocol
 	}
 	switch m.Kind {
+	case "wifi":
+		if !e.cfg.AllowWiFi || m.Chunks || m.Reuse || m.Size != 0 || m.Total != 0 || m.Name != "" || m.MIME != "" || m.SHA256 != "" {
+			return nil, ErrProtocol
+		}
+	case "stream":
+		if e.cfg.ConsumeStream == nil || !validStream(m, e.cfg.MaxFileSize) {
+			return nil, ErrProtocol
+		}
 	case "batch":
 		n, err := validateBatch(m.Entries, e.cfg.MaxFileSize)
 		if err != nil || !m.Chunks || n != m.Total || m.Size != 0 || m.MIME != "" || m.SHA256 != "" || e.cfg.ReceiveDir == "" {
@@ -248,6 +256,12 @@ func (e *Engine) deliverMessage(peer, id string, m message) error {
 	}
 	event := o.event("received")
 	switch o.meta.Kind {
+	case "wifi":
+		w, err := ParseWiFi([]byte(m.Text))
+		if err != nil || m.URL != "" || !e.cfg.AllowWiFi {
+			return ErrProtocol
+		}
+		event.WiFi = &w
 	case "link":
 		if len(m.URL) != o.meta.Size || m.Text != "" {
 			return ErrOffer

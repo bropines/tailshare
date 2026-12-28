@@ -20,6 +20,7 @@ import (
 type uiCommand struct {
 	Cmd, IP, ID, FP, Value string
 	Paths                  []string
+	Parts                  []tailshare.Part
 	Quota, Rate            int64
 	Outgoing               bool
 }
@@ -272,7 +273,7 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 				}
 			}
 			return errors.New("Файл отсутствует в истории")
-		case "file", "files", "folder", "text", "send", "clipboard-image":
+		case "bundle", "file", "files", "folder", "text", "send", "clipboard-image":
 			if c.FP == "" || s.pins.get(c.ID) != c.FP {
 				return tailshare.ErrUntrusted
 			}
@@ -284,6 +285,8 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 			switch c.Cmd {
 			case "clipboard-image":
 				j, err = importPNG(c.ID, c.Value)
+			case "bundle":
+				j, err = gatherBundle(c.ID, c.Paths, c.Parts)
 			case "files":
 				j, err = gather(c.ID, c.Paths, false)
 			case "folder":

@@ -20,7 +20,7 @@ func (q *scheduler) recordFailure(a *outgoing, err error) {
 		return
 	}
 	item := failure{tag: a.tag, label: a.cmd, peer: a.id, reason: err.Error()}
-	if a.priority() > 0 && a.remove == nil {
+	if a.priority() > 0 && a.remove == nil && len(a.inline) == 0 {
 		j := a.job
 		item.retry = &j
 		item.label = filepath.Base(j.value)

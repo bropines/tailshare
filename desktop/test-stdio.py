@@ -1,4 +1,5 @@
 """One-shot CLI contract. Launch only via test-stdio.sh on dummy addresses."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -82,9 +83,17 @@ def transfer(kind, send, raw=True, data=b"", reject=False, output=None):
         assert once(["probe", *src])["type"] == "ready"
         if reject:
             once(["send", *src, "link", "https://example.org/"], status=4)
-        result = once(["send", *src, "--streams", "32", *send], data=data)
-        assert result == {"type": "delivered", "peer": "lan:" + ip2}
-        out, err = p.communicate(timeout=10)
+        # A live stream may exceed pipe capacity before the sender gets its
+        # receipt. Drain both receiver pipes concurrently with the send.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(once, ["send", *src, "--streams", "32", *send], data)
+            try:
+                out, err = p.communicate(timeout=10)
+            except sp.TimeoutExpired:
+                p.kill()
+                p.communicate()
+                raise
+            assert result.result() == {"type": "delivered", "peer": "lan:" + ip2}
         assert p.returncode == 0, (p.returncode, err)
         if "--progress" in send:
             check_progress(err, False)
@@ -133,4 +142,32 @@ assert Path(received["output"]) == dest and (dest / folder.name / "two").read_by
 base = Path(received["path"])
 assert (base / f.name).read_bytes() == b"one"
 assert (base / folder.name / "two").read_bytes() == b"two"
-print("PASS: stdio, explicit consent, wrong kind, timeout, pins, probe, text, URL, binary and batch, QR identity, progress, output")
+
+parts = [
+    {"kind": "text", "value": "Описание\n🌱"},
+    {"kind": "link", "value": "https://example.org/reading"},
+    {"kind": "html", "value": "<strong>example</strong>"},
+]
+manifest = json.dumps(parts, ensure_ascii=False).encode()
+for paths in ([], [str(f), str(folder)]):
+    event = transfer("batch", ["bundle", "-", *paths], raw=False, data=manifest)
+    assert event["kind"] == "batch" and event["type"] == "received"
+    base = Path(event["path"])
+    expected = {"001-text.txt", "002-link.txt", "003-html.html.txt"}
+    if paths:
+        expected.update({f.name, folder.name})
+        assert (base / f.name).read_bytes() == b"one"
+        assert (base / folder.name / "two").read_bytes() == b"two"
+    assert {item.name for item in base.iterdir()} == expected
+    for part, name in zip(parts, ["001-text.txt", "002-link.txt", "003-html.html.txt"]):
+        assert (base / name).read_bytes() == part["value"].encode()
+
+payload = binary[:1024 * 1024 + 97]
+assert transfer("stream", ["--progress", "--size", str(len(payload)), "stream", "-"], data=payload) == payload
+media = work / "live.bin"
+media.write_bytes(payload)
+assert transfer("stream", ["stream", str(media)]) == payload
+assert not list((work / "profile").rglob(".stdin-*"))
+wifi = {"ssid": "Synthetic Test", "security": "open"}
+assert json.loads(transfer("wifi", ["wifi", "-"], data=json.dumps(wifi).encode())) == wifi
+print("PASS: stdio, explicit consent, wrong kind, timeout, pins, probe, text, URL, binary and batch, QR identity, progress, output, bundle, stream, Wi-Fi")

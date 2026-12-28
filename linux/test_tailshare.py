@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tailshare import Adw, Bridge, Gdk, GLib, Window, link_scheme, title_of, progress_text
+from tailshare import Adw, Bridge, Gdk, GLib, Window, file_hint, link_scheme, title_of, progress_text
 
 FP = "01" * 32
 PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -255,6 +255,91 @@ class AppTest(unittest.TestCase):
         self.assertFalse(item.bar.get_visible())
         self.assertIsNone(self.w.progress_timer)
         self.assertNotIn("%", item.detail.get_text())
+
+    def test_attachment_choices_and_review(self):
+        w = self.w
+        self.assertFalse(w.attach.get_sensitive())
+        for folder, paths, kind, value in (
+            (False, ["/tmp/alice.VCF", "/tmp/team.ics"], "text", "Встреча\n<в субботу>"),
+            (True, ["/tmp/Фото"], "link", "https://example.org/a?b=1&x=3"),
+        ):
+            with self.subTest(kind=kind):
+                w.text.get_buffer().set_text(value)
+                w.link.set_active(kind == "link")
+                self.assertTrue(w.attach.get_sensitive())
+                previous = self.pipe.post.call_count
+                with patch.object(w, "choose", side_effect=lambda mode, fn: fn(paths)) as choose:
+                    action = w.attach.get_last_child() if folder else w.attach.get_first_child()
+                    action.emit("clicked")
+                    self.assertEqual(choose.call_args.args[0], "select_folder" if folder else "open_multiple")
+                spin()
+                dialog = w.get_visible_dialog()
+                self.assertEqual(dialog.get_default_response(), "no")
+                self.assertIn(f"001-{kind}.txt", dialog.get_body())
+                self.assertIn("Папка" if folder else "Контакты", dialog.get_body())
+                self.assertEqual(dialog.get_extra_child().get_child().get_child().get_text(), value)
+                w.text.get_buffer().set_text("Подменённый черновик")
+                self.assertEqual(self.pipe.post.call_count, previous)
+                dialog.emit("response", "yes")
+                dialog.close()
+                spin()
+                self.assertEqual(self.pipe.post.call_count, previous + 1)
+                self.pipe.post.assert_called_with("bundle", paths=paths, parts=[dict(kind=kind, value=value)],
+                                                  id="nOne", fp=FP)
+
+    def test_attachment_is_opt_in(self):
+        w = self.w
+        w.text.get_buffer().set_text("не отправлять")
+        with patch.object(w, "choose", side_effect=lambda mode, fn: fn(["/tmp/test.png"])):
+            w.files(False)
+            dialog = w.get_visible_dialog()
+            self.assertIsNone(dialog.get_extra_child())
+            dialog.emit("response", "yes")
+            dialog.close()
+            spin()
+            self.pipe.post.assert_called_with("file", value="/tmp/test.png", id="nOne", fp=FP)
+            count = self.pipe.post.call_count
+            for action in ("cancel", "different peer", "disconnect"):
+                w.files(False, with_message=True)
+                dialog = w.get_visible_dialog()
+                if action == "different peer":
+                    w.target.set_selected(1)
+                elif action == "disconnect":
+                    w.event(dict(type="disconnected"))
+                dialog.emit("response", "no" if action == "cancel" else "yes")
+                dialog.close()
+                spin()
+                self.assertEqual(self.pipe.post.call_count, count)
+                if action == "different peer":
+                    w.target.set_selected(0)
+
+    def test_attachment_limits(self):
+        w = self.w
+        with patch.object(w, "choose") as choose:
+            for is_link, text in ((False, ""), (True, "file:///tmp/x"),
+                                  (True, "https://example.org/" + "x" * 16384), (False, "я" * 32769)):
+                w.link.set_active(is_link)
+                w.text.get_buffer().set_text(text)
+                w.files(False, with_message=True)
+            choose.assert_not_called()
+        w.link.set_active(False)
+        w.text.get_buffer().set_text("x" * 65536)
+        for paths in (["/tmp/001-TEXT.TXT"], ["/tmp/x"] * 4096, ["/tmp/" + "x" * 240] * 2000):
+            with patch.object(w, "choose", side_effect=lambda mode, fn: fn(paths)):
+                w.files(False, with_message=True)
+                self.assertIsNone(w.get_visible_dialog())
+        self.pipe.post.assert_called_once_with("connect", ip="")
+
+    def test_file_hints_never_open(self):
+        for name, kind in (("x.VCF", "Контакты"), ("x.ics", "Календарь"), ("x.ogg", "Аудио"),
+                           ("x.MP4", "Видео"), ("x.geojson", "Геоданные"), ("x.md", "Заметка")):
+            self.assertIn(kind, file_hint(name))
+        self.assertFalse(file_hint("a.vcf.exe"))
+        with patch("tailshare.Gio.AppInfo.launch_default_for_uri") as launch:
+            self.w.event(dict(type="received", id="x", peer="nOne", kind="file", name="x.VCF", total=10))
+            self.w.event(dict(type="received", id="y", peer="nOne", kind="batch", count=2, total=100))
+            launch.assert_not_called()
+            self.pipe.post.assert_called_once_with("connect", ip="")
 
     def test_p4_batch_and_settings(self):
         paths = ["/tmp/test.png", "/tmp/file"]

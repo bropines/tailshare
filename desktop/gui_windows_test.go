@@ -100,6 +100,21 @@ func TestGUIOffscreen(t *testing.T) {
 			if page == pageSend && g.peer != "" && c.edits[g.edit].Right == 0 {
 				t.Error("missing composer")
 			}
+			if page == pageSend && g.peer != "" {
+				has := func(key string) bool {
+					return slices.ContainsFunc(g.actions, func(a windowAction) bool { return a.key == key })
+				}
+				if !has("draft") || !has("send") {
+					t.Fatal("missing standalone actions")
+				}
+				g.attachDraft = true
+				g.actions = nil
+				c.render()
+				if !has("draft") || has("send") || has("pasteImage") || !has("attachment\ue8a5") || !has("attachment\ue8b7") {
+					t.Fatal("invalid bundle actions")
+				}
+				g.attachDraft = false
+			}
 			if page == pageInbox {
 				if slices.ContainsFunc(g.actions, func(a windowAction) bool { return strings.HasPrefix(a.key, "copyPath") }) {
 					t.Error("offered path exposed before receipt")
@@ -185,5 +200,57 @@ func TestExportMark(t *testing.T) {
 	data, err := os.ReadFile(dst + ":Zone.Identifier")
 	if err != nil || !strings.Contains(string(data), "ZoneId=3") {
 		t.Fatal("missing internet zone", err)
+	}
+}
+
+func TestGUIAttachmentDraft(t *testing.T) {
+	if parts, label, err := attachmentDraft(false, "private"); err != nil || parts != nil || label != "" {
+		t.Fatal("draft attached implicitly")
+	}
+	for _, bad := range []string{"", "  \n", "bad\x00draft", strings.Repeat("я", 32769)} {
+		if parts, label, err := attachmentDraft(true, bad); err == nil || parts != nil || label != "" {
+			t.Fatal("invalid draft")
+		}
+	}
+	for _, tc := range []struct{ value, kind string }{
+		{"https://example.test/x", "link"},
+		{"tg://resolve?domain=example", "link"},
+		{"file:///local", "text"},
+		{"  Тест\nстрока  ", "text"},
+		{strings.Repeat("я", 32768), "text"},
+	} {
+		parts, label, err := attachmentDraft(true, tc.value)
+		if err != nil || len(parts) != 1 || parts[0].Kind != tc.kind || parts[0].Value != tc.value || label == "" || len([]rune(label)) > 175 {
+			t.Fatal(tc.kind, err)
+		}
+	}
+}
+
+func TestGUIBundleSelection(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "note.md")
+	if err := os.WriteFile(file, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	parts, _, err := attachmentDraft(true, "https://example.test/attached")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, dir} {
+		j, err := gatherBundle("phone", []string{path}, parts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.cmd != "files" || j.id != "phone" || len(j.parts) != 1 || j.parts[0].value != path || !slices.Equal(j.inline, parts) {
+			t.Fatal("unexpected bundle")
+		}
+		if err := j.withManifest(t.Context(), func(items []tailshare.Item) error {
+			if !slices.ContainsFunc(items, func(item tailshare.Item) bool { return filepath.Base(item.Name) == "note.md" }) {
+				t.Fatal("missing selected file")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

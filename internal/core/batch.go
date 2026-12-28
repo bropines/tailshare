@@ -100,10 +100,11 @@ func validateBatch(list []entry, limit int64) (int64, error) {
 }
 
 type source struct {
-	item   Item
-	info   os.FileInfo
-	file   *os.File      // borrowed for SendOpenFile
-	hashes []blockDigest // immutable after the offer, single files only
+	inline, inlineHash string
+	item               Item
+	info               os.FileInfo
+	file               *os.File      // borrowed for SendOpenFile
+	hashes             []blockDigest // immutable after the offer, single files only
 }
 
 func (s source) open() (*os.File, func(), error) {
@@ -144,8 +145,12 @@ func (s source) unchanged(f *os.File) bool {
 
 // SendBatch publishes a tree or a selection after a single consent decision.
 func (e *Engine) SendBatch(ctx context.Context, peer string, items []Item) error {
+	return e.sendBatch(ctx, peer, items, nil)
+}
+
+func (e *Engine) sendBatch(ctx context.Context, peer string, items []Item, parts []Part) error {
 	ctx = e.bind(ctx, peer)
-	if len(items) == 0 || len(items) > 4096 {
+	if len(items)+len(parts) == 0 || len(items) > 4096-len(parts) {
 		return ErrFile
 	}
 	sources := make([]source, len(items))
@@ -203,6 +208,15 @@ func (e *Engine) SendBatch(ctx context.Context, peer string, items []Item) error
 		}
 		list[i].MIME = typ
 	}
+	if len(parts) > 0 {
+		inline := make([]source, len(parts), len(parts)+len(items))
+		entries := make([]entry, len(parts), len(parts)+len(items))
+		for i, p := range parts {
+			inline[i], entries[i] = p.attachment(i)
+		}
+		sources = append(inline, sources...)
+		list = append(entries, list...)
+	}
 	total, err := validateBatch(list, e.cfg.MaxFileSize)
 	if err != nil {
 		return err
@@ -211,7 +225,7 @@ func (e *Engine) SendBatch(ctx context.Context, peer string, items []Item) error
 	if err != nil {
 		return err
 	}
-	m := message{ID: id, Kind: "batch", Name: fmt.Sprintf("%d items", len(items)), Total: total, Entries: list, Chunks: true}
+	m := message{ID: id, Kind: "batch", Name: fmt.Sprintf("%d items", len(list)), Total: total, Entries: list, Chunks: true}
 	if err = e.exchange(ctx, peer, "POST", batchOffers, &m, "accepted"); err != nil {
 		return err
 	}

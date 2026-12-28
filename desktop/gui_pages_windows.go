@@ -177,7 +177,7 @@ func (c *canvas) footer(x, w int32) {
 		if a.priority() > 0 {
 			name := filepath.Base(a.value)
 			if a.cmd == "files" {
-				name = fmt.Sprintf("Набор • %d", len(a.parts))
+				name = fmt.Sprintf("Набор • %d", len(a.parts)+len(a.inline))
 			}
 			title = name + "  →  " + title
 		}
@@ -236,8 +236,10 @@ func (c *canvas) sendPage(x, w int32) {
 	y := int32(181)
 	h := c.height - 380
 	c.box(x, y, w, h, 15, white)
-	c.bold(x+20, y+11, w-380, 40, 17, ink, "Текст или ссылка")
-	c.button(x+w-352, y+13, 166, 36, "pasteImage", "\ue8a5", "Фото из буфера", light, sea, c.sendClipboardImage)
+	c.bold(x+20, y+11, w-380, 40, 16, ink, "Текст или ссылка до 64 КиБ")
+	if !c.attachDraft {
+		c.button(x+w-352, y+13, 166, 36, "pasteImage", "\ue8a5", "Фото из буфера", light, sea, c.sendClipboardImage)
+	}
 	c.button(x+w-179, y+13, 159, 36, "paste", "\ue77f", "Вставить текст", fog, sea, func() {
 		value, err := readClip()
 		if err == nil {
@@ -251,8 +253,13 @@ func (c *canvas) sendPage(x, w int32) {
 		win.SetFocus(c.edit)
 	})
 	c.field(c.edit, x+19, y+60, w-38, h-125)
-	c.button(x+w-169, y+h-54, 150, 40, "send", "\ue724", "Отправить", sea, white, c.sendText)
-	c.label(x+20, y+h-54, w-211, 40, 13, muted, "До 64 КиБ   •   Веб-ссылки и диплинки")
+	if c.attachDraft {
+		c.button(x+19, y+h-54, 299, 40, "draft", "\ue73e", "С файлами или папкой", light, sea, c.toggleDraft)
+		c.label(x+328, y+h-54, w-348, 40, 13, muted, "Выберите вложения ниже")
+	} else {
+		c.button(x+19, y+h-54, 299, 40, "draft", "\ue710", "Добавить к файлам или папке", fog, ink, c.toggleDraft)
+		c.button(x+w-169, y+h-54, 150, 40, "send", "\ue724", "Отправить", sea, white, c.sendText)
+	}
 	y += h + 16
 	bw := (w - 14) / 2
 	for i, a := range []struct{ title, desc, icon string }{
@@ -272,6 +279,9 @@ func (c *canvas) sendPage(x, w int32) {
 		}
 		c.box(left+16, y+25, 44, 44, 12, tint)
 		c.attachment(left+22, y+31, i == 1)
+		if c.attachDraft {
+			a.desc = "С содержимым редактора"
+		}
 		c.bold(left+75, y+17, bw-98, 31, 16, ink, a.title)
 		c.label(left+75, y+46, bw-85, 25, 13, muted, a.desc)
 		c.action(key, left, y, bw, 94, func() { c.chooseFiles(i == 1) })
@@ -390,6 +400,11 @@ func (c *canvas) inboxPage(x, w int32) {
 		e = b.history[i-len(b.waiting)]
 	}
 	kind := map[string]string{"link": "Ссылка", "text": "Текст", "image": "Изображение", "file": "Файл", "batch": "Набор"}[e.Kind]
+	if e.Kind == "file" {
+		if label := contentLabel(e.Name); label != "" {
+			kind = label
+		}
+	}
 	c.symbol(x+14, y+16, 53, 52, 28, sea, "\ue896")
 	c.bold(x+78, y+11, w-100, 34, 19, ink, kind+"   •   "+humanSize(e.Total))
 	c.label(x+78, y+43, w-100, 26, 15, muted, "От кого   •   "+e.PeerID)

@@ -41,6 +41,7 @@ type desktopWindow struct {
 	edit, key, addr                     win.HWND
 	quota, rate, streams                win.HWND
 	limitError                          string
+	attachDraft                         bool
 	editPos                             map[win.HWND]win.RECT
 	editShown                           map[win.HWND]bool
 	fonts                               map[fontKey]win.HFONT
@@ -113,6 +114,7 @@ func (g *desktopWindow) note(message string, err error) {
 }
 func (g *desktopWindow) nav(page int) {
 	g.page = page
+	g.attachDraft = false
 	clear(g.actions)
 	g.actions = nil
 	g.focus, g.hover = "", ""

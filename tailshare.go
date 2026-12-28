@@ -19,6 +19,8 @@ type (
 	Engine = core.Engine
 	Event  = core.Event
 	Item   = core.Item
+	Part   = core.Part
+	WiFi   = core.WiFi
 )
 
 var (
@@ -44,3 +46,9 @@ func Fingerprint(c tls.Certificate) string { return core.Fingerprint(c) }
 
 // WithTag identifies a local send in progress events without transmitting the tag.
 func WithTag(ctx context.Context, tag string) context.Context { return core.WithTag(ctx, tag) }
+
+// ValidateParts checks sizes, representations and link policy before queuing a bundle.
+func ValidateParts(parts []Part) error { return core.ValidateParts(parts) }
+
+// ParseWiFi decodes a bounded personal network configuration.
+func ParseWiFi(data []byte) (WiFi, error) { return core.ParseWiFi(data) }

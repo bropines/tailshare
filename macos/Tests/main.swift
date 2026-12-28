@@ -13,6 +13,39 @@ precondition(data.filter { $0 == 10 }.count == 1)
 precondition((try? Command("decode", value: String(repeating: "x", count: 512 << 10)).line()) == nil)
 let object = try JSONSerialization.jsonObject(with: data) as! [String:String]
 precondition(object["value"] == payload && object["cmd"] == "text")
+// A mixed send uses one NDJSON frame, never two independent requests.
+let target = Peer(id: "desk", name: "Desktop", trusted: true, online: true, fp: String(repeating: "ab", count: 32))
+let attachment = DraftPart(payload, asLink: false)!
+let mixedPaths = ["/tmp/Документ 1.txt", "/tmp/A.jpg"]
+let mixed = try attachment.bundle(to: target, paths: mixedPaths)!.line()
+precondition(mixed.filter { $0 == 10 }.count == 1)
+let frame = try JSONSerialization.jsonObject(with: mixed) as! [String:Any]
+precondition(frame["cmd"] as? String == "bundle" && frame["id"] as? String == target.id)
+precondition(frame["fp"] as? String == target.fp && frame["value"] == nil)
+precondition(frame["paths"] as? [String] == mixedPaths)
+precondition(frame["parts"] as? [[String:String]] == [["kind":"text","value":payload]])
+let urlPart = DraftPart("https://example.org/a", asLink: true)!
+precondition(attachment.filename == "001-text.txt" && urlPart.filename == "001-link.txt")
+let folderBundle = urlPart.bundle(to: target, paths: ["/tmp/Album"])
+precondition(folderBundle?.parts?.first?.kind == "link" && folderBundle?.paths?.count == 1)
+precondition(Command("file", value: "/tmp/image").parts == nil)
+precondition(attachment.bundle(to: peers.peers!.first!, paths: mixedPaths) == nil)
+precondition(attachment.bundle(to: target, paths: []) == nil)
+precondition(attachment.bundle(to: target, paths: ["relative"]) == nil)
+precondition(attachment.bundle(to: target, paths: Array(repeating: "/tmp/a", count: 4096)) == nil)
+precondition(attachment.bundle(to: target, paths: ["/" + String(repeating: "x", count: 512 << 10)]) == nil)
+precondition(DraftPart("", asLink: false) == nil)
+precondition(DraftPart("a\0b", asLink: false) == nil)
+precondition(DraftPart("file:///etc/hosts", asLink: true) == nil)
+precondition(DraftPart(String(repeating: "я", count: 32768), asLink: false) != nil)
+precondition(DraftPart(String(repeating: "я", count: 32769), asLink: false) == nil)
+for (name, category) in [("people.VCF","Контакты"), ("event.ics","Календарь"),
+                         ("music.m4a","Аудио"), ("film.MOV","Видео"),
+                         ("route.gpx","Геоданные"), ("todo.md","Заметка")] {
+    let file = Transfer(Message(type:"offer", id:"test", peer:"desk", kind:"file", name:name))!
+    precondition(file.details.contains(category) && file.label == name && file.value == nil)
+}
+precondition(fileCategory("calendar.ics.app") == nil)
 var inbox = Inbox()
 let offer = decode(#"{"type":"offer","id":"a","peer":"p","kind":"link","value":"hidden"}"#)
 inbox.update(offer)

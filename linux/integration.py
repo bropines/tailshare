@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from unittest.mock import patch
 
 from tailshare import Adw, Gdk, GLib, Window
 
@@ -171,6 +172,35 @@ def exercise(first, second, tmp):
     second.post("reject", id=next(iter(second.pending)))
     wait_until(lambda: not second.pending)
     assert len(second.history) == 5
+    # Exercise real actions through the bundle confirmation. Only file picking
+    # is stubbed so no portal can expose paths from the host.
+    card = tmp / "alice.vcf"
+    card.write_bytes(b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alice\r\nEND:VCARD\r\n")
+    for path, is_link, text, inline in (
+        (card, False, "Для команды\n<пример>", "001-text.txt"),
+        (folder, True, "https://example.org/a?x=3&y=4", "001-link.txt"),
+    ):
+        first.text.get_buffer().set_text(text)
+        first.link.set_active(is_link)
+        with patch.object(first, "choose", side_effect=lambda mode, fn: fn([str(path)])):
+            action = first.attach.get_last_child() if path.is_dir() else first.attach.get_first_child()
+            action.emit("clicked")
+        wait_until(lambda: first.get_visible_dialog() is not None)
+        first.get_visible_dialog().emit("response", "yes")
+        first.get_visible_dialog().close()
+        wait_until(lambda: second.pending)
+        offer, = second.pending.values()
+        assert offer["kind"] == "batch" and not offer["value"]
+        second.post("accept", id=offer["id"])
+        wait_until(lambda: not first.outgoing and second.history[0]["id"] == offer["id"])
+        assert not second.pending
+        target = tmp / ("bundle-" + path.name)
+        second.post("save", id=offer["id"], value=str(target))
+        attached = target / path.name / "nested/test.txt" if path.is_dir() else target / path.name
+        expected = message.encode() if path.is_dir() else card.read_bytes()
+        wait_until(lambda: (target / inline).exists() and (target / inline).read_bytes() == text.encode()
+                   and attached.exists() and attached.read_bytes() == expected)
+    print("PASS: GNOME text with vCard and link with folder, one consent per bundle, verified exports")
     print("PASS: GNOME QR, limits, text, direct tree, parallel batch + priority link, export, image, independent cancellation and rejection")
 
 

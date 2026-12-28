@@ -27,20 +27,46 @@ struct Message: Decodable {
 
 enum BridgeError: Error { case frameTooLarge }
 
+struct DraftPart: Encodable, Equatable {
+    let kind: String
+    let value: String
+    init?(_ value: String, asLink: Bool) {
+        guard !value.isEmpty, value.utf8.count <= 64 << 10, !value.utf8.contains(0),
+              !asLink || linkURL(value) != nil else { return nil }
+        kind = asLink ? "link" : "text"
+        self.value = value
+    }
+
+    var description: String { kind == "link" ? "ссылка" : "текст" }
+    var filename: String { "001-\(kind).txt" }
+
+    func bundle(to peer: Peer, paths: [String]) -> Command? {
+        // One manifest entry is reserved for the draft. The helper also checks
+        // nested directories and conflicts before announcing the batch.
+        guard peer.usable, !peer.id.isEmpty, !paths.isEmpty, paths.count < 4096,
+              paths.allSatisfy({ $0.hasPrefix("/") && !$0.utf8.contains(0) }) else { return nil }
+        let command = Command("bundle", id: peer.id, fp: peer.fp, paths: paths, parts: [self])
+        guard (try? command.line()) != nil else { return nil }
+        return command
+    }
+}
+
 struct Command: Encodable {
     let cmd: String
     var id, fp, ip, value: String?
     var paths: [String]?
+    var parts: [DraftPart]?
     var quota, rate: Int64?
     var outgoing: Bool?
     init(_ cmd: String, id: String? = nil, fp: String? = nil, ip: String? = nil, value: String? = nil,
-         paths: [String]? = nil, quota: Int64? = nil, rate: Int64? = nil, outgoing: Bool? = nil) {
+         paths: [String]? = nil, parts: [DraftPart]? = nil, quota: Int64? = nil, rate: Int64? = nil, outgoing: Bool? = nil) {
         self.cmd = cmd
         self.id = id
         self.fp = fp
         self.ip = ip
         self.value = value
         self.paths = paths
+        self.parts = parts
         self.quota = quota
         self.rate = rate
         self.outgoing = outgoing
@@ -76,6 +102,19 @@ func limits(quotaMiB: String, rateKiB: String) -> Command? {
     return Command("settings", quota: quota << 20, rate: rate << 10)
 }
 
+// This hint is for display only. Never infer launch permissions from a file name.
+func fileCategory(_ name: String) -> String? {
+    switch (name as NSString).pathExtension.lowercased() {
+    case "vcf", "vcard": return "Контакты"
+    case "ics", "ical", "ifb", "vcs": return "Календарь"
+    case "mp3", "m4a", "m4b", "aac", "wav", "flac", "aiff", "opus", "ogg", "oga", "caf": return "Аудио"
+    case "mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "ogv": return "Видео"
+    case "gpx", "kml", "kmz", "geojson", "geo": return "Геоданные"
+    case "txt", "md", "markdown", "rtf", "org": return "Заметка"
+    default: return nil
+    }
+}
+
 struct Transfer: Identifiable {
     let id: String
     let peer: String
@@ -108,6 +147,7 @@ struct Transfer: Identifiable {
     }
     var details: String {
         var parts = [String]()
+        if isFile && kind != "batch", let category = fileCategory(name) { parts.append(category) }
         if !peer.isEmpty { parts.append(peer) }
         let totalLabel = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
         if let done {
@@ -124,7 +164,7 @@ struct Transfer: Identifiable {
         return parts.joined(separator: " · ")
     }
     var label: String {
-        if kind == "batch" { return "Набор файлов" + (count.map { " · \($0) шт." } ?? "") }
+        if kind == "batch" || kind == "bundle" { return "Набор файлов" + (count.map { " · \($0) шт." } ?? "") }
         if isFile { return name.isEmpty ? "Файл" : name }
         return kind == "link" ? "Ссылка" : "Текст"
     }

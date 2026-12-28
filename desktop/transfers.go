@@ -20,6 +20,7 @@ type job struct {
 	source         os.FileInfo
 	pin            string
 	parts          []job
+	inline         []tailshare.Part
 	remove         func()
 }
 
@@ -119,7 +120,12 @@ func (j job) send(ctx context.Context, e *tailshare.Engine) error {
 	case "text", "clipboard":
 		return e.SendText(ctx, j.id, j.value)
 	case "folder", "files":
-		return j.withManifest(ctx, func(items []tailshare.Item) error { return e.SendBatch(ctx, j.id, items) })
+		return j.withManifest(ctx, func(items []tailshare.Item) error {
+			if len(j.inline) > 0 {
+				return e.SendBundle(ctx, j.id, items, j.inline)
+			}
+			return e.SendBatch(ctx, j.id, items)
+		})
 	case "zip":
 		path, cleanup, err := zipJob(ctx, j)
 		if err != nil {

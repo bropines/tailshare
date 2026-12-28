@@ -4,6 +4,7 @@ package core
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net"
 	"os"
 	"time"
@@ -44,15 +45,23 @@ type Config struct {
 	// This can repeat after retries. It does not prove that the peer read it.
 	// A one-shot host may use it to delay shutdown. Must return promptly.
 	OnDelivered func(peerID string)
-	OfferTTL    time.Duration
+	// AllowWiFi enables explicit Wi-Fi offers. Credentials are only supplied
+	// with the received event after consent.
+	AllowWiFi bool
+	// ConsumeStream opts into one-pass transfers after explicit Accept.
+	// Drain exactly Total bytes synchronously and honor ctx. Do not retain
+	// the reader. Only "received" confirms the final SHA-256.
+	ConsumeStream func(context.Context, Event, io.Reader) error
+	OfferTTL      time.Duration
 }
 
 type Event struct {
+	WiFi                       *WiFi `json:"-"`
 	Count                      int
 	Tag                        string
 	BytesPerSecond, ETASeconds int64
 	Size                       int    // link/text bytes (preserved for v1)
-	Kind                       string // link, text, file, image
+	Kind                       string // link, text, file, image, batch, stream, wifi
 	Name                       string // display name
 	MIME                       string
 	Path                       string // private path, received file only

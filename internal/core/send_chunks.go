@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 )
@@ -160,42 +161,52 @@ func (c *streamController) observe(epoch int, n int64, t blockTiming) {
 func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src source, failed func()) (blockTiming, error) {
 	var timing blockTiming
 	err := retry(ctx, func() error {
-		release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, src.info.Size() <= smallFile)
+		release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, src.inline != "" || src.info.Size() <= smallFile)
 		if err != nil {
 			return err
 		}
 		defer release()
 		start := time.Now()
-		f, closeFile, err := src.open()
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		var input io.Reader
+		sum := src.inlineHash
+		if src.inline != "" {
+			if b.offset != 0 || b.n != int64(len(src.inline)) {
+				return ErrFile
 			}
-			if err == ErrClosed {
-				return err
+			input = strings.NewReader(src.inline)
+		} else {
+			f, closeFile, err := src.open()
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err == ErrClosed {
+					return err
+				}
+				return ErrFile
 			}
-			return ErrFile
-		}
-		defer closeFile()
-		if !src.unchanged(f) {
-			return ErrFile
-		}
-		sum, err := src.blockHash(ctx, e, f, b)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+			defer closeFile()
+			if !src.unchanged(f) {
+				return ErrFile
 			}
-			if err == ErrClosed {
-				return err
+			sum, err = src.blockHash(ctx, e, f, b)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if err == ErrClosed {
+					return err
+				}
+				return ErrFile
 			}
-			return ErrFile
-		}
-		if !src.unchanged(f) {
-			return ErrFile
+			if !src.unchanged(f) {
+				return ErrFile
+			}
+			input = io.NewSectionReader(f, b.offset, b.n)
 		}
 		route := fmt.Sprintf("%s%s/%d/%d/%s", chunks, id, b.index, b.offset, sum)
 		timing = blockTiming{prepare: time.Since(start)}
-		reader := &blockReader{input: io.NewSectionReader(f, b.offset, b.n), left: b.n}
+		reader := &blockReader{input: input, left: b.n}
 		p := paced{ctx, e, reader, &timing.local}
 		start = time.Now()
 		err = e.exchange(ctx, peer, "PUT", route, &message{Total: b.n, payload: p}, "stored")

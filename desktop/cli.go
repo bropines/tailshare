@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"os"
 	"path/filepath"
@@ -32,6 +33,10 @@ const programHelp = `Usage:
   tailshare peers [--lan PRIVATE_IP]
   tailshare send --peer ID [options] text TEXT | link URL | file PATH...
   tailshare send --peer ID [options] text - | link - | file -
+  tailshare send --peer ID [options] bundle PARTS.json|- [PATH...]
+  tailshare send --peer ID [options] stream PATH | wifi -
+  tailshare send --peer ID --size N [--name NAME] stream -
+  tailshare receive --peer ID --accept --kind stream|wifi --stdout
   tailshare receive --peer ID --accept --kind text|link|file|image|batch [options]
   tailshare probe --peer ID [options]
   tailshare stdio                 NDJSON on stdin and stdout
@@ -43,12 +48,13 @@ Send, receive and probe require an existing verified pin. Flags precede the kind
   --timeout 30m        network transfer and offer deadline (Go duration)
   --progress           stream file progress as JSON lines on stderr (send/receive)
   --streams N          maximum parallel file streams, 1..32
-  --name NAME          display name for file - (stdin.bin by default)
+  --name NAME          display name for file - or stream - (stdin.bin by default)
   --max-bytes N        upper bound on one accepted object
   --output PATH        receive a copy at a new path (file/image/batch), keep inbox
   --stdout             receive only, write raw payload instead of JSON (no batches)
 
-A dash reads stdin. Binary input is staged privately until the send finishes.
+A dash reads stdin. Only file - stages input. Streams have no resume.
+Stream stdout precedes final integrity verification. Wi-Fi stdout contains secrets.
 The default result is one JSON record on stdout. Errors go to stderr.`
 
 var errUsage = errors.New("invalid arguments")
@@ -58,7 +64,7 @@ type cliOptions struct {
 	values                              []string
 	streams                             int
 	accept, raw, progress               bool
-	maxBytes                            int64
+	maxBytes, streamSize                int64
 	timeout                             time.Duration
 }
 
@@ -81,6 +87,7 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 		fs.Int64Var(&o.maxBytes, "max-bytes", 1<<40, "")
 	}
 	if command == "send" {
+		fs.Int64Var(&o.streamSize, "size", 0, "")
 		fs.StringVar(&o.name, "name", "", "")
 	}
 	if err := fs.Parse(args); err != nil {
@@ -98,10 +105,27 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 		}
 		o.kind = fs.Arg(0)
 		o.values = fs.Args()[1:]
+		if explicit["size"] && o.kind != "stream" {
+			return o, errUsage
+		}
 		switch o.kind {
+		case "wifi":
+			if len(o.values) != 1 || o.values[0] != "-" {
+				return o, errUsage
+			}
+		case "stream":
+			if len(o.values) != 1 || o.values[0] == "" || (o.values[0] == "-") != explicit["size"] || explicit["size"] && (o.streamSize <= 0 || o.streamSize > 1<<40) {
+				return o, errUsage
+			}
 		case "text", "link":
 			if len(o.values) != 1 {
 				return o, errUsage
+			}
+		case "bundle":
+			for _, p := range o.values[1:] {
+				if p == "" || p == "-" {
+					return o, errUsage
+				}
 			}
 		case "file":
 			for _, p := range o.values {
@@ -112,7 +136,7 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 		default:
 			return o, errUsage
 		}
-		if explicit["name"] && (o.kind != "file" || o.values[0] != "-" || !portablePart(o.name)) {
+		if explicit["name"] && (o.kind != "file" && o.kind != "stream" || o.values[0] != "-" || !portablePart(o.name)) {
 			return o, errUsage
 		}
 	case "receive":
@@ -124,6 +148,10 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 		}
 		switch o.kind {
 		case "file", "image", "text", "link":
+		case "wifi", "stream":
+			if !o.raw || o.kind == "wifi" && explicit["max-bytes"] {
+				return o, errUsage
+			}
 		case "batch":
 			if o.raw {
 				return o, errUsage
@@ -260,6 +288,9 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 				return errors.New("output parent must be an existing directory")
 			}
 		}
+		if o.kind == "stream" || o.kind == "wifi" {
+			return o.receive(ctx, cfg, n, a, out, diag)
+		}
 		cfg.ReceiveDir = filepath.Join(dir, "inbox")
 		if err := os.MkdirAll(cfg.ReceiveDir, 0700); err != nil {
 			return err
@@ -326,6 +357,63 @@ func (r contextReader) Read(b []byte) (int, error) {
 
 func (o cliOptions) send(ctx context.Context, e *tailshare.Engine, dir string, in io.Reader) error {
 	value := o.values[0]
+	if o.kind == "stream" || o.kind == "wifi" {
+		ctx, cancel := context.WithTimeout(ctx, o.timeout)
+		defer cancel()
+		if value == "-" {
+			if closer, ok := in.(io.Closer); ok {
+				stop := context.AfterFunc(ctx, func() { closer.Close() })
+				defer stop()
+			}
+		}
+		if o.kind == "wifi" {
+			data, err := io.ReadAll(io.LimitReader(in, 2049))
+			defer clear(data)
+			if err != nil {
+				return tailshare.ErrProtocol
+			}
+			w, err := tailshare.ParseWiFi(data)
+			if err != nil {
+				return err
+			}
+			return e.SendWiFi(ctx, o.id, w)
+		}
+		if value != "-" {
+			f, st, err := openChecked(value, nil)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			in, o.name, o.streamSize = f, filepath.Base(value), st.Size()
+		}
+		if o.name == "" {
+			o.name = "stdin.bin"
+		}
+		media, _, _ := strings.Cut(mime.TypeByExtension(strings.ToLower(filepath.Ext(o.name))), ";")
+		if !strings.HasPrefix(media, "video/") && !strings.HasPrefix(media, "audio/") {
+			media = "application/octet-stream"
+		}
+		return e.SendStream(ctx, o.id, o.name, media, o.streamSize, in)
+	}
+	if o.kind == "bundle" {
+		if value == "-" {
+			if closer, ok := in.(io.Closer); ok {
+				stop := context.AfterFunc(ctx, func() { closer.Close() })
+				defer stop()
+			}
+		}
+		parts, err := readParts(value, in)
+		if err != nil {
+			return err
+		}
+		j, err := gatherBundle(o.id, o.values[1:], parts)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(ctx, o.timeout)
+		defer cancel()
+		return j.send(ctx, e)
+	}
 	if value == "-" {
 		if closer, ok := in.(io.Closer); ok {
 			stop := context.AfterFunc(ctx, func() { closer.Close() })
@@ -379,6 +467,13 @@ func (o cliOptions) send(ctx context.Context, e *tailshare.Engine, dir string, i
 func (o cliOptions) receive(parent context.Context, cfg tailshare.Config, n network, a *lan.Adapter, out, diag io.Writer) error {
 	ctx, cancel := context.WithTimeout(parent, o.timeout)
 	defer cancel()
+	cfg.AllowWiFi = o.kind == "wifi"
+	if o.kind == "stream" {
+		cfg.ConsumeStream = func(streamCtx context.Context, ev tailshare.Event, r io.Reader) error {
+			_, err := io.CopyN(out, contextReader{streamCtx, r}, ev.Total)
+			return err
+		}
+	}
 	events := make(chan tailshare.Event, 64)
 	ack := make(chan struct{}, 1)
 	cfg.OnDelivered = func(id string) {
@@ -490,6 +585,13 @@ func emitReceived(out io.Writer, ev tailshare.Event, raw bool) error {
 		return json.NewEncoder(out).Encode(data)
 	}
 	switch ev.Kind {
+	case "stream":
+		return nil
+	case "wifi":
+		if ev.WiFi == nil {
+			return tailshare.ErrProtocol
+		}
+		return json.NewEncoder(out).Encode(ev.WiFi)
 	case "text", "link":
 		value := ev.Text + ev.URL
 		n, err := io.WriteString(out, value)

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -198,6 +199,15 @@ func (e *Engine) handle(c net.Conn) {
 		state = e.endSession(peer, strings.TrimPrefix(req.RequestURI, finish), false)
 	case req.Method == "POST" && req.ContentLength == 0 && strings.HasPrefix(req.RequestURI, abort):
 		state = e.endSession(peer, strings.TrimPrefix(req.RequestURI, abort), true)
+	case req.Method == "PUT" && strings.HasPrefix(req.RequestURI, streamsPath):
+		if req.ContentLength > sha256.Size && req.ContentLength <= e.cfg.MaxFileSize+sha256.Size && len(req.TransferEncoding) == 0 {
+			lim.N = req.ContentLength
+			if e.receiveStream(peer, strings.TrimPrefix(req.RequestURI, streamsPath), req.Body, req.ContentLength, c) == nil {
+				state = "delivered"
+			} else {
+				state = "failed"
+			}
+		}
 	case req.Method == "PUT" && strings.HasPrefix(req.RequestURI, files):
 		if req.ContentLength >= 0 && req.ContentLength <= e.cfg.MaxFileSize {
 			lim.N = req.ContentLength
@@ -324,7 +334,7 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 		req.Header.Set("Content-Type", "application/octet-stream")
 	}
 	req.Close = pool == nil
-	if body != nil && body.payload != nil && body.Total >= bulkBuffer && e.cfg.BytesPerSecond == 0 {
+	if body != nil && body.payload != nil && strings.HasPrefix(path, chunks) && body.Total >= bulkBuffer && e.cfg.BytesPerSecond == 0 {
 		err = writeBlockRequest(conn, req)
 	} else {
 		err = req.Write(conn)

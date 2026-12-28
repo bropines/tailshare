@@ -58,6 +58,30 @@ def preference(scheme, app_id=None):
                           Gio.FileCreateFlags.PRIVATE | Gio.FileCreateFlags.REPLACE_DESTINATION, None)
 
 
+# Display hints only. The suffix never grants permission to run or open data.
+FILE_LABELS = {
+    suffix: label
+    for label, extensions in (
+        ("Контакты", "vcf vcard"),
+        ("Календарь", "ics ifb vcs"),
+        ("Аудио", "aac aiff flac m4a mp3 oga ogg opus wav wma"),
+        ("Видео", "3gp avi m4v mkv mov mp4 mpeg mpg webm wmv"),
+        ("Геоданные", "geojson gpx kml kmz"),
+        ("Заметка", "md markdown org rst txt"),
+    )
+    for suffix in extensions.split()
+}
+
+
+def file_hint(name):
+    label = FILE_LABELS.get(Path(name).suffix[1:].lower())
+    return f"{label} · " if label else ""
+
+
+def command_frame(cmd, **fields):
+    return json.dumps({"cmd": cmd, **fields}, ensure_ascii=False).encode() + b"\n"
+
+
 def title_of(event):
     title = event.get("name") or KINDS.get(event.get("kind"), "Передача")
     if event.get("kind") == "batch" and event.get("count"):
@@ -156,7 +180,8 @@ class TransferRow(Adw.PreferencesRow):
         if self.transferring:
             # Floor the percentage so the last incomplete block never shows 100%.
             text = f"{100 * event['done'] // event['total']}% · " + text
-        self.detail.set_label(plain(event.get("peer", "")) + " · " + text)
+        hint = file_hint(event.get("name", "")) if event.get("kind") == "file" else ""
+        self.detail.set_label(hint + plain(event.get("peer", "")) + " · " + text)
 
 
 class Bridge:
@@ -173,7 +198,7 @@ class Bridge:
         if self.closed:
             return False
         try:
-            frame = json.dumps({"cmd": cmd, **fields}, ensure_ascii=False).encode() + b"\n"
+            frame = command_frame(cmd, **fields)
             if len(frame) > 512 << 10:
                 return False
             self.pipe.put_nowait(frame)
@@ -332,6 +357,10 @@ class Window(Adw.ApplicationWindow):
         self.send.set_sensitive(False)
         controls.append(self.send)
         self.compose.append(controls)
+        self.attach = Gtk.Box(spacing=10, homogeneous=True, sensitive=False)
+        self.attach.append(button(lambda: self.files(False, with_message=True), label="С файлами…"))
+        self.attach.append(button(lambda: self.files(True, with_message=True), label="С папкой…"))
+        self.compose.append(self.attach)
         self.transfer = row("Исходящие передачи")
         self.transfer.add_suffix(button(lambda: self.post("cancel"), label="Отменить все"))
         transfers = Adw.PreferencesGroup()
@@ -473,9 +502,15 @@ class Window(Adw.ApplicationWindow):
         if self.session:
             self.post("peers")
 
-    def confirm(self, title, details, yes, fn):
+    def confirm(self, title, details, yes, fn, preview=None):
         version = self.generation
         dialog = Adw.AlertDialog(heading=title, body=details, body_use_markup=False)
+        if preview is not None:
+            label = Gtk.Label(label=preview, selectable=True, wrap=True,
+                              wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=42, xalign=0)
+            dialog.set_extra_child(Gtk.ScrolledWindow(child=label, max_content_height=180,
+                                                       propagate_natural_height=True,
+                                                       hscrollbar_policy=Gtk.PolicyType.NEVER))
         dialog.add_response("no", "Отмена")
         dialog.add_response("yes", yes)
         dialog.set_default_response("no")
@@ -687,18 +722,27 @@ class Window(Adw.ApplicationWindow):
 
     def changed(self, buf):
         self.send.set_sensitive(buf.get_char_count() > 0)
+        self.attach.set_sensitive(buf.get_char_count() > 0)
+
+    def draft(self):
+        buf = self.text.get_buffer()
+        value = buf.get_text(*buf.get_bounds(), False)
+        if not value:
+            return None
+        if self.link.get_active():
+            if not link_scheme(value):
+                self.toast("Нужна ссылка HTTP(S), tg, discord, spotify, zoommtg или steam до 16 КиБ")
+                return None
+            return {"kind": "link", "value": value}
+        if len(value.encode()) > 65536 or "\x00" in value:
+            self.toast("Максимальный размер текста — 64 КиБ, без нулевых символов")
+            return None
+        return {"kind": "text", "value": value}
 
     def send_text(self):
         peer = self.recipient()
-        buf = self.text.get_buffer()
-        value = buf.get_text(*buf.get_bounds(), False)
-        if not peer or not value:
-            return
-        if self.link.get_active() and not link_scheme(value):
-            self.toast("Нужна ссылка HTTP(S), tg, discord, spotify, zoommtg или steam с адресом после //")
-        elif len(value.encode()) > 65536:
-            self.toast("Максимальный размер текста — 64 КиБ")
-        elif self.post("send" if self.link.get_active() else "text", value=value, **peer):
+        part = self.draft() if peer else None
+        if part and self.post("send" if part["kind"] == "link" else "text", value=part["value"], **peer):
             self.send.set_sensitive(False)
 
     def choose(self, method, callback):
@@ -721,23 +765,52 @@ class Window(Adw.ApplicationWindow):
                     self.toast("Не удалось выбрать локальный файл")
         getattr(dialog, method)(self, None, done)
 
-    def files(self, folder):
+    def files(self, folder, with_message=False):
         peer = self.recipient()
         if not peer:
             return
+        part = self.draft() if with_message else None
+        if with_message and not part:
+            return
+
         def review(paths):
-            names = "\n".join(plain(Path(p).name) for p in paths[:5])
+            if not paths or self.recipient() != peer:
+                return
+            names = []
+            for path in paths[:5]:
+                name = Path(path).name
+                names.append(("Папка · " if folder else file_hint(name)) + plain(name))
             if len(paths) > 5:
-                names += f"\nИ ещё {len(paths) - 5}"
+                names.append(f"И ещё {len(paths) - 5}")
+            details = plain(peer["id"]) + "\n\n" + "\n".join(names)
+
             def enqueue():
                 if self.recipient() != peer:
                     return
-                if folder or len(paths) == 1:
+                if part:
+                    self.post("bundle", paths=paths, parts=[part], **peer)
+                elif folder or len(paths) == 1:
                     self.post("folder" if folder else "file", value=paths[0], **peer)
                 else:
                     self.post("files", paths=paths, **peer)
-            self.confirm("Отправить папку целиком?" if folder else "Отправить файлы?",
-                         plain(peer["id"]) + "\n\n" + names, "Отправить", enqueue)
+
+            if part:
+                if len(paths) >= 4096 or len(command_frame("bundle", paths=paths, parts=[part], **peer)) > 512 << 10:
+                    self.toast("Сократите сообщение или выберите меньше файлов. Пакет вмещает до 4096 элементов.")
+                    return
+                generated = f"001-{part['kind']}.txt"
+                if any(Path(p).name.casefold() == generated for p in paths):
+                    self.toast(f"Имя {generated} занято. Переименуйте вложение.")
+                    return
+                details += f"\n{KINDS[part['kind']]} · {generated}"
+                content = "ссылку" if part["kind"] == "link" else "текст"
+                attachment = "всю папку" if folder else "файлы"
+                title = f"Отправить {content} и {attachment}?"
+                self.confirm(title, details, "Отправить вместе", enqueue, preview=part["value"])
+            else:
+                self.confirm("Отправить папку целиком?" if folder else "Отправить файлы?",
+                             details, "Отправить", enqueue)
+
         self.choose("select_folder" if folder else "open_multiple", review)
 
     def scan(self):
@@ -784,7 +857,8 @@ class Window(Adw.ApplicationWindow):
                 group.add(item)
                 self.inbox.append(group)
                 continue
-            item = row(title_of(e), f"{e['peer']} · {amount}")
+            hint = file_hint(e.get("name", "")) if e["kind"] == "file" else ""
+            item = row(title_of(e), f"{hint}{e['peer']} · {amount}")
             if e["type"] == "offer":
                 item.add_suffix(button(lambda i=ident: self.post("reject", id=i), icon="window-close-symbolic",
                                        tip="Отклонить", style="flat"))

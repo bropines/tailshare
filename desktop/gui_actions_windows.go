@@ -407,6 +407,31 @@ func (g *desktopWindow) sendClipboardImage() {
 		}
 	})
 }
+func (g *desktopWindow) toggleDraft() {
+	g.attachDraft = !g.attachDraft
+	g.invalidate()
+}
+
+func attachmentDraft(include bool, value string) ([]tailshare.Part, string, error) {
+	if !include {
+		return nil, "", nil
+	}
+	kind, label := "text", "Текст"
+	if linkScheme(value) != "" {
+		kind, label = "link", "Ссылка"
+	}
+	parts := []tailshare.Part{{Kind: kind, Value: value}}
+	if strings.TrimSpace(value) == "" || tailshare.ValidateParts(parts) != nil {
+		return nil, "", errors.New("Введите текст или ссылку до 64 КиБ либо отключите добавление текста")
+	}
+	preview := []rune(strings.Join(strings.Fields(cleanLabel(value)), " "))
+	if len(preview) > 110 {
+		preview = append(preview[:110], '…')
+	}
+	caption := fmt.Sprintf("%s из редактора целиком • %s\n«%s»\n\n", label, humanSize(int64(len(value))), string(preview))
+	return parts, caption, nil
+}
+
 func (g *desktopWindow) sendText() {
 	value := editText(g.edit)
 	if err := validateText(value); err != nil {
@@ -487,25 +512,49 @@ func (g *desktopWindow) queuePaths(paths []string, folder, dropped bool) {
 		g.note("", errors.New("Выберите не более 32 объектов"))
 		return
 	}
+	var value string
+	if g.attachDraft {
+		value = editText(g.edit)
+	}
+	parts, caption, err := attachmentDraft(g.attachDraft, value)
+	if err != nil {
+		g.note("", err)
+		win.SetFocus(g.edit)
+		return
+	}
 	label := strings.Join(paths, "\n")
 	if folder || dropped {
 		label += "\n\nПапки отправляются со всем содержимым без архива."
+	} else if len(paths) == 1 {
+		if kind := contentLabel(filepath.Base(paths[0])); kind != "" {
+			label = kind + " • " + label
+		}
 	}
-	if !g.ask("Подтверждение отправки", fmt.Sprintf("Отправить на %s?\n\n%s", cleanLabel(id), strings.ReplaceAll(label, "\r", ""))) {
+	g.attachDraft = false
+	g.invalidate()
+	if !g.ask("Подтверждение отправки", fmt.Sprintf("Отправить на %s?\n\n%s%s", cleanLabel(id), caption, strings.ReplaceAll(label, "\r", ""))) || s != g.session || g.peer != id || g.closing {
 		return
 	}
 	g.worker(func() {
-		j, err := gather(id, paths, folder || dropped)
-		g.post(func() {
-			if s != g.session {
-				return
-			}
-			if err != nil {
-				g.note("", err)
+		var j job
+		var err error
+		if len(parts) > 0 {
+			j, err = gatherBundle(id, paths, parts)
+		} else {
+			j, err = gather(id, paths, folder || dropped)
+		}
+		if !g.post(func() {
+			if s != g.session || err != nil {
+				j.cleanup()
+				if s == g.session {
+					g.note("", err)
+				}
 				return
 			}
 			g.queue(j)
-		})
+		}) {
+			j.cleanup()
+		}
 	})
 }
 

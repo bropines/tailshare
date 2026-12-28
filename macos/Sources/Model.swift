@@ -43,6 +43,7 @@ final class Model: ObservableObject {
     private var session = UUID()
     private var generation = UUID()
     private var client: PipeClient?
+    var draftPart: DraftPart? { DraftPart(draft, asLink: asLink) }
     var connected: Bool { !node.isEmpty }
     var selected: Peer? { peers.first { $0.id == recipient && $0.usable } }
 
@@ -231,8 +232,10 @@ final class Model: ObservableObject {
         }
     }
 
-    func chooseFiles(folder: Bool) {
+    func chooseFiles(folder: Bool, includeDraft: Bool = false) {
         guard let item = selected else { return }
+        let part = includeDraft ? draftPart : nil
+        guard !includeDraft || part != nil else { return }
         let current = session
         let panel = NSOpenPanel()
         panel.canChooseDirectories = folder
@@ -240,7 +243,11 @@ final class Model: ObservableObject {
         panel.allowsMultipleSelection = !folder
         panel.resolvesAliases = false
         panel.prompt = "Выбрать"
-        guard panel.runModal() == .OK, session == current else { return }
+        if let part {
+            panel.message = "В этот же набор войдёт " + part.description + " из редактора."
+        }
+        guard panel.runModal() == .OK, session == current,
+              selected?.id == item.id, selected?.fp == item.fp else { return }
         let paths = panel.urls
         guard paths.count <= 4096, let frame = try? JSONEncoder().encode(paths.map(\.path)), frame.count <= 500 << 10 else {
             failed = true
@@ -248,13 +255,30 @@ final class Model: ObservableObject {
             return
         }
         let what = folder ? "Содержимое папки «\(paths.first?.lastPathComponent ?? "")» будет передано без архива." : "Выбрано файлов — \(paths.count)."
-        guard confirm("Отправить на «\(item.display)»?", "\(what)\nПолучатель — \(item.id)", "Отправить"), session == current else { return }
-        guard selected?.id == item.id, selected?.fp == item.fp else { return }
-        if paths.count > 1 {
-            send(Command("files", id: item.id, fp: item.fp, paths: paths.map(\.path)))
+        let command: Command
+        var detail = what
+        if let part {
+            if paths.contains(where: { $0.lastPathComponent.lowercased() == part.filename }) {
+                failed = true
+                note = "Для черновика используется имя «\(part.filename)». Переименуйте одноимённый файл или отправьте его отдельно."
+                return
+            }
+            guard let bundle = part.bundle(to: item, paths: paths.map(\.path)) else {
+                failed = true
+                note = "Для набора выберите до 4095 файлов. Пути и черновик должны поместиться в 512 КиБ JSON."
+                return
+            }
+            command = bundle
+            detail += "\nВ набор также войдёт \(part.description) из редактора в файле «\(part.filename)». Получатель подтвердит всё один раз."
+        } else if paths.count > 1 {
+            command = Command("files", id: item.id, fp: item.fp, paths: paths.map(\.path))
         } else if let path = paths.first {
-            send(Command(folder ? "folder" : "file", id: item.id, fp: item.fp, value: path.path))
-        }
+            command = Command(folder ? "folder" : "file", id: item.id, fp: item.fp, value: path.path)
+        } else { return }
+        guard confirm("Отправить на «\(item.display)»?", "\(detail)\nПолучатель — \(item.id)", "Отправить"),
+              session == current, selected?.id == item.id, selected?.fp == item.fp,
+              !includeDraft || part == draftPart else { return }
+        send(command)
     }
 
     func save(_ item: Transfer) {

@@ -26,6 +26,11 @@ func pair(t testing.TB, ttl time.Duration, bad int) (node, node) {
 
 func pairLimits(t testing.TB, ttl time.Duration, bad int, limits [2]int) (node, node) {
 	t.Helper()
+	return pairConfigured(t, ttl, bad, limits, nil)
+}
+
+func pairConfigured(t testing.TB, ttl time.Duration, bad int, limits [2]int, configure func(int, *Config)) (node, node) {
+	t.Helper()
 	var n [2]node
 	var c [2]tls.Certificate
 	var l [2]net.Listener
@@ -47,7 +52,7 @@ func pairLimits(t testing.TB, ttl time.Duration, bad int, limits [2]int) (node, 
 		if bad == i {
 			pin = strings.Repeat("0", 64)
 		}
-		e, err := New(Config{ValidateReuse: func(ctx context.Context, _ string, _ net.Conn) error { return ctx.Err() }, MaxStreams: limits[i], ReceiveDir: t.TempDir(), Certificate: c[i], OfferTTL: ttl, Pin: func(p string) string {
+		cfg := Config{ValidateReuse: func(ctx context.Context, _ string, _ net.Conn) error { return ctx.Err() }, MaxStreams: limits[i], ReceiveDir: t.TempDir(), Certificate: c[i], OfferTTL: ttl, Pin: func(p string) string {
 			if p == "peer" {
 				return pin
 			}
@@ -57,7 +62,11 @@ func pairLimits(t testing.TB, ttl time.Duration, bad int, limits [2]int) (node, 
 			Dial: func(ctx context.Context, _ string) (net.Conn, error) {
 				return new(net.Dialer).DialContext(ctx, "tcp4", l[other].Addr().String())
 			},
-			Event: func(ev Event) { events <- ev }})
+			Event: func(ev Event) { events <- ev }}
+		if configure != nil {
+			configure(i, &cfg)
+		}
+		e, err := New(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}

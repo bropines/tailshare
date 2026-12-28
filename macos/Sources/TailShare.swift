@@ -173,13 +173,24 @@ struct SendPane: View {
                         if let value = NSPasteboard.general.string(forType: .string) { model.draft = value }
                     }
                     Spacer()
+                    Menu("Отправить вместе…") {
+                        Button("С файлами или фото…") { model.chooseFiles(folder: false, includeDraft: true) }
+                        Button("С папкой…") { model.chooseFiles(folder: true, includeDraft: true) }
+                    }
+                    .fixedSize()
+                    .disabled(model.selected == nil || model.draftPart == nil)
+                    .help("Включить черновик и выбранные файлы в один запрос")
                     Button("Отправить") {
-                        guard let peer = model.selected else { return }
-                        model.send(Command(model.asLink ? "send" : "text", id: peer.id, fp: peer.fp, value: model.draft))
+                        guard let peer = model.selected, let part = model.draftPart else { return }
+                        model.send(Command(model.asLink ? "send" : "text", id: peer.id, fp: peer.fp, value: part.value))
                     }.keyboardShortcut(.return, modifiers: .command)
                         .buttonStyle(.borderedProminent)
-                        .disabled(model.selected == nil || model.draft.isEmpty || model.draft.utf8.count > 65536 ||
-                                  (model.asLink && linkURL(model.draft) == nil))
+                        .disabled(model.selected == nil || model.draftPart == nil)
+                }
+                if !model.draft.isEmpty && model.draftPart == nil {
+                    Text(model.asLink ? "Проверьте адрес. Максимальная длина ссылки — 16 КиБ."
+                                      : "Текст должен занимать до 64 КиБ в UTF-8 и не содержать нулевых символов.")
+                        .font(.caption).foregroundStyle(.orange)
                 }
                 if model.asLink {
                     Text("Поддерживаются HTTP(S), tg, discord, spotify, zoommtg и steam с адресом после //.")
