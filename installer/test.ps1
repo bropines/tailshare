@@ -22,6 +22,7 @@ try {
     Invoke-SetupCheck $setup $false
     Remove-Item -LiteralPath "$app\TailShare.portable"
     Invoke-SetupCheck $setup $true
+    if ((Get-FileHash "$app\TailShare-Legal.zip").Hash -ne (Get-FileHash "$Dist\TailShare-Legal.zip").Hash) { throw 'License mismatch' }
     & $exe --version
     if ($LASTEXITCODE -ne 0 -or !(Test-Path "$app\tailshare-ui.exe")) { throw 'Missing pair' }
     Set-Content "$app\keep.txt" 'user data'

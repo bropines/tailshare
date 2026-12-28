@@ -17,6 +17,7 @@ stage=$(mktemp -d)
 trap 'rm -r "$stage"' EXIT
 app="$stage/TailShare.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources" "$stage/TailShare.iconset"
+python3 ../installer/legal.py "$app/Contents/Resources"
 cp Info.plist "$app/Contents/Info.plist"
 for lang in en ru; do
     mkdir -p "$app/Contents/Resources/$lang.lproj"

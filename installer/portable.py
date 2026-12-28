@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package the verified Windows setup inputs for direct extraction."""
 import argparse
+import legal
 from hashlib import sha256
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -19,6 +20,8 @@ def package(dist, release):
         files = {name: archive.read(name) for name in sorted(EXES)}
     if not all(data.startswith(b'MZ') for data in files.values()):
         raise ValueError('Invalid Windows executable')
+    legal.verify(dist / legal.NAME)
+    files[legal.NAME] = (dist / legal.NAME).read_bytes()
     files['TailShare.portable'] = b'Data\r\n'
     files['README.txt'] = Path(__file__).with_name('portable.txt').read_bytes()
     release.mkdir(parents=True, exist_ok=True)

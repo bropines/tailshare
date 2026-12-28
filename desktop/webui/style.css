@@ -22,3 +22,4 @@ footer{padding-bottom:18px}
 header span:first-of-type{margin-right:auto}
 .session div,article{overflow-wrap:anywhere;min-width:0}
 .columns>*{min-width:0}
+footer a { color: inherit; }

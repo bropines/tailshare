@@ -5,6 +5,7 @@ import unittest
 from zipfile import ZipFile
 
 from portable import package
+import legal
 
 
 class PortableTest(unittest.TestCase):
@@ -25,8 +26,11 @@ class PortableTest(unittest.TestCase):
 
     def test_pair_is_preserved(self):
         self.write(self.pair)
+        with self.assertRaises(FileNotFoundError):
+            package(self.dist, self.release)
+        legal.bundle(self.dist / legal.NAME)
         with ZipFile(package(self.dist, self.release)) as out:
-            self.assertEqual(set(out.namelist()), set(self.pair) | {'README.txt','TailShare.portable'})
+            self.assertEqual(set(out.namelist()), set(self.pair) | {'README.txt','TailShare.portable', legal.NAME})
             for name, data in self.pair.items():
                 self.assertEqual(out.read(name), data)
         with self.assertRaises(FileExistsError):

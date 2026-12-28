@@ -16,6 +16,7 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ('TailShare-' + [guid]::NewGuid().To
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
     Expand-Archive -LiteralPath $archive -DestinationPath $tmp
+    Copy-Item -LiteralPath (Join-Path $Dist 'TailShare-Legal.zip') -Destination $tmp
     $opts = @('/Qp', "/DStage=$tmp", "/DVersion=$Version", "/O$Dist")
     if ($SmokeTest) { $opts += '/DSmokeTest','/FTailShare-Test-Setup' }
     & $ISCC @opts (Join-Path $PSScriptRoot 'TailShare.iss')

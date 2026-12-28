@@ -56,6 +56,7 @@ en.Explorer=Add TailShare to File Explorer and Send to
 ru.Explorer=Добавить TailShare в Проводник и меню «Отправить»
 
 [Files]
+Source: "{#Stage}\TailShare-Legal.zip"; DestDir: "{app}"; Flags: ignoreversion
 Source: "TailShare.install.ini"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\tailshare.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\tailshare-ui.exe"; DestDir: "{app}"; Flags: ignoreversion

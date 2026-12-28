@@ -20,4 +20,5 @@ Only the installed version offers startup at sign-in.
 Общий профиль v0.3.1 останется на месте. Сопрягите устройства заново.
 Автозапуск при входе в Windows доступен в установленной версии.
 
+License and source / Лицензии и исходники — TailShare-Legal.zip
 https://github.com/bropines/tailshare

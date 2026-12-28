@@ -75,7 +75,7 @@ go run ./examples/loopback
 
 Type `y` to accept or press Enter to decline. The [example](examples/loopback/main.go) shows how to create endpoints, pin keys and handle consent.
 
-To embed the standard-library-only SDK in your Go module, run `go get github.com/bropines/tailshare@v0.3.2`. The host supplies transport, peer identification, trust policy and consent UI.
+To embed the standard-library-only SDK in your Go module, run `go get github.com/bropines/tailshare@v0.3.3`. The host supplies transport, peer identification, trust policy and consent UI.
 
 ### Build the desktop client
 

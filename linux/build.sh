@@ -6,12 +6,13 @@ out=../dist
 name=tailshare-linux-amd64-gnome
 tmp=$(mktemp -d)
 cleanup() {
-  rm -f "$tmp/$name/tailshare" "$tmp/$name/tailshare.py" "$tmp/$name/README.md" "$tmp/$name/README.ru.md" "$tmp/$name/file_manager.py" "$tmp/$name/tailshare_i18n.py"
+  rm -f "$tmp/$name/TailShare-Legal.zip" "$tmp/$name/tailshare" "$tmp/$name/tailshare.py" "$tmp/$name/README.md" "$tmp/$name/README.ru.md" "$tmp/$name/file_manager.py" "$tmp/$name/tailshare_i18n.py"
   rm -f "$tmp/$name"/io.github.bropines.TailShare*.svg
   rmdir "$tmp/$name" "$tmp"
 }
 trap cleanup EXIT
 mkdir "$tmp/$name"
+python3 ../installer/legal.py "$tmp/$name"
 (cd "$out" && grep '  tailshare-linux-amd64$' SHA256SUMS | sha256sum -c -)
 install -m 755 "$out/tailshare-linux-amd64" "$tmp/$name/tailshare"
 install -m 755 tailshare.py "$tmp/$name/tailshare.py"

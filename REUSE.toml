@@ -11,7 +11,7 @@ path = [
   "installer/**", "experiments/**", "tests/**", "docs/**", ".github/**",
   "README*.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md",
   "PRIVACY.md", "SUPPORT.md", "CHANGELOG.md", "LICENSING*.md",
-  "THIRD_PARTY.md", ".gitignore", "NOTICE", "REUSE.toml"
+  "SOURCE.txt", "THIRD_PARTY.md", ".gitignore", "NOTICE", "REUSE.toml"
 ]
 SPDX-FileCopyrightText = "2026 Bropines (TailShare Project)"
 SPDX-License-Identifier = "AGPL-3.0-only"
