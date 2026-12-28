@@ -1,5 +1,7 @@
 # Подключение TailShare к TailSocks
 
+Go SDK · [BSD-3-Clause](../LICENSES/BSD-3-Clause.txt). [Разрешение](../LICENSE) явно охватывает SDK из v0.3.0. Для Android включите полный текст BSD в офлайн-уведомления APK. [Условия встраивания](../LICENSING.ru.md).
+
 SDK импортируется как `github.com/bropines/tailshare`. Пакет `internal/core` закрыт для приложений. Android-адаптер и интерфейс Kotlin находятся в репозитории TailSocks. Второй процесс Tailscale для SDK не нужен.
 
 ## Зависимость

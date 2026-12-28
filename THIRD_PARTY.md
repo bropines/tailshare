@@ -1,0 +1,20 @@
+# Third-party notices
+
+[Project licenses](LICENSING.md) · [Attribution](NOTICE) · [Release procedure](docs/release.md)
+
+The SDK root package, LAN adapter and examples use the Go standard library. The host chooses its own network integration. Applications compiled with Go also ship parts of the Go runtime. Include the Go toolchain's applicable copyright and license files. Check the exact toolchain used for each binary.
+
+## Desktop build inventory
+
+- [Go modules](docs/dependencies/go-modules.txt) lists external modules in the default Linux amd64, macOS amd64/arm64 and Windows amd64 Go application dependency graph. See [go.mod](desktop/go.mod) and [go.sum](desktop/go.sum). The local SDK uses BSD-3-Clause.
+- [Windows Rust crates](docs/dependencies/rust-windows.txt) records package versions and declared license expressions for the locked MinGW build, including build tools. Keep [Cargo.lock](rust-ui/Cargo.lock) with the source. Check the licenses selected for dual-licensed crates and retain all required notices for combined expressions.
+- The [v0.3.2 notices archive](https://github.com/bropines/tailshare/releases/download/v0.3.2/THIRD-PARTY-NOTICES.zip) is a historical reference. Its Rust list covers the normal graph. The additional build dependencies in this snapshot are `autocfg`, `cfg_aliases`, `gl_generator`, `khronos_api`, `version_check` and `xml-rs`. Review generator outputs and any redistributed build dependencies for their own notices. Use the actual source for each new version.
+- Retain the egui family notices and the licenses for fonts bundled by epaint, including OFL, Ubuntu Font Licence and the icon/font notices. Preserve Unicode data notices. The Windows UI also reads system fonts locally. Do not copy Windows fonts into release archives.
+- Glossa's Windows design informed the palette and window behaviour. See its [MIT notice](third_party/Glossa.txt) and [source](https://github.com/bropines/glossa). TailShare's own Windows client uses the project application license.
+- Tailscale, GTK, libadwaita, platform frameworks, PowerShell and packaging tools have independent terms. Review what ships, including installer engines, bundled native libraries, icons, extensions and static runtime objects. A dependency graph alone cannot establish what a binary embeds.
+
+## Refreshing an inventory
+
+From a clean checkout with Go, Cargo, the Windows GNU target and dependencies available, run `python3 installer/check_licenses.py`. Use `--write` to refresh both inventories, inspect the diff and review changed terms. Pass `--archive path/to/THIRD-PARTY-NOTICES.zip` to check the release notice index and file coverage. These checks do not determine license compatibility or verify that each notice is sufficient.
+
+For each release include the full applicable texts, copyright lines, required NOTICE files, font and generated-data notices, and third-party modifications. Keep corresponding dependency source available with the release where required. Preserve the archive when redistributing a client. A release manifest records checksums, not permission to use a component.

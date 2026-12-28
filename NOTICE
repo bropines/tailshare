@@ -1,0 +1,19 @@
+TailShare
+Copyright (c) 2026, Bropines (TailShare Project)
+https://github.com/bropines/tailshare
+
+Go SDK and examples       BSD-3-Clause
+Applications and tooling  AGPL-3.0-only
+
+See LICENSE for component boundaries and the express grant for the SDK in
+v0.3.0, v0.3.1 and v0.3.2. The corresponding terms are in LICENSES/.
+This product is distributed without warranty to the extent allowed by law.
+
+The Windows UI references Glossa's Fluent palette, window composition and
+caption behaviour. Glossa is copyright (c) 2026 bropines and contributors.
+Its MIT notice is reproduced in third_party/Glossa.txt.
+https://github.com/bropines/glossa
+
+See THIRD_PARTY.md and the matching release's THIRD-PARTY-NOTICES.zip for
+external components. Product names identify compatible software. No third
+party is represented as endorsing this project.

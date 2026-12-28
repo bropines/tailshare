@@ -1,6 +1,8 @@
 # Документация TailShare
 [Установка](install.md) · [Подготовка релиза](release.md)
 
+[Лицензии](../LICENSING.ru.md) · [Зависимости](../THIRD_PARTY.md) · [Конфиденциальность](../PRIVACY.md) · [Безопасность](../SECURITY.md) · [Поддержка](../SUPPORT.md)
+
 [На главную](../README.md) · [Примеры](../examples/README.md) · [Как проверить изменения](../CONTRIBUTING.md)
 
 ## Хочу передать данные

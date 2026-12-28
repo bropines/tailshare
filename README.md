@@ -98,3 +98,11 @@ go -C desktop build -trimpath -o ../dist/tailshare .
 ```
 
 [SDK](SDK.md) · [Architecture](docs/architecture.md) · [Protocol](docs/protocol.md) · [Android integration](docs/integration.md) · [Build and test](CONTRIBUTING.md) · [More documentation in Russian](docs/README.md)
+
+## Licensing and project policies
+
+[Go SDK · BSD-3-Clause](LICENSES/BSD-3-Clause.txt) · [Applications · AGPL-3.0-only](LICENSES/AGPL-3.0-only.txt)
+
+The [component grant](LICENSE) explicitly covers the Go SDK in v0.3.0, v0.3.1 and v0.3.2. See [embedding and distribution](LICENSING.md), [attribution](NOTICE) and [third-party notices](THIRD_PARTY.md).
+
+[Privacy](PRIVACY.md) · [Security reports](SECURITY.md) · [Support](SUPPORT.md) · [Contributing](CONTRIBUTING.md) · [Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)

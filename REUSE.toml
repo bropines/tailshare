@@ -1,0 +1,22 @@
+version = 1
+
+[[annotations]]
+path = ["go.mod", "tailshare.go", "internal/**", "lan/**", "examples/**", "SDK.md"]
+SPDX-FileCopyrightText = "2026 Bropines (TailShare Project)"
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = [
+  "desktop/**", "rust-ui/**", "windows/**", "linux/**", "macos/**",
+  "installer/**", "experiments/**", "tests/**", "docs/**", ".github/**",
+  "README*.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md",
+  "PRIVACY.md", "SUPPORT.md", "CHANGELOG.md", "LICENSING*.md",
+  "THIRD_PARTY.md", ".gitignore", "NOTICE", "REUSE.toml"
+]
+SPDX-FileCopyrightText = "2026 Bropines (TailShare Project)"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+[[annotations]]
+path = ["third_party/Glossa.txt"]
+SPDX-FileCopyrightText = "2026 bropines and contributors (Glossa)"
+SPDX-License-Identifier = "MIT"
