@@ -34,7 +34,7 @@ func TestDialogPaths(t *testing.T) {
 func TestGUIOffscreen(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	g := &desktopWindow{scale: 96, width: 938, height: 612, fonts: map[fontKey]win.HFONT{}, edit: 1, key: 2, addr: 3, quota: 4, rate: 5, streams: 6}
+	g := &desktopWindow{scale: 96, width: 938, height: 612, fonts: map[fontKey]win.HFONT{}, edit: 1, key: 2, addr: 3, quota: 4, rate: 5, streams: 6, preview: 7}
 	defer g.dropFonts()
 	g.session = &guiSession{id: "workstation", name: "Desktop", fp: strings.Repeat("a", 64), pins: &pinStore{pins: map[string]string{"phone": strings.Repeat("b", 64)}}}
 	g.peers = []guiPeer{{"phone", "Телефон", true, true}, {"notpinned", "Tablet", false, false}}
@@ -114,6 +114,17 @@ func TestGUIOffscreen(t *testing.T) {
 					t.Fatal("invalid bundle actions")
 				}
 				g.attachDraft = false
+				g.selection = []string{`C:\work\photos`, `C:\work\note.md`}
+				for _, id := range []string{"", "notpinned", "phone"} {
+					g.peer = id
+					g.actions = nil
+					c.edits = map[win.HWND]win.RECT{}
+					c.render()
+					if !has("clearSelection") || has("confirmSelection") != (id == "phone") || has("send") || has("draft") || c.edits[g.preview].Right == 0 || c.edits[g.edit].Right != 0 {
+						t.Fatalf("invalid Explorer preview for %q", id)
+					}
+				}
+				g.selection = nil
 			}
 			if page == pageInbox {
 				if slices.ContainsFunc(g.actions, func(a windowAction) bool { return strings.HasPrefix(a.key, "copyPath") }) {

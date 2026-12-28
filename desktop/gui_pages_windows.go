@@ -211,6 +211,10 @@ func (c *canvas) footer(x, w int32) {
 	c.label(x+34, y, width, 65, 14, color, c.status)
 }
 func (c *canvas) sendPage(x, w int32) {
+	if len(c.selection) > 0 {
+		c.selectionPage(x, w)
+		return
+	}
 	if c.peer == "" || c.session.pins.get(c.peer) == "" {
 		c.heading(x, w, "Отправить", "Выберите получателя слева или добавьте устройство по QR-коду.")
 		y := int32(181)

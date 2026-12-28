@@ -15,6 +15,63 @@ let object = try JSONSerialization.jsonObject(with: data) as! [String:String]
 precondition(object["value"] == payload && object["cmd"] == "text")
 // A mixed send uses one NDJSON frame, never two independent requests.
 let target = Peer(id: "desk", name: "Desktop", trusted: true, online: true, fp: String(repeating: "ab", count: 32))
+func testFinderSelection() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    let dir = root.appendingPathComponent("Album")
+    let file = root.appendingPathComponent("Документ 1.txt")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    try Data("example".utf8).write(to: file)
+    let link = root.appendingPathComponent("alias")
+    try fm.createSymbolicLink(at: link, withDestinationURL: file)
+    precondition(FinderSelection([]) == nil)
+    precondition(FinderSelection([file, file]) == nil)
+    precondition(FinderSelection([file, link]) == nil)
+    precondition(FinderSelection([URL(string:"file://remote.invalid/path")!]) == nil)
+    precondition(FinderSelection([URL(string:"https://example.org/")!]) == nil)
+    precondition(FinderSelection([URL(fileURLWithPath:"/")]) == nil)
+    precondition(FinderSelection(Array(repeating:file,count:4097)) == nil)
+    // A symlink in a parent must fail even if the leaf has the same inode.
+    let nested = dir.appendingPathComponent("nested.txt")
+    try Data("photo".utf8).write(to: nested)
+    let beforeSwap = FinderSelection([nested])!
+    let original = root.appendingPathComponent("Original")
+    try fm.moveItem(at: dir, to: original)
+    try fm.createSymbolicLink(at: dir, withDestinationURL: original)
+    precondition(FinderSelection([nested]) == nil)
+    precondition(beforeSwap.command(for: target) == nil)
+    try fm.removeItem(at: dir)
+    try fm.moveItem(at: original, to: dir)
+
+    // Force deterministic timestamps even on filesystems with coarse precision.
+    let timestamp = Date(timeIntervalSince1970: 1600000000)
+    try fm.setAttributes([.modificationDate: timestamp], ofItemAtPath: file.path)
+    let beforeGrowth = FinderSelection([file])!
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.write(contentsOf: Data("longer content".utf8))
+    try handle.synchronize()
+    try fm.setAttributes([.modificationDate: timestamp], ofItemAtPath: file.path)
+    precondition(beforeGrowth.command(for: target) == nil)
+    let beforeOverwrite = FinderSelection([file])!
+    try handle.seek(toOffset: 0)
+    try handle.write(contentsOf: Data("short".utf8))
+    try handle.close()
+    try fm.setAttributes([.modificationDate: timestamp.addingTimeInterval(10)], ofItemAtPath: file.path)
+    precondition(beforeOverwrite.command(for: target) == nil)
+    let selection = FinderSelection([file, dir])!
+    precondition(selection.folders == Set([dir.path]))
+    precondition(selection.command(for: peers.peers!.first!) == nil)
+    let cmd = selection.command(for: target)!
+    precondition(cmd.cmd == "selection" && cmd.id == target.id && cmd.fp == target.fp)
+    precondition(cmd.paths == [file.path, dir.path] && cmd.parts == nil && cmd.value == nil)
+    try fm.moveItem(at: file, to: root.appendingPathComponent("old"))
+    precondition(selection.command(for: target) == nil)
+    try Data("replaced".utf8).write(to: file)
+    precondition(selection.command(for: target) == nil)
+}
+try testFinderSelection()
+
 let attachment = DraftPart(payload, asLink: false)!
 let mixedPaths = ["/tmp/Документ 1.txt", "/tmp/A.jpg"]
 let mixed = try attachment.bundle(to: target, paths: mixedPaths)!.line()

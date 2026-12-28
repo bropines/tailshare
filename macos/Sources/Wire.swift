@@ -1,4 +1,9 @@
 import Foundation
+#if os(macOS)
+import Darwin
+#else
+import Glibc
+#endif
 
 struct Peer: Decodable, Identifiable {
     let id: String
@@ -304,5 +309,81 @@ final class PipeClient {
         DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
             if child.isRunning { child.terminate() }
         }
+    }
+}
+
+// Finder supplies untrusted URLs. Reject the entire selection if any root is
+// unsafe or disappears. The Go helper checks descendants at manifest time.
+struct FinderSelection: Identifiable {
+    let id = UUID()
+    let urls: [URL]
+    let folders: Set<String>
+    private struct Root: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let seconds, nanoseconds: Int
+        let directory: Bool
+
+        init?(_ path: String) {
+            // Check each prefix before inspecting its child. Resolving symlinks
+            // here would silently change what the user selected in Finder.
+            let parts = path.split(separator: "/")
+            guard let leaf = parts.last else { return nil }
+            var parent = ""
+            var info = stat()
+            for component in parts.dropLast() {
+                parent += "/" + component
+                guard lstat(parent, &info) == 0,
+                      info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) else { return nil }
+            }
+            guard lstat(parent + "/" + leaf, &info) == 0 else { return nil }
+            let type = info.st_mode & mode_t(S_IFMT)
+            guard type == mode_t(S_IFREG) || type == mode_t(S_IFDIR) else { return nil }
+            directory = type == mode_t(S_IFDIR)
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            #if os(macOS)
+            let modified = info.st_mtimespec
+            #else
+            let modified = info.st_mtim
+            #endif
+            seconds = Int(modified.tv_sec)
+            nanoseconds = Int(modified.tv_nsec)
+        }
+    }
+    private var roots = [Root]()
+
+    init?(_ urls: [URL]) {
+        guard (1...4096).contains(urls.count) else { return nil }
+        var paths = Set<String>()
+        var directories = Set<String>()
+        for url in urls {
+            guard url.isFileURL, (url.host ?? "").isEmpty || url.host?.lowercased() == "localhost",
+                  url.user == nil, url.password == nil, url.port == nil,
+                  url.query == nil, url.fragment == nil, url.baseURL == nil,
+                  url.path.hasPrefix("/"), !url.path.hasPrefix("//"), url.path != "/",
+                  !url.pathComponents.contains(".."), !url.pathComponents.contains("."),
+                  !url.path.unicodeScalars.contains(where: {
+                      $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
+                  }), paths.insert(url.path).inserted else { return nil }
+            guard let root = Root(url.path) else { return nil }
+            #if os(macOS)
+            guard let info = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .isAliasFileKey]),
+                  info.volumeIsLocal == true, info.isAliasFile != true else { return nil }
+            #endif
+            roots.append(root)
+            if root.directory { directories.insert(url.path) }
+        }
+        guard let data = try? JSONEncoder().encode(urls.map(\.path)), data.count <= 500 << 10 else { return nil }
+        self.urls = urls
+        folders = directories
+    }
+
+    func command(for peer: Peer) -> Command? {
+        guard peer.usable, !peer.id.isEmpty, let checked = FinderSelection(urls),
+              checked.folders == folders, checked.roots == roots else { return nil }
+        return Command("selection", id: peer.id, fp: peer.fp, paths: urls.map(\.path))
     }
 }

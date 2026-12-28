@@ -8,7 +8,7 @@ import tempfile
 import time
 from unittest.mock import patch
 
-from tailshare import Adw, Gdk, GLib, Window
+from tailshare import Adw, Gdk, GLib, TailShare, Window
 
 BACKEND = Path(os.environ.get("TEST_BACKEND") or Path(__file__).resolve().parent.parent / "dist/tailshare-linux-amd64")
 
@@ -70,8 +70,12 @@ def exercise_large(first, second, tmp):
 
 
 def setup(app, backend):
-    w = Window(app, backend)
-    w.present()
+    if not app.get_windows():
+        app.activate()
+        w = app.window
+    else:
+        w = Window(app, backend)
+        w.present()
     wait_until(lambda: w.stack.get_visible_child_name() == "network" and len(w.addresses) == 2)
     return w
 
@@ -200,6 +204,37 @@ def exercise(first, second, tmp):
         expected = message.encode() if path.is_dir() else card.read_bytes()
         wait_until(lambda: (target / inline).exists() and (target / inline).read_bytes() == text.encode()
                    and attached.exists() and attached.read_bytes() == expected)
+    # Send absolute local paths from a second process via this private session bus.
+    # No operation may start while the selection is awaiting review.
+    with subprocess.Popen(["/usr/bin/python3", "-B", str(Path(__file__).with_name("tailshare.py")),
+                           "--", str(card), str(folder)]) as sender:
+        wait_until(lambda: sender.poll() is not None, 10)
+        assert sender.returncode == 0
+    wait_until(lambda: first.selection)
+    assert first.selection == [str(card), str(folder)]
+    assert not first.outgoing and not second.pending
+    assert not first.recipient()
+    before = first.peers
+    first.post("peers")
+    wait_until(lambda: first.peers is not before)
+    assert not first.recipient()
+    first.target.set_selected(next(i for i, p in enumerate(first.peers) if p.get("fp") == second.session["fp"]))
+    assert first.recipient()["fp"] == second.session["fp"]
+    first.review_selection()
+    wait_until(lambda: first.get_visible_dialog() is not None)
+    first.get_visible_dialog().emit("response", "yes")
+    first.get_visible_dialog().close()
+    wait_until(lambda: second.pending)
+    incoming, = second.pending.values()
+    assert incoming["kind"] == "batch" and first.selection is None
+    second.post("accept", id=incoming["id"])
+    wait_until(lambda: not first.outgoing and second.history[0]["id"] == incoming["id"])
+    target = tmp / "file-manager"
+    second.post("save", id=incoming["id"], value=str(target))
+    wait_until(lambda: (target / card.name).exists() and (target / folder.name / "nested/test.txt").exists()
+               and (target / card.name).read_bytes() == card.read_bytes()
+               and (target / folder.name / "nested/test.txt").read_text() == message)
+    print("PASS: GNOME second launch, local file + folder preview and approved transfer")
     print("PASS: GNOME text with vCard and link with folder, one consent per bundle, verified exports")
     print("PASS: GNOME QR, limits, text, direct tree, parallel batch + priority link, export, image, independent cancellation and rejection")
 
@@ -209,8 +244,10 @@ if __name__ == "__main__":
     if {name for _, name in socket.if_nameindex()} != {"lo", "test0"}:
         raise RuntimeError("Run via test-isolated.sh")
     Adw.init()
-    app = Adw.Application(application_id="io.github.bropines.TailShare.Integration")
+    app = TailShare(BACKEND)
     app.register(None)
+    if app.get_is_remote():
+        raise RuntimeError("Run with a private dbus-run-session")
     with tempfile.TemporaryDirectory() as root:
         tmp = Path(root)
         os.environ["XDG_CONFIG_HOME"] = root

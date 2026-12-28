@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import queue
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -76,6 +77,33 @@ FILE_LABELS = {
 def file_hint(name):
     label = FILE_LABELS.get(Path(name).suffix[1:].lower())
     return f"{label} · " if label else ""
+
+
+def local_paths(files):
+    paths = []
+    if not 1 <= len(files) <= 4096:
+        raise ValueError()
+    for file in files:
+        path = file.get_path()
+        if (not path or not file.is_native() or file.get_uri_scheme() != "file"
+                or urlsplit(file.get_uri()).netloc or not Path(path).is_absolute()
+                or not path.isprintable() or path == "/"):
+            raise ValueError()
+        paths.append(path)
+    if len(set(paths)) != len(paths) or len(json.dumps(paths, ensure_ascii=False).encode()) > 500 << 10:
+        raise ValueError()
+    return paths
+
+
+def selection_info(paths):
+    snapshot = []
+    for path in paths:
+        p = Path(path)
+        info = p.lstat()
+        if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) or p.resolve(strict=True) != p:
+            raise ValueError()
+        snapshot.append((stat.S_ISDIR(info.st_mode), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+    return snapshot
 
 
 def command_frame(cmd, **fields):
@@ -322,6 +350,15 @@ class Window(Adw.ApplicationWindow):
         group.set_header_suffix(self.manage)
         group.add(self.target)
         page.append(group)
+        self.selection = None
+        self.selection_group = Adw.PreferencesGroup(visible=False)
+        self.selection_row = row("Из «Файлов»", icon="folder-symbolic")
+        self.selection_row.add_suffix(button(self.discard_selection, icon="window-close-symbolic",
+                                             tip="Сбросить выбор", style="flat"))
+        self.selection_row.add_suffix(button(self.review_selection, label="Проверить…",
+                                             style="suggested-action"))
+        self.selection_group.add(self.selection_row)
+        page.append(self.selection_group)
         self.compose = Gtk.Box(orientation=V, spacing=22)
         page.append(self.compose)
         files = Adw.PreferencesGroup(title="Файлы")
@@ -478,7 +515,8 @@ class Window(Adw.ApplicationWindow):
         self.connection.set_subtitle("Нет соединения")
         self.transfer.set_visible(False)
         self.set_peers([])
-        self.reselect = False
+        # A cold launch can stage files before the initial ready event.
+        self.reselect = self.selection is not None
 
     def clear_pair(self):
         self.peer_id.set_text("")
@@ -534,8 +572,9 @@ class Window(Adw.ApplicationWindow):
         idx = next((i for i, p in enumerate(peers)
                     if old and p["id"] == old["id"] and p.get("fp") == old.get("fp")), None)
         stale = bool(self.reselect or (old and idx is None))
-        if stale:
+        if old and idx is None:
             self.text.get_buffer().set_text("")
+        if stale:
             # Adw.ComboRow ignores INVALID_LIST_POSITION when populated.
             # Keep its forced first item empty until an explicit selection.
             labels.insert(0, "Выберите получателя")
@@ -765,6 +804,66 @@ class Window(Adw.ApplicationWindow):
                     self.toast("Не удалось выбрать локальный файл")
         getattr(dialog, method)(self, None, done)
 
+    def discard_selection(self):
+        self.selection = None
+        self.selection_group.set_visible(False)
+
+    def stage_files(self, files):
+        if self.selection:
+            self.toast("Сначала отправьте или сбросьте предыдущий выбор")
+            return False
+        try:
+            self.selection = local_paths(files)
+        except ValueError:
+            self.toast("Выберите до 4096 локальных файлов или папок без служебных символов")
+            return False
+        # A file-manager request never inherits the current destination.
+        self.reselect = True
+        self.set_peers([p for p in self.peers if p])
+        paths = self.selection
+        self.selection_row.set_subtitle(f"{len(paths)} шт. · {Path(paths[0]).name[:80]}")
+        self.selection_group.set_visible(True)
+        self.stack.set_visible_child_name("send")
+        return True
+
+    def review_selection(self):
+        paths = self.selection
+        peer = self.recipient()
+        if not paths or not peer:
+            self.toast("Выберите доверенное устройство в разделе «Получатель»")
+            return
+        try:
+            snapshot = selection_info(paths)
+        except (ValueError, OSError, RuntimeError):
+            self.toast("Проверьте доступность файлов. Символические ссылки и специальные файлы запрещены.")
+            return
+        folders = sum(info[0] for info in snapshot)
+        details = f"Получатель — {plain(peer['id'])}\nФайлов — {len(paths) - folders} · папок — {folders}"
+        if folders:
+            details += "\nПапки отправятся со всем содержимым."
+        preview = "\n".join(("Папка · " if info[0] else file_hint(path)) + path
+                            for path, info in zip(paths, snapshot))
+
+        def enqueue():
+            if self.selection is not paths or self.recipient() != peer:
+                self.toast("Получатель или выбор изменился. Проверьте ещё раз.")
+                return
+            try:
+                unchanged = snapshot == selection_info(paths)
+            except (ValueError, OSError, RuntimeError):
+                unchanged = False
+            if not unchanged:
+                self.toast("Файлы изменились. Проверьте выбор ещё раз.")
+                return
+            if len(paths) == 1:
+                ok = self.post("folder" if folders else "file", value=paths[0], **peer)
+            else:
+                ok = self.post("selection" if folders else "files", paths=paths, **peer)
+            if ok:
+                self.discard_selection()
+
+        self.confirm("Отправить выбор?", details, "Отправить", enqueue, preview=preview)
+
     def files(self, folder, with_message=False):
         peer = self.recipient()
         if not peer:
@@ -969,8 +1068,12 @@ class Window(Adw.ApplicationWindow):
 
 class TailShare(Adw.Application):
     def __init__(self, backend):
-        super().__init__(application_id=APP)
+        super().__init__(application_id=APP, flags=Gio.ApplicationFlags.HANDLES_OPEN)
         self.backend = backend
+
+    def do_open(self, files, count, hint):
+        self.do_activate()
+        self.window.stage_files(files)
 
     def do_activate(self):
         if not self.get_active_window():
@@ -983,4 +1086,8 @@ class TailShare(Adw.Application):
 
 
 if __name__ == "__main__":
+    # %F and Nautilus supply paths. Never reinterpret URI arguments as local
+    # paths, including file://host URIs for which GFile may drop the host.
+    if any(re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", value) for value in sys.argv[1:]):
+        sys.exit("Выберите локальные файлы вместо URI")
     sys.exit(TailShare(HERE / "tailshare").run(sys.argv))

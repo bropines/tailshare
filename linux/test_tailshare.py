@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tailshare import Adw, Bridge, Gdk, GLib, Window, file_hint, link_scheme, title_of, progress_text
+from tailshare import Adw, Bridge, Gdk, Gio, GLib, Window, file_hint, link_scheme, title_of, progress_text
 
 FP = "01" * 32
 PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -255,6 +255,63 @@ class AppTest(unittest.TestCase):
         self.assertFalse(item.bar.get_visible())
         self.assertIsNone(self.w.progress_timer)
         self.assertNotIn("%", item.detail.get_text())
+
+    def test_external_selection_requires_explicit_recipient(self):
+        w = self.w
+        original = w.recipient()
+        self.assertTrue(original)
+        w.text.get_buffer().set_text("Черновик")
+        self.assertTrue(w.stage_files([Gio.File.new_for_path(__file__)]))
+        for _ in range(2):
+            w.event(PEERS)
+            self.assertIsNone(w.recipient())
+            w.review_selection()
+            self.assertIsNone(w.get_visible_dialog())
+        self.assertEqual(w.text.get_buffer().get_char_count(), len("Черновик"))
+        # Reconnect or cold start with files staged before the session is ready.
+        w.event(READY)
+        w.event(dict(type="peers", peers=[]))
+        w.event(PEERS)
+        self.assertIsNone(w.recipient())
+        self.assertEqual(len(w.peers), 3)
+        w.target.set_selected(1)
+        self.assertEqual(w.recipient(), original)
+        w.event(dict(type="peers", peers=list(reversed(PEERS["peers"]))))
+        self.assertEqual(w.recipient(), original)
+        self.pipe.post.assert_called_once_with("connect", ip="")
+
+    def test_external_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "-one file"
+            path.write_text("one")
+            link = Path(tmp) / "link"
+            link.symlink_to(path)
+            self.assertFalse(self.w.stage_files([Gio.File.new_for_uri("smb://example.org/a")]))
+            self.assertTrue(self.w.stage_files([Gio.File.new_for_path(str(link))]))
+            self.assertFalse(self.w.recipient())
+            self.w.target.set_selected(1)
+            self.w.review_selection()
+            self.assertIsNone(self.w.get_visible_dialog())
+            self.w.discard_selection()
+            self.assertTrue(self.w.stage_files([Gio.File.new_for_path(str(path))]))
+            self.assertFalse(self.w.stage_files([Gio.File.new_for_path(tmp)]))
+            self.assertFalse(self.w.recipient())
+            self.w.target.set_selected(1)
+            self.w.review_selection()
+            dialog = self.w.get_visible_dialog()
+            self.assertEqual(dialog.get_default_response(), "no")
+            path.write_text("changed")
+            dialog.emit("response", "yes")
+            dialog.close()
+            spin()
+            self.w.review_selection()
+            dialog = self.w.get_visible_dialog()
+            self.w.target.set_selected(2)
+            dialog.emit("response", "yes")
+            dialog.close()
+            spin()
+            self.pipe.post.assert_called_once_with("connect", ip="")
+            self.assertEqual(self.w.selection, [str(path)])
 
     def test_attachment_choices_and_review(self):
         w = self.w

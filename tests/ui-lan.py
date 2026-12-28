@@ -49,7 +49,7 @@ class Client:
         assert any(p["id"] == other.id and p["trusted"] for p in peers)
 
     def send(self, other, cmd, value, accept=True):
-        payload = {"paths": value} if cmd == "files" else {"value": value}
+        payload = {"paths": value} if cmd in ("files", "selection") else {"value": value}
         self.post(cmd, id=other.id, fp=other.fp, **payload)
         if cmd == "clipboard-image":
             assert self.event("clipboard-imported")["value"] == value
@@ -95,6 +95,8 @@ with tempfile.TemporaryDirectory() as root:
         a.event("error")
         assert a.send(b, "send", "tg://resolve?domain=test")["kind"] == "link"
         assert a.send(b, "clipboard-image", str(a.code))["kind"] == "image"
+        mixed = b.send(a, "selection", [str(tree), str(b.code)])
+        assert mixed["count"] == 4 and mixed["kind"] == "batch"
         result = b.send(a, "files", [str(a.code), str(b.code)])
         assert result["count"] == 2 and result["kind"] == "batch"
         a.post("settings", quota=1 << 40, rate=1 << 20)

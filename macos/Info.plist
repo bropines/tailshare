@@ -14,5 +14,24 @@
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>TailShare ищет устройства в выбранной подсети и передаёт им файлы с вашего согласия.</string>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>Отправить через TailShare…</string></dict>
+      <key>NSMessage</key><string>shareSelection</string>
+      <key>NSPortName</key><string>TailShare</string>
+      <key>NSSendTypes</key><array><string>public.file-url</string></array>
+      <key>NSRequiredContext</key><dict/>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Файлы и папки для отправки</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>public.data</string><string>public.folder</string></array>
+    </dict>
+  </array>
 </dict>
 </plist>

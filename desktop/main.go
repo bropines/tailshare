@@ -48,6 +48,7 @@ const help = `Commands:
   quit`
 
 var launchDesktop func()
+var launchShare func([]string) error
 
 func main() {
 	if len(os.Args) == 1 && launchDesktop != nil {
@@ -96,6 +97,10 @@ func main() {
 		err = runLAN(ctx, os.Args[2], os.Stdin, os.Stdout)
 	case len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "listen":
 		err = run(ctx, &local.Client{}, os.Stdin, os.Stdout)
+	case len(os.Args) >= 2 && os.Args[1] == "share" && launchShare != nil:
+		err = launchShare(os.Args[2:])
+	case len(os.Args) == 3 && os.Args[1] == "shell" && shellIntegration != nil:
+		err = shellIntegration(os.Args[2])
 	default:
 		err = errUsage
 	}

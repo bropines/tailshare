@@ -35,6 +35,7 @@ final class Model: ObservableObject {
     @Published var fingerprint = ""
     @Published var pairCode = ""
     @Published var inbox = Inbox()
+    @Published var finderSelection: FinderSelection?
     @Published var note = "Подключение…"
     @Published var failed = false
     @Published var quotaMiB = "8192"
@@ -55,12 +56,29 @@ final class Model: ObservableObject {
         staged.removeAll()
     }
 
-    func send(_ command: Command) {
+    @discardableResult
+    func send(_ command: Command) -> Bool {
         guard client?.send(command) == true else {
             note = "Не удалось поставить команду в очередь. Проверьте размер данных и подключение."
             failed = true
+            return false
+        }
+        return true
+    }
+
+    func confirmFinderSelection() {
+        guard let selection = finderSelection, let peer = selected else { return }
+        let current = session
+        let detail = "Объектов из Finder — \(selection.urls.count), папок — \(selection.folders.count). Все папки включаются целиком.\nПолучатель — \(peer.id)"
+        guard confirm("Отправить на «\(peer.display)»?", detail, "Отправить"),
+              current == session, finderSelection?.id == selection.id,
+              selected?.id == peer.id, selected?.fp == peer.fp else { return }
+        guard let command = selection.command(for: peer) else {
+            failed = true
+            note = "Выделение изменилось или стало недоступным. Выберите объекты заново."
             return
         }
+        if send(command) { finderSelection = nil }
     }
 
     private func clearSession() {
@@ -408,5 +426,63 @@ final class Model: ObservableObject {
         NSPasteboard.general.setString(value, forType: .string)
         note = "Скопировано в буфер обмена"
         failed = false
+    }
+}
+
+// Both Apple events and Services stage a preview. Neither entry point sends.
+@MainActor
+final class FinderDelegate: NSObject, NSApplicationDelegate {
+    static let model = Model()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.servicesProvider = self
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        _ = present(urls)
+    }
+
+    @objc(shareSelection:userData:error:)
+    func shareSelection(_ board: NSPasteboard, userData: String?,
+                        error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let items = board.pasteboardItems ?? []
+        guard (1...4096).contains(items.count) else {
+            error.pointee = "Выберите от 1 до 4096 объектов."
+            return
+        }
+        let urls = items.compactMap { item -> URL? in
+            guard let raw = item.string(forType: .fileURL) else { return nil }
+            return URL(string: raw)
+        }
+        if urls.count != items.count || !present(urls) {
+            error.pointee = "Проверьте выделение и незавершённый выбор в TailShare."
+        }
+    }
+
+    private func present(_ urls: [URL]) -> Bool {
+        let model = Self.model
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        model.page = .send
+        guard model.finderSelection == nil, NSApp.modalWindow == nil else {
+            model.note = "Сначала отправьте или отмените текущее выделение."
+            model.failed = true
+            return false
+        }
+        guard let selection = FinderSelection(urls) else {
+            model.note = "Выберите доступные локальные файлы и папки без ссылок и псевдонимов."
+            model.failed = true
+            return false
+        }
+        model.recipient = ""
+        model.finderSelection = selection
+        model.note = "Выберите получателя для отправки из Finder."
+        model.failed = false
+        return true
     }
 }

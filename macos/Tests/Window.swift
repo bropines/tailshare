@@ -8,7 +8,29 @@ struct RenderWindow {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
-        let model = Model()
+        // Exercise the service with a private pasteboard, without registering
+        // a system service or starting the network helper.
+        let finder = FinderDelegate()
+        let model = FinderDelegate.model
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sample = folder.appendingPathComponent("Example.txt")
+        try Data("test".utf8).write(to: sample)
+        guard board.writeObjects([sample as NSURL]) else { fatalError("private pasteboard") }
+        var problem: NSString?
+        model.recipient = "previous-selection"
+        finder.shareSelection(board, userData: nil, error: &problem)
+        let first = model.finderSelection
+        precondition(problem == nil && first?.urls.first?.path == sample.path && model.recipient.isEmpty)
+        finder.application(app, open: [folder])
+        precondition(model.finderSelection?.id == first?.id)
+        model.finderSelection = nil
+        finder.application(app, open: [sample, folder])
+        precondition(model.finderSelection?.urls.count == 2 && model.finderSelection?.folders.count == 1)
+        model.finderSelection = nil
         let fp = String(repeating: "3a", count: 32)
         model.node = "demo-studio"
         model.fp = fp

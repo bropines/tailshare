@@ -474,7 +474,7 @@ func (g *desktopWindow) chooseFiles(folder bool) {
 // is opened (including network paths) before that dialog.
 func (g *desktopWindow) drop(h win.HDROP) {
 	defer win.DragFinish(h)
-	if g.modal || g.page != pageSend || g.session == nil || g.session.pins.get(g.peer) == "" {
+	if len(g.selection) > 0 || g.modal || g.page != pageSend || g.session == nil || g.session.pins.get(g.peer) == "" {
 		g.note("", errors.New("Сначала выберите доверенного получателя"))
 		return
 	}
@@ -538,9 +538,12 @@ func (g *desktopWindow) queuePaths(paths []string, folder, dropped bool) {
 	g.worker(func() {
 		var j job
 		var err error
-		if len(parts) > 0 {
+		if dropped {
+			err = localSelection(paths)
+		}
+		if err == nil && len(parts) > 0 {
 			j, err = gatherBundle(id, paths, parts)
-		} else {
+		} else if err == nil {
 			j, err = gather(id, paths, folder || dropped)
 		}
 		if !g.post(func() {

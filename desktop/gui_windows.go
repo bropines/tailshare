@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -14,7 +15,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func init() { launchDesktop = windowsDesktop }
+func init() {
+	launchShare = shareExplorer
+	launchDesktop = func() {
+		if err := launchWindows(nil); err != nil {
+			win.MessageBox(0, wide(err.Error()), wide("TailShare"), win.MB_OK)
+		}
+	}
+}
 
 const (
 	guiWake  = win.WM_APP + 10
@@ -42,6 +50,8 @@ type desktopWindow struct {
 	quota, rate, streams                win.HWND
 	limitError                          string
 	attachDraft                         bool
+	preview                             win.HWND
+	selection                           []string
 	editPos                             map[win.HWND]win.RECT
 	editShown                           map[win.HWND]bool
 	fonts                               map[fontKey]win.HFONT
@@ -209,8 +219,8 @@ func (g *desktopWindow) at(l uintptr) windowAction {
 }
 
 // Shared order for Tab navigation, visibility, DPI and theme changes.
-func (g *desktopWindow) editControls() [6]win.HWND {
-	return [6]win.HWND{g.edit, g.addr, g.key, g.quota, g.rate, g.streams}
+func (g *desktopWindow) editControls() [7]win.HWND {
+	return [7]win.HWND{g.edit, g.addr, g.key, g.quota, g.rate, g.streams, g.preview}
 }
 func (g *desktopWindow) keyboard(msg win.MSG) bool {
 	if msg.Message != win.WM_KEYDOWN || g.modal {
@@ -277,7 +287,8 @@ func (g *desktopWindow) keyboard(msg win.MSG) bool {
 	return false
 }
 
-func windowsDesktop() {
+func windowsDesktop() { runDesktop(nil, nil) }
+func runDesktop(listener net.Listener, paths []string) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	// Disconnect this process only. Never hide an existing terminal window.
@@ -436,7 +447,8 @@ func windowsDesktop() {
 	g.quota = g.createEdit(win.ES_NUMBER, 8)
 	g.rate = g.createEdit(win.ES_NUMBER, 10)
 	g.streams = g.createEdit(win.ES_NUMBER, 10)
-	if g.edit == 0 || g.key == 0 || g.addr == 0 || g.quota == 0 || g.rate == 0 || g.streams == 0 {
+	g.preview = g.createEdit(win.ES_READONLY|win.ES_MULTILINE|win.WS_VSCROLL, 128<<10)
+	if g.edit == 0 || g.key == 0 || g.addr == 0 || g.quota == 0 || g.rate == 0 || g.streams == 0 || g.preview == 0 {
 		win.DestroyWindow(g.h)
 		return
 	}
@@ -451,6 +463,12 @@ func windowsDesktop() {
 	win.DragAcceptFiles(g.h, true)
 	win.ShowWindow(g.h, win.SW_SHOW)
 	g.connect("")
+	if len(paths) > 0 {
+		g.stageSelection(paths)
+	}
+	if listener != nil {
+		g.worker(func() { g.serveSelections(listener) })
+	}
 	var msg win.MSG
 	for {
 		// Also service work queued while a modal UI owned the message loop.
@@ -465,6 +483,9 @@ func windowsDesktop() {
 		win.DispatchMessage(&msg)
 	}
 	g.cancel()
+	if listener != nil {
+		listener.Close()
+	}
 	g.cancelAll()
 	g.workers.Wait()
 	g.dropFonts()

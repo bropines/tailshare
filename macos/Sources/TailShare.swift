@@ -3,8 +3,10 @@ import AppKit
 import Darwin
 
 @main
+@MainActor
 struct TailShareApp: App {
-    @StateObject private var model = Model()
+    @NSApplicationDelegateAdaptor(FinderDelegate.self) private var finder
+    @StateObject private var model = FinderDelegate.model
 
     init() { signal(SIGPIPE, SIG_IGN) }
 
@@ -24,10 +26,10 @@ struct TailShareApp: App {
             CommandMenu("Обмен") {
                 Button("Отправить файлы…") { model.chooseFiles(folder: false) }
                     .keyboardShortcut("o")
-                    .disabled(model.selected == nil)
+                    .disabled(model.selected == nil || model.finderSelection != nil)
                 Button("Отправить папку…") { model.chooseFiles(folder: true) }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
-                    .disabled(model.selected == nil)
+                    .disabled(model.selected == nil || model.finderSelection != nil)
                 Divider()
                 Button("Входящие") { model.page = .inbox }.keyboardShortcut("i")
                 Button("Сопряжение") { model.page = .pair }.keyboardShortcut("k")
@@ -156,46 +158,29 @@ struct SendPane: View {
                     }
                 }
             }
-            Section(model.selected.map { "Получатель — " + $0.display } ?? "Выберите получателя") {
-                HStack {
-                    Button { model.chooseFiles(folder: false) } label: { Label("Файлы и фото…", systemImage: "doc.badge.plus") }
-                    Button { model.chooseFiles(folder: true) } label: { Label("Папка…", systemImage: "folder.badge.plus") }
-                    Button { model.sendClipboardImage() } label: { Label("Фото из буфера…", systemImage: "photo") }
-                }.disabled(model.selected == nil)
-                Picker("Содержимое", selection: $model.asLink) {
-                    Text("Текст").tag(false)
-                    Text("Ссылка").tag(true)
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 230)
-                TextEditor(text: $model.draft).font(.body).frame(minHeight: 100)
-                    .accessibilityLabel("Текст или веб-ссылка")
-                HStack {
-                    Button("Вставить из буфера") {
-                        if let value = NSPasteboard.general.string(forType: .string) { model.draft = value }
+            if let selection = model.finderSelection {
+                Section("Из Finder · \(selection.urls.count)") {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(selection.urls, id: \.path) { url in
+                                Label {
+                                    Text(verbatim: url.path).textSelection(.enabled)
+                                } icon: {
+                                    Image(systemName: selection.folders.contains(url.path) ? "folder" : "doc")
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: min(CGFloat(selection.urls.count) * 44, 170))
+                    Text(model.selected.map { "Получатель — " + $0.display } ?? "Выберите получателя выше.")
+                    HStack {
+                        Button("Отменить выбор") { model.finderSelection = nil }
+                        Spacer()
+                        Button("Отправить выделенное…") { model.confirmFinderSelection() }
+                            .disabled(model.selected == nil).buttonStyle(.borderedProminent)
                     }
-                    Spacer()
-                    Menu("Отправить вместе…") {
-                        Button("С файлами или фото…") { model.chooseFiles(folder: false, includeDraft: true) }
-                        Button("С папкой…") { model.chooseFiles(folder: true, includeDraft: true) }
-                    }
-                    .fixedSize()
-                    .disabled(model.selected == nil || model.draftPart == nil)
-                    .help("Включить черновик и выбранные файлы в один запрос")
-                    Button("Отправить") {
-                        guard let peer = model.selected, let part = model.draftPart else { return }
-                        model.send(Command(model.asLink ? "send" : "text", id: peer.id, fp: peer.fp, value: part.value))
-                    }.keyboardShortcut(.return, modifiers: .command)
-                        .buttonStyle(.borderedProminent)
-                        .disabled(model.selected == nil || model.draftPart == nil)
                 }
-                if !model.draft.isEmpty && model.draftPart == nil {
-                    Text(model.asLink ? "Проверьте адрес. Максимальная длина ссылки — 16 КиБ."
-                                      : "Текст должен занимать до 64 КиБ в UTF-8 и не содержать нулевых символов.")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-                if model.asLink {
-                    Text("Поддерживаются HTTP(S), tg, discord, spotify, zoommtg и steam с адресом после //.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+            } else {
+                composer
             }
             if !model.inbox.outgoing.isEmpty {
                 Section("Отправляются") {
@@ -237,6 +222,50 @@ struct SendPane: View {
                 }
             }
         }.formStyle(.grouped)
+    }
+
+    private var composer: some View {
+        Section(model.selected.map { "Получатель — " + $0.display } ?? "Выберите получателя") {
+            HStack {
+                Button { model.chooseFiles(folder: false) } label: { Label("Файлы и фото…", systemImage: "doc.badge.plus") }
+                Button { model.chooseFiles(folder: true) } label: { Label("Папка…", systemImage: "folder.badge.plus") }
+                Button { model.sendClipboardImage() } label: { Label("Фото из буфера…", systemImage: "photo") }
+            }.disabled(model.selected == nil)
+            Picker("Содержимое", selection: $model.asLink) {
+                Text("Текст").tag(false)
+                Text("Ссылка").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 230)
+            TextEditor(text: $model.draft).font(.body).frame(minHeight: 100)
+                .accessibilityLabel("Текст или веб-ссылка")
+            HStack {
+                Button("Вставить из буфера") {
+                    if let value = NSPasteboard.general.string(forType: .string) { model.draft = value }
+                }
+                Spacer()
+                Menu("Отправить вместе…") {
+                    Button("С файлами или фото…") { model.chooseFiles(folder: false, includeDraft: true) }
+                    Button("С папкой…") { model.chooseFiles(folder: true, includeDraft: true) }
+                }
+                .fixedSize()
+                .disabled(model.selected == nil || model.draftPart == nil)
+                .help("Включить черновик и выбранные файлы в один запрос")
+                Button("Отправить") {
+                    guard let peer = model.selected, let part = model.draftPart else { return }
+                    model.send(Command(model.asLink ? "send" : "text", id: peer.id, fp: peer.fp, value: part.value))
+                }.keyboardShortcut(.return, modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.selected == nil || model.draftPart == nil)
+            }
+            if !model.draft.isEmpty && model.draftPart == nil {
+                Text(model.asLink ? "Проверьте адрес. Максимальная длина ссылки — 16 КиБ."
+                                  : "Текст должен занимать до 64 КиБ в UTF-8 и не содержать нулевых символов.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if model.asLink {
+                Text("Поддерживаются HTTP(S), tg, discord, spotify, zoommtg и steam с адресом после //.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

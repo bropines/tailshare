@@ -19,7 +19,12 @@ import (
 	"github.com/bropines/tailshare/lan"
 )
 
+var shellIntegration func(string) error
+
 func isCLICommand(name string) bool {
+	if name == "shell" || name == "share" {
+		return shellIntegration != nil
+	}
 	switch name {
 	case "send", "receive", "probe", "peers", "whoami", "listen", "stdio", "lan", "lan-addresses":
 		return true
@@ -29,6 +34,8 @@ func isCLICommand(name string) bool {
 
 const programHelp = `Usage:
   tailshare --version
+  tailshare shell install|status|remove             Windows Explorer menus
+  tailshare share -- ABSOLUTE_PATH...             Windows GUI review, no auto-send
   tailshare whoami [--lan PRIVATE_IP] [--qr NEW.png]
   tailshare peers [--lan PRIVATE_IP]
   tailshare send --peer ID [options] text TEXT | link URL | file PATH...

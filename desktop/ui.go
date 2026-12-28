@@ -273,7 +273,7 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 				}
 			}
 			return errors.New("Файл отсутствует в истории")
-		case "bundle", "file", "files", "folder", "text", "send", "clipboard-image":
+		case "bundle", "selection", "file", "files", "folder", "text", "send", "clipboard-image":
 			if c.FP == "" || s.pins.get(c.ID) != c.FP {
 				return tailshare.ErrUntrusted
 			}
@@ -285,6 +285,8 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 			switch c.Cmd {
 			case "clipboard-image":
 				j, err = importPNG(c.ID, c.Value)
+			case "selection":
+				j, err = gather(c.ID, c.Paths, true)
 			case "bundle":
 				j, err = gatherBundle(c.ID, c.Paths, c.Parts)
 			case "files":
