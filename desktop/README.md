@@ -2,11 +2,34 @@
 
 [CLI для скриптов](CLI.md) поддерживает разовые команды send, receive и probe, двоичные каналы stdin и stdout, JSON и длительные сеансы NDJSON через stdio.
 
-В Windows запустите программу без параметров для [графического интерфейса](../docs/windows.md). Закрытие окна сворачивает его в трей. Для консоли используйте `tailshare.exe listen`. Для [Linux](../linux/README.md) и [macOS](../macos/README.md) доступны платформенные оболочки. Сам Go-файл без параметров открывает консоль на этих системах.
+В Windows запустите **`tailshare.exe`** без аргументов для [графического интерфейса](../docs/windows.md). Рядом должен лежать `tailshare-ui.exe` из той же сборки. Go-процесс управляет передачами и интеграцией с Проводником, отдельный процесс на Rust и egui рисует окно. Для консоли используйте `tailshare.exe listen`. Для CLI достаточно одного Go-бинарника.
+
+Для [Linux](../linux/README.md) и [macOS](../macos/README.md) доступны платформенные оболочки. Сам Go-клиент без параметров открывает консоль на этих системах.
 
 В режиме Tailscale приложение обращается через `tailscale.com/client/local` к уже работающему системному клиенту. Нужны доступ к LocalAPI текущего пользователя и разрешённые подключения TCP 28116 между выбранными устройствами. В [режиме LAN](../docs/lan.md) компьютер работает напрямую в локальной сети.
 
 ## Сборка
+
+### Windows с графическим интерфейсом
+
+Нужны Go 1.27.5 или новее и Rust stable с Cargo. В PowerShell из корня репозитория выполните
+
+```powershell
+cargo build --locked --release --manifest-path rust-ui/Cargo.toml --target-dir dist/cargo
+Copy-Item dist/cargo/release/tailshare-ui.exe dist
+go -C desktop build -trimpath -ldflags="-s -w" -o ../dist/tailshare.exe .
+.\dist\tailshare.exe
+```
+
+В WSL понадобятся MinGW-w64 для x64, цель Rust `x86_64-pc-windows-gnu` и утилита `zip`. Из корня репозитория запустите
+
+```sh
+sh rust-ui/build.sh
+```
+
+Распакуйте `dist/TailShare-windows-amd64.zip` на локальном диске Windows. Запускайте `tailshare.exe` из распакованной папки. Для [контекстного меню Проводника](../docs/windows.md#отправка-из-проводника) и [панели «Поделиться»](../windows/share/README.md) нужна отдельная регистрация.
+
+### Go-клиент и CLI
 
 Из каталога `desktop` с Go 1.27.5 или новее. Модуль использует исходники SDK из родительского каталога.
 
@@ -16,7 +39,7 @@ go vet ./...
 go build -trimpath -ldflags="-s -w" -o tailshare .
 ```
 
-Команда `sh build.sh` из Linux или macOS собирает пять вариантов в `../dist`. Две отдельные сборки можно запустить так.
+Команда `sh build.sh` из Linux или macOS собирает пять вариантов Go-клиента в `../dist` без графических оболочек. Две отдельные сборки можно запустить так.
 
 ```sh
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o tailshare.exe .

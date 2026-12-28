@@ -176,3 +176,7 @@ printf '%s' '{"ssid":"Demo","security":"open"}' | tailshare send --peer "$PEER" 
 ```json
 {"cmd":"selection","id":"PEER_ID","fp":"VERIFIED_FINGERPRINT","paths":["/data/album","/data/photo.jpg"]}
 ```
+
+## Локальный веб-интерфейс
+
+`tailshare web` печатает одну временную ссылку в stdout и ждёт Ctrl+C. Ссылка даёт доступ к текущей сессии, не записывайте её в логи. [Режим работы и ограничения](../docs/web.md).

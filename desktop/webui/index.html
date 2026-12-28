@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TailShare · Обмен</title>
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head><body>
+<header><b>TailShare</b><span>Локальная сессия</span></header>
+<main>
+<section class="session"><div><h1 id="node">Обмен через Tailscale</h1><p role="status" id="status">Подготовка…</p></div><button id="connect" disabled>Подключиться</button></section>
+<div class="columns">
+<section><h2>Отправить</h2>
+<label for="peer">Доверенное устройство</label><select id="peer"></select>
+<p id="empty">Сопряжение доступно в приложении TailShare.</p>
+<label for="kind">Тип</label>
+<select id="kind"><option value="text">Текст</option><option value="send">Ссылка</option></select>
+<label for="value">Сообщение</label><textarea rows="7" placeholder="Напишите или вставьте текст" id="value" autocomplete="off" spellcheck="false"></textarea>
+<button id="send" disabled>Проверить и отправить</button>
+</section>
+<div><section><h2>Входящие</h2><div id="offers"></div></section>
+<section><h2>Получено</h2><div id="received"></div></section></div>
+</div>
+<footer>Адрес этой страницы даёт доступ к обмену. Сохраните его в тайне. В браузере доступны текст и ссылки.</footer>
+</main></body></html>

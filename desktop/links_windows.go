@@ -1,24 +1,17 @@
+//go:build legacy_gui
+
 package main
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 )
 
-func checkExecutable(path string) error {
-	if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 || strings.ContainsAny(path[2:], ":\"") || !strings.EqualFold(filepath.Ext(path), ".exe") {
-		return errors.New("Выберите локальный EXE-файл")
-	}
-	_, err := regularFile(path)
-	return err
-}
 func (g *desktopWindow) setHandler(value string, reset bool) {
 	s, scheme := g.session, linkScheme(value)
 	if scheme == "" || s == nil {

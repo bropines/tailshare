@@ -1,0 +1,20 @@
+[package]
+name = "tailshare-ui"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["glow","default_fonts","x11","wayland"] }
+serde_json = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15.4", default-features = false }
+windows-sys = { version = "0.59", features = ["Win32_Foundation","Win32_System_Registry","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_Graphics_Gdi","Win32_System_LibraryLoader"] }
+raw-window-handle = "0.6"
+
+[profile.release]
+opt-level = "s"
+strip = true

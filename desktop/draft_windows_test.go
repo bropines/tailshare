@@ -25,10 +25,6 @@ func TestDraftLimits(t *testing.T) {
 	if r.valid() {
 		t.Fatal("mixed request accepted")
 	}
-	g := desktopWindow{sharedDraft: r.Draft}
-	if g.stageSelection(&shareRequest{Paths: r.Paths}) {
-		t.Fatal("overwrote a draft")
-	}
 }
 
 func TestShareFilesStdin(t *testing.T) {

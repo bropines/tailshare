@@ -10,6 +10,7 @@ import (
 	"net"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -27,7 +28,20 @@ func correlated(request string, m uiMsg) uiMsg {
 	return m
 }
 
+type shellPreview struct {
+	ctx context.Context
+	msg uiMsg
+	ack chan bool
+}
+
+var hostLocal func(*guiSession, uiCommand, tailshare.Event) error
+var hostBrowse func(string) error
+var hostImage func(string) (job, error)
+var hostValidate func([]string) error
+
 type uiCommand struct {
+	Streams                *int
+	Accepted               bool
 	Request                string
 	Cmd, IP, ID, FP, Value string
 	Paths                  []string
@@ -48,6 +62,14 @@ func runUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer) error
 }
 
 func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, listen func(string, string) (net.Listener, error)) (result error) {
+	return serveHostedUI(ctx, api, in, out, listen, nil)
+}
+
+func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, listen func(string, string) (net.Listener, error), previews <-chan shellPreview) (result error) {
+	hosted := previews != nil
+	var preview shellPreview
+	var ticket uint64
+	var expired <-chan struct{}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var scanErr, writeErr error
@@ -75,7 +97,12 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 			result = writeErr
 		}
 	}()
+	var web *hostedWeb
+	var webInput <-chan uiCommand
 	write := func(m uiMsg) {
+		if web != nil {
+			web.Broadcast(m)
+		}
 		if writeErr != nil {
 			return
 		}
@@ -97,7 +124,16 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 	var history guiInbox
 	var workers sync.WaitGroup
 	exports := make(chan struct{}, 2)
+	stopWeb := func() {
+		if web != nil {
+			web.Close()
+			web = nil
+			webInput = nil
+			write(uiMsg{"type": "web", "running": false})
+		}
+	}
 	closeSession := func() {
+		stopWeb()
 		q.cancelAll()
 		if s != nil {
 			s.close()
@@ -159,7 +195,7 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 			closeSession()
 			return err
 		}
-		write(uiMsg{"type": "ready", "quota": s.prefs.Quota, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
+		write(uiMsg{"type": "ready", "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
 		return peers()
 	}
 	dispatch := func(c uiCommand) error {
@@ -169,6 +205,12 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 		switch c.Cmd {
 		case "connect":
 			return connect(c.IP)
+		case "web-stop":
+			if !hosted {
+				return errUsage
+			}
+			stopWeb()
+			return nil
 		case "interfaces":
 			interfaces()
 			return nil
@@ -177,9 +219,50 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 			return errors.New("Подключитесь к сети")
 		}
 		switch c.Cmd {
+		case "web-open":
+			if s.local != nil {
+				return errors.New("Веб-интерфейс доступен только в режиме Tailscale")
+			}
+			if !hosted || hostBrowse == nil {
+				return errUsage
+			}
+			if web == nil {
+				// Each activation owns a fresh queue. Revocation also drops pending commands.
+				commands := make(chan uiCommand, 16)
+				h, err := startHostedWeb(ctx, func(c uiCommand) bool {
+					select {
+					case commands <- c:
+						return true
+					default:
+						return false
+					}
+				})
+				if err != nil {
+					return err
+				}
+				web = h
+				webInput = commands
+				web.Broadcast(uiMsg{"type": "ready", "self": s.id})
+				if err := peers(); err != nil {
+					stopWeb()
+					return err
+				}
+				for _, offer := range history.waiting {
+					web.Broadcast(eventMessage(offer))
+				}
+			}
+			if err := hostBrowse(web.URL()); err != nil {
+				stopWeb()
+				return errors.New("Не удалось открыть браузер")
+			}
+			write(uiMsg{"type": "web", "running": true})
+			return nil
 		case "settings":
 			prefs := s.prefs
 			prefs.Quota, prefs.Rate = c.Quota, c.Rate
+			if c.Streams != nil {
+				prefs.Streams = *c.Streams
+			}
 			if err := prefs.save(s.dir); err != nil {
 				return err
 			}
@@ -262,6 +345,19 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 			}
 			q.cancelAll()
 			return nil
+		case "open-link", "handler", "inbox":
+			if !hosted || hostLocal == nil {
+				return errUsage
+			}
+			if c.Cmd == "inbox" {
+				return hostLocal(s, c, tailshare.Event{})
+			}
+			for _, e := range history.history {
+				if e.ID == c.ID && e.Kind == "link" && e.URL != "" {
+					return hostLocal(s, c, e)
+				}
+			}
+			return tailshare.ErrOffer
 		case "save":
 			for _, e := range history.history {
 				if e.ID == c.ID && e.Path != "" {
@@ -289,16 +385,26 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 				}
 			}
 			return errors.New("Файл отсутствует в истории")
-		case "bundle", "selection", "file", "files", "folder", "text", "send", "clipboard-image":
+		case "bundle", "selection", "file", "files", "folder", "text", "send", "clipboard-image", "host-image":
 			if c.FP == "" || s.pins.get(c.ID) != c.FP {
 				return tailshare.ErrUntrusted
 			}
 			if len(q.pending) >= 32 {
 				return errors.New("Очередь заполнена")
 			}
+			if hosted && hostValidate != nil && (c.Cmd == "selection" || c.Cmd == "bundle" && len(c.Paths) > 0) {
+				if err := hostValidate(c.Paths); err != nil {
+					return err
+				}
+			}
 			j := job{cmd: c.Cmd, id: c.ID, value: c.Value}
 			var err error
 			switch c.Cmd {
+			case "host-image":
+				if !hosted || hostImage == nil || !c.Accepted {
+					return errUsage
+				}
+				j, err = hostImage(c.ID)
 			case "clipboard-image":
 				j, err = importPNG(c.ID, c.Value)
 			case "selection":
@@ -359,9 +465,52 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 		case <-disconnected:
 			closeSession()
 			report(errors.New("Соединение закрыто"))
+		case <-expired:
+			preview = shellPreview{}
+			expired = nil
+		case p, ok := <-previews:
+			if !ok {
+				previews = nil
+				continue
+			}
+			if p.ctx.Err() != nil {
+				continue
+			}
+			if preview.ack != nil && preview.ctx.Err() == nil {
+				select {
+				case p.ack <- false:
+				case <-p.ctx.Done():
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				continue
+			}
+			ticket++
+			preview = p
+			expired = p.ctx.Done()
+			p.msg["id"] = strconv.FormatUint(ticket, 10)
+			write(p.msg)
+		case c := <-webInput:
+			switch c.Cmd {
+			case "text", "send", "accept", "reject", "peers":
+				report(dispatch(c))
+			}
 		case c, ok := <-input:
 			if !ok {
 				return scanErr
+			}
+			if c.Cmd == "previewed" && hosted {
+				if preview.ack != nil && c.ID == strconv.FormatUint(ticket, 10) {
+					select {
+					case preview.ack <- c.Accepted:
+					case <-expired:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					preview = shellPreview{}
+					expired = nil
+				}
+				continue
 			}
 			if c.Cmd == "quit" {
 				return nil

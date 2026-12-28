@@ -84,31 +84,3 @@ func signalStaged() {
 		fmt.Fprintln(os.Stdout, "staged")
 	}
 }
-
-func (g *desktopWindow) hasSelection() bool { return len(g.selection) > 0 || g.sharedDraft != nil }
-
-func (c *canvas) draftPage(x, w int32) {
-	d := c.sharedDraft
-	title, cmd := "Текст", "text"
-	if d.Kind == "link" {
-		title, cmd = "Ссылка", "send"
-	}
-	icon := "\ue8a5"
-	if d.Kind == "link" {
-		icon = "\ue71b"
-	}
-	size := humanSize(int64(len(d.Value)))
-	c.selectionCard(x, w, "Из Windows", icon, title+"  ·  "+size, "Будет отправлено всё содержимое поля.", func() {
-		s, id := c.session, c.peer
-		pin := s.pins.get(id)
-		if !c.ask("Подтверждение отправки", fmt.Sprintf("%s • %s\n\nОтправить на %s?", title, size, cleanLabel(id))) || c.closing || c.sharedDraft != d || c.session != s || c.peer != id || s.pins.get(id) != pin {
-			return
-		}
-		if len(c.pending) >= 32 {
-			c.note("", errors.New("В очереди может быть до 32 передач"))
-			return
-		}
-		c.clearSelection()
-		c.queue(job{cmd: cmd, id: id, value: d.Value})
-	})
-}

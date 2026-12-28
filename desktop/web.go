@@ -1,0 +1,341 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"tailscale.com/client/local"
+)
+
+//go:embed webui/index.html webui/app.js webui/style.css
+var webAssets embed.FS
+
+type hostedWeb struct {
+	session *webSession
+	server  *http.Server
+	stopped chan struct{}
+	stop    func() bool
+}
+
+func startHostedWeb(ctx context.Context, submit func(uiCommand) bool) (*hostedWeb, error) {
+	return startWeb(ctx, submit, true)
+}
+
+func startWeb(ctx context.Context, submit func(uiCommand) bool, hosted bool) (*hostedWeb, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return nil, err
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	w := &webSession{host: l.Addr().String(), token: base64.RawURLEncoding.EncodeToString(key[:]), submit: submit, hosted: hosted}
+	server := &http.Server{Handler: w, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+
+	h := &hostedWeb{session: w, server: server, stopped: make(chan struct{})}
+	h.stop = context.AfterFunc(ctx, func() { server.Close() })
+	go func() { defer close(h.stopped); _ = server.Serve(l) }()
+	return h, nil
+}
+
+func (h *hostedWeb) URL() string { return "http://" + h.session.host + "/#" + h.session.token }
+func (h *hostedWeb) Close() {
+	h.stop()
+	h.server.Close()
+	<-h.stopped
+	h.session.mu.Lock()
+	h.session.submit = nil
+	h.session.state = webState{}
+	h.session.mu.Unlock()
+}
+
+func (h *hostedWeb) Broadcast(m uiMsg) {
+	// Decode the same restricted event schema as the stdio frontend. Never
+	// expose previews, local paths, private settings or arbitrary error text.
+	switch m["type"] {
+	case "ready", "disconnected", "offer", "progress", "cancelled", "failed", "expired", "received", "peers", "status", "error":
+	default:
+		return
+	}
+	var e webEvent
+	if b, err := json.Marshal(m); err == nil && json.Unmarshal(b, &e) == nil {
+		h.session.apply(e)
+	}
+}
+
+// runWeb exposes a restricted frontend to one in-process stdio session.
+func runWeb(ctx context.Context, out io.Writer) error {
+	pending := make(chan uiCommand, 16)
+	h, err := startWeb(ctx, func(c uiCommand) bool {
+		select {
+		case pending <- c:
+			return true
+		default:
+			return false
+		}
+	}, false)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	if _, err = fmt.Fprintln(out, h.URL()); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	inputs, commands := io.Pipe()
+	events, outputs := io.Pipe()
+	backend := make(chan error, 1)
+	go func() {
+		err := runUI(ctx, &local.Client{}, inputs, outputs)
+		outputs.Close()
+		backend <- err
+	}()
+	go func() {
+		enc := json.NewEncoder(commands)
+		for {
+			select {
+			case c := <-pending:
+				if enc.Encode(c) != nil {
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		defer events.Close()
+		d := json.NewDecoder(events)
+		for {
+			var e webEvent
+			if d.Decode(&e) != nil {
+				cancel()
+				return
+			}
+			h.session.apply(e)
+		}
+	}()
+
+	select {
+	case <-h.stopped:
+	case <-ctx.Done():
+	}
+	cancel()
+	// Keep the event reader alive until runUI has written its final status
+	// and closed outputs. Closing it here races startup enumeration on Windows.
+	commands.Close()
+	defer inputs.Close()
+	if e := <-backend; e != nil && !errors.Is(e, context.Canceled) {
+		return e
+	}
+
+	return nil
+}
+
+type webPeer struct {
+	ID, Name, FP    string
+	Trusted, Online bool
+}
+type webEvent struct {
+	Type, ID, Peer, Kind, Value, Self, Message string
+	Total                                      int64
+	Outgoing                                   bool
+	Peers                                      []webPeer
+}
+type webItem struct {
+	ID, Peer, Kind, Value string
+	Total                 int64
+}
+type webState struct {
+	Hosted           bool
+	Self, Status     string
+	Peers            []webPeer
+	Offers, Received []webItem
+}
+type webSession struct {
+	host, token string
+	submit      func(uiCommand) bool
+	hosted      bool
+	mu          sync.Mutex
+	state       webState
+}
+
+func (w *webSession) apply(e webEvent) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := &w.state
+	if strings.HasPrefix(e.Self, "lan:") {
+		*s = webState{Status: "Веб-интерфейс доступен только в Tailscale"}
+		return
+	}
+	if e.Type != "ready" && e.Type != "disconnected" && e.Type != "error" && (s.Self == "" || strings.HasPrefix(e.Peer, "lan:")) {
+		return
+	}
+	switch e.Type {
+	case "ready":
+		*s = webState{Self: e.Self, Status: "Подключено"}
+	case "disconnected":
+		*s = webState{Status: "Отключено"}
+	case "peers":
+		s.Peers = nil
+		for _, p := range e.Peers {
+			if p.Trusted && validPin(p.FP) && p.ID != "" && !strings.HasPrefix(p.ID, "lan:") {
+				s.Peers = append(s.Peers, p)
+			}
+		}
+	case "error":
+		s.Status = "Не удалось выполнить действие. Проверьте подключение и доверие к устройству."
+	case "status":
+		if e.Message == "Доставлено" || e.Message == "Отправка…" {
+			s.Status = e.Message
+		}
+	case "offer":
+		if len(s.Offers) < 128 {
+			s.Offers = append(s.Offers, webItem{ID: e.ID, Peer: e.Peer, Kind: e.Kind, Total: e.Total})
+		}
+	case "received", "cancelled", "failed", "expired", "progress":
+		if e.Outgoing {
+			return
+		}
+		for i, item := range s.Offers {
+			if item.ID == e.ID {
+				s.Offers = append(s.Offers[:i], s.Offers[i+1:]...)
+				break
+			}
+		}
+		if e.Type == "received" && (e.Kind == "link" || e.Kind == "text") {
+			s.Received = append([]webItem{{ID: e.ID, Peer: e.Peer, Kind: e.Kind, Value: e.Value, Total: e.Total}}, s.Received...)
+			if len(s.Received) > 16 {
+				s.Received = s.Received[:16]
+			}
+		}
+	}
+}
+
+// No uiCommand is ever decoded from HTTP. Even a valid bearer can only submit
+// these fields and must reference a live offer or an existing pinned peer.
+type webRequest struct {
+	Cmd, ID, FP, Value string
+	Confirm            bool
+}
+
+func (w *webSession) allow(r webRequest) (uiCommand, bool) {
+	s := &w.state
+	switch r.Cmd {
+	case "connect":
+		return uiCommand{Cmd: "connect"}, !w.hosted && s.Self == "" && r.ID == "" && r.Value == "" && r.FP == ""
+	case "peers":
+		return uiCommand{Cmd: "peers"}, s.Self != "" && r.ID == "" && r.Value == "" && r.FP == ""
+	case "accept", "reject":
+		for _, item := range s.Offers {
+			if item.ID == r.ID && (r.Cmd == "reject" || item.Kind == "text" || item.Kind == "link") {
+				return uiCommand{Cmd: r.Cmd, ID: r.ID}, r.Value == "" && r.FP == ""
+			}
+		}
+	case "send", "text":
+		if !r.Confirm || validateText(r.Value) != nil {
+			return uiCommand{}, false
+		}
+		if r.Cmd == "send" {
+			u, err := url.Parse(r.Value)
+			if err != nil || len(r.Value) > 16<<10 || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+				return uiCommand{}, false
+			}
+		}
+		for _, p := range s.Peers {
+			if r.ID == p.ID && r.FP == p.FP {
+				return uiCommand{Cmd: r.Cmd, ID: p.ID, FP: p.FP, Value: r.Value}, true
+			}
+		}
+	}
+	return uiCommand{}, false
+}
+
+func (w *webSession) ServeHTTP(out http.ResponseWriter, r *http.Request) {
+	h := out.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Cache-Control", "no-store")
+	if r.Host != w.host || r.URL.RawQuery != "" || r.URL.IsAbs() {
+		out.WriteHeader(403)
+		return
+	}
+	if r.Method == "GET" {
+		var asset, mime string
+		switch r.URL.Path {
+		case "/":
+			asset, mime = "index.html", "text/html"
+		case "/app.js":
+			asset, mime = "app.js", "text/javascript"
+		case "/style.css":
+			asset, mime = "style.css", "text/css"
+		default:
+			out.WriteHeader(404)
+			return
+		}
+		b, _ := webAssets.ReadFile("webui/" + asset)
+		h.Set("Content-Type", mime+"; charset=utf-8")
+		out.Write(b)
+		return
+	}
+	if r.Method != "POST" || r.URL.Path != "/api" || r.Header.Get("Origin") != "http://"+w.host || r.Header.Get("Content-Type") != "application/json" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+w.token)) != 1 {
+		out.WriteHeader(403)
+		return
+	}
+	d := json.NewDecoder(http.MaxBytesReader(out, r.Body, 400<<10))
+	d.DisallowUnknownFields()
+	var req webRequest
+	if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF {
+		out.WriteHeader(400)
+		return
+	}
+	w.mu.Lock()
+	if req.Cmd == "state" {
+		w.state.Hosted = w.hosted
+		data, err := json.Marshal(w.state)
+		w.mu.Unlock()
+		if err != nil {
+			out.WriteHeader(500)
+			return
+		}
+		h.Set("Content-Type", "application/json")
+		out.Write(data)
+		return
+	}
+	c, ok := w.allow(req)
+	if !ok {
+		w.mu.Unlock()
+		out.WriteHeader(400)
+		return
+	}
+	status := http.StatusAccepted
+	if w.submit != nil && w.submit(c) {
+		w.state.Status = "Запрос отправлен"
+	} else {
+		status = http.StatusTooManyRequests
+	}
+	w.mu.Unlock()
+	out.WriteHeader(status)
+}

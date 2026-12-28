@@ -87,6 +87,8 @@ func main() {
 		err = inspectProfile(ctx, &local.Client{}, os.Args[1], os.Args[2:], os.Stdout)
 	case len(os.Args) > 1 && (os.Args[1] == "send" || os.Args[1] == "receive" || os.Args[1] == "probe"):
 		err = oneShot(ctx, &local.Client{}, os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+	case len(os.Args) == 2 && os.Args[1] == "web":
+		err = runWeb(ctx, os.Stdout)
 	case len(os.Args) == 2 && (os.Args[1] == "ui" || os.Args[1] == "stdio"):
 		err = runUI(ctx, &local.Client{}, os.Stdin, os.Stdout)
 	case len(os.Args) == 2 && os.Args[1] == "lan-addresses":

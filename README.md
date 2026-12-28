@@ -21,7 +21,8 @@ TailShare работает поверх уже установленного Tail
 
 | Платформа | Интерфейс | Как запустить |
 | --- | --- | --- |
-| [Windows](docs/windows.md) | Окно и системный трей | Соберите EXE и откройте без параметров |
+| [Windows](docs/windows.md) | Rust, egui и системный трей | Соберите оба EXE и откройте `tailshare.exe` |
+| [Браузер](docs/web.md) | Локальная страница для текста и ссылок | `tailshare web` либо «Открыть в браузере» из трея Windows |
 | [Android](docs/integration.md) | В составе TailSocks | В сборке с интеграцией откройте **Настройки → Общий доступ → TailShare** |
 | [Linux](linux/README.md) | GTK 4 и libadwaita | [Сборка пакета GNOME](linux/build.sh) для x86‑64 |
 | [macOS](macos/README.md) | SwiftUI | Соберите приложение на Mac для Apple Silicon или Intel |
@@ -63,6 +64,8 @@ go run ./examples/loopback
 **Windows · PowerShell**
 
 ```powershell
+cargo build --locked --release --manifest-path rust-ui/Cargo.toml --target-dir dist/cargo
+Copy-Item dist/cargo/release/tailshare-ui.exe dist
 go -C desktop build -trimpath -o ../dist/tailshare.exe .
 .\dist\tailshare.exe
 ```

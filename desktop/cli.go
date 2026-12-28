@@ -26,7 +26,7 @@ func isCLICommand(name string) bool {
 		return shellIntegration != nil
 	}
 	switch name {
-	case "send", "receive", "probe", "peers", "whoami", "listen", "stdio", "lan", "lan-addresses":
+	case "send", "receive", "probe", "peers", "whoami", "listen", "web", "stdio", "lan", "lan-addresses":
 		return true
 	}
 	return false
@@ -34,6 +34,7 @@ func isCLICommand(name string) bool {
 
 const programHelp = `Usage:
   tailshare --version
+  tailshare web                                    Temporary local browser UI
   tailshare shell install|status|remove             Windows Explorer menus
   tailshare share-files --stdin                     Windows GUI review (JSON paths)
   tailshare share-text|share-link --stdin          Windows GUI review (UTF-8)
