@@ -27,7 +27,9 @@ type Config struct {
 	MarkFile func(path string) error
 	// BytesPerSecond limits aggregate upload throughput. Zero is unlimited.
 	BytesPerSecond int64
-	// MaxStreams limits active outgoing and incoming chunks independently. Zero selects automatic (up to 32).
+	// MaxStreams bounds file chunks and one-pass streams separately in
+	// each direction. Stream offers count toward the stream limit until
+	// completion. Zero selects automatic (up to 32).
 	MaxStreams int
 	// Identify resolves an accepted connection's RemoteAddr through the host.
 	Identify func(context.Context, net.Conn) (string, error)

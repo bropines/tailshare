@@ -94,19 +94,19 @@ func (e *Engine) SendStream(ctx context.Context, peer, name, media string, size 
 	if src == nil || !validStream(m, e.cfg.MaxFileSize) {
 		return ErrFile
 	}
+	// Even older receivers start a 20 s PUT deadline at consent. Queue
+	// before making the offer, without holding a file upload slot.
+	release, err := e.streamUploads.acquire(ctx, e.cfg.MaxStreams, false)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err = e.exchange(ctx, peer, "POST", offers, &m, "accepted"); err != nil {
 		return err
 	}
 	if m.Offset != 0 || m.Chunks {
 		return ErrProtocol
 	}
-	// The offer may wait a full minute for user consent. Only reserve
-	// capacity for the payload, just as a file does for its chunks.
-	release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, false)
-	if err != nil {
-		return err
-	}
-	defer release()
 	h := sha256.New()
 	limited := &io.LimitedReader{R: src, N: size}
 	ev := Event{Type: "progress", Outgoing: true, Kind: "stream", PeerID: peer, ID: id, Name: name, MIME: media, Total: size}
@@ -127,15 +127,8 @@ func (e *Engine) receiveStream(peer, id string, r io.Reader, n int64, c net.Conn
 		e.mu.Unlock()
 		return ErrOffer
 	}
-	if e.receiving >= e.cfg.MaxStreams {
-		delete(e.pending, id)
-		e.cfg.Event(o.event("failed"))
-		e.mu.Unlock()
-		return ErrBusy
-	}
 	ctx, stop := context.WithCancel(e.ctx)
 	o.abort = stop
-	e.receiving++
 	interrupt := context.AfterFunc(ctx, func() { c.Close() })
 	e.mu.Unlock()
 	defer stop()
@@ -154,7 +147,6 @@ func (e *Engine) receiveStream(peer, id string, r io.Reader, n int64, c net.Conn
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.receiving--
 	if e.pending[id] != o {
 		return ErrClosed
 	}

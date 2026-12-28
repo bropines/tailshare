@@ -7,7 +7,7 @@ import (
 	"sync"
 )
 
-// One limiter per engine. All callers use the engine's fixed MaxStreams.
+// Separate file and stream limiters use the engine's fixed MaxStreams.
 // A release hands its slot directly to a waiter, so a new caller cannot
 // overtake a queued peer. Each class is FIFO; when both are waiting, at
 // least one in every four grants goes to a large transfer.

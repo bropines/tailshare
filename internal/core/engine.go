@@ -44,7 +44,9 @@ type offer struct {
 	timer     *time.Timer
 }
 type Engine struct {
-	uploads   uploadSlots
+	uploads       uploadSlots // file chunks
+	streamUploads uploadSlots // one-pass streams, from offer through receipt
+
 	windows   streamWindows
 	receiving int
 	manifests chan struct{}
@@ -221,8 +223,16 @@ func (e *Engine) proposeMessage(peer string, m message) (*offer, error) {
 	if len(e.pending) >= 16 || len(e.seen) >= 1024 || !e.seen[id].IsZero() {
 		return nil, ErrBusy
 	}
-	same := 0
+	same, streams := 0, 0
 	for _, o := range e.pending {
+		// A stream stays pending through consumption. Reserve its independent
+		// receive capacity before consent, never after the sender starts reading.
+		if m.Kind == "stream" && o.meta.Kind == "stream" {
+			streams++
+			if streams >= e.cfg.MaxStreams {
+				return nil, ErrBusy
+			}
+		}
 		if o.peer == peer {
 			same++
 		}
