@@ -86,16 +86,13 @@ func New(cfg Config) (*Engine, error) {
 }
 
 // Close stops listening and cancels outstanding calls. The engine cannot restart.
+// Each outstanding incoming offer emits cancelled before Close returns.
 func (e *Engine) Close() error {
-	e.stop()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.stop()
 	for id, o := range e.pending {
-		o.timer.Stop()
-		if o.abort != nil {
-			o.abort()
-		}
-		delete(e.pending, id)
+		e.expireLocked(id, o, "cancelled")
 	}
 	if e.listener != nil {
 		err := e.listener.Close()
@@ -147,6 +144,10 @@ func (e *Engine) Reject(id string) error { return e.decide(id, false) }
 func (e *Engine) expire(id string, o *offer, kind string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.expireLocked(id, o, kind)
+}
+
+func (e *Engine) expireLocked(id string, o *offer, kind string) {
 	if e.pending[id] != o {
 		return
 	}

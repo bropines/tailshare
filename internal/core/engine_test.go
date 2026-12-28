@@ -313,3 +313,43 @@ func BenchmarkLink(b *testing.B) {
 		}
 	}
 }
+
+func TestCloseCancelsPendingOnce(t *testing.T) {
+	_, b := pair(t, 0, -1)
+	propose := func() *offer {
+		t.Helper()
+		id, _ := newID()
+		o, err := b.propose("peer", id, len(link))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.next(t, "offer")
+		return o
+	}
+	if err := b.Reject(propose().localID); err != nil {
+		t.Fatal(err)
+	}
+	accepted := propose()
+	if err := b.Accept(accepted.localID); err != nil {
+		t.Fatal(err)
+	}
+	waiting := propose()
+	for i := 0; i < 2; i++ {
+		if err := b.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A timer already scheduled before Close must not emit a second event.
+	b.expire(waiting.meta.ID, waiting, "expired")
+	want := map[string]bool{accepted.localID: true, waiting.localID: true}
+	for len(b.events) > 0 {
+		ev := <-b.events
+		if ev.Type != "cancelled" || !want[ev.ID] {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+		delete(want, ev.ID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing cancellations: %v", want)
+	}
+}
