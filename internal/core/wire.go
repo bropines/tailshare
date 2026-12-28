@@ -324,7 +324,12 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 		req.Header.Set("Content-Type", "application/octet-stream")
 	}
 	req.Close = pool == nil
-	if err = req.Write(conn); err != nil {
+	if body != nil && body.payload != nil && body.Total >= bulkBuffer && e.cfg.BytesPerSecond == 0 {
+		err = writeBlockRequest(conn, req)
+	} else {
+		err = req.Write(conn)
+	}
+	if err != nil {
 		return err
 	}
 	if file != nil {

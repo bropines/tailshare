@@ -351,9 +351,7 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	}
 	var written int64
 	if err == nil {
-		buf := buffers.Get().(*[128 << 10]byte)
-		written, err = io.CopyBuffer(dst, idleReader{r, c}, buf[:])
-		releaseBuffer(buf)
+		written, err = copyBlock(dst, idleReader{r, c}, n)
 		if f != nil {
 			if ce := f.Close(); err == nil {
 				err = ce
