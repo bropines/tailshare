@@ -32,6 +32,7 @@ type windowAction struct {
 	run  func()
 }
 type desktopWindow struct {
+	draining                            bool
 	h                                   win.HWND
 	ctx                                 context.Context
 	cancel                              context.CancelFunc
@@ -77,6 +78,23 @@ func (g *desktopWindow) post(f func()) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// Wake messages are hints. A nested Windows dialog can consume a signal
+// without executing the callback. Drain a bounded FIFO snapshot so the
+// last transfer event cannot remain parked behind an earlier progress event.
+func (g *desktopWindow) drainCallbacks() {
+	if g.draining {
+		return
+	}
+	g.draining = true
+	defer func() { g.draining = false }()
+	for n := len(g.callbacks); n > 0; n-- {
+		f := <-g.callbacks
+		if !g.closing {
+			f()
+		}
 	}
 }
 func (g *desktopWindow) worker(f func()) {
@@ -275,13 +293,7 @@ func windowsDesktop() {
 		}
 		switch msg {
 		case guiWake:
-			select {
-			case f := <-g.callbacks:
-				if !g.closing {
-					f()
-				}
-			default:
-			}
+			g.drainCallbacks()
 		case taskbar:
 			if taskbar != 0 {
 				g.tray = win.Shell_NotifyIcon(win.NIM_ADD, &g.icon)
@@ -430,7 +442,12 @@ func windowsDesktop() {
 	win.ShowWindow(g.h, win.SW_SHOW)
 	g.connect("")
 	var msg win.MSG
-	for win.GetMessage(&msg, 0, 0, 0) > 0 {
+	for {
+		// Also service work queued while a modal UI owned the message loop.
+		g.drainCallbacks()
+		if win.GetMessage(&msg, 0, 0, 0) <= 0 {
+			break
+		}
 		if g.keyboard(msg) {
 			continue
 		}
