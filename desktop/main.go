@@ -98,7 +98,7 @@ func main() {
 		err = runLAN(ctx, os.Args[2], os.Stdin, os.Stdout)
 	case len(os.Args) == 1 || len(os.Args) == 2 && os.Args[1] == "listen":
 		err = run(ctx, &local.Client{}, os.Stdin, os.Stdout)
-	case len(os.Args) == 3 && (os.Args[1] == "share-text" || os.Args[1] == "share-link") && os.Args[2] == "--stdin" && launchDraft != nil:
+	case len(os.Args) == 3 && (os.Args[1] == "share-text" || os.Args[1] == "share-link" || os.Args[1] == "share-files") && os.Args[2] == "--stdin" && launchDraft != nil:
 		err = launchDraft(strings.TrimPrefix(os.Args[1], "share-"), os.Stdin)
 	case len(os.Args) >= 2 && os.Args[1] == "share" && launchShare != nil:
 		err = launchShare(os.Args[2:])

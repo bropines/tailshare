@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 
@@ -50,10 +51,12 @@ class Client:
 
     def send(self, other, cmd, value, accept=True):
         payload = {"paths": value} if cmd in ("files", "selection") else {"value": value}
-        self.post(cmd, id=other.id, fp=other.fp, **payload)
+        request = str(uuid.uuid4())
+        self.post(cmd, id=other.id, fp=other.fp, request=request, **payload)
         if cmd == "clipboard-image":
             assert self.event("clipboard-imported")["value"] == value
         start = self.event("started")
+        assert start["request"] == request
         assert start["outgoing"] and start["peer"] == other.id
         offer = other.event("offer")
         assert not offer["value"] and offer["peer"] == self.id
@@ -61,6 +64,7 @@ class Client:
         result = other.event("received" if accept else "cancelled")
         assert result["id"] == offer["id"]
         finish = self.event("finished")
+        assert finish["request"] == request
         assert finish["id"] == start["id"] and bool(finish["message"]) != accept
         if not accept:
             self.event("error")
@@ -76,6 +80,9 @@ with tempfile.TemporaryDirectory() as root:
     a, b = Client(d, 1), Client(d, 2)
     try:
         a.pair(b)
+        invalid = str(uuid.uuid4())
+        a.post("file", id=b.id, request=invalid, value="missing")
+        assert a.event("error")["request"] == invalid
         b.pair(a)
         a.send(b, "text", "hidden", False)
         assert a.send(b, "text", "Привет!\n🌱")["value"] == "Привет!\n🌱"

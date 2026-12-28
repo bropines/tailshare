@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,6 +39,18 @@ func (r *shareRequest) valid() bool {
 var errSharedDraft = errors.New("Проверьте формат и размер текста или ссылки")
 
 func readDraft(kind string, src io.Reader) (*shareRequest, error) {
+	if kind == "files" {
+		data, err := io.ReadAll(io.LimitReader(src, (512<<10)+1))
+		defer clear(data)
+		if err != nil || len(data) > 512<<10 || !utf8.Valid(data) {
+			return nil, errSharePath
+		}
+		var paths []string
+		if json.Unmarshal(data, &paths) != nil || explorerPaths(paths) != nil {
+			return nil, errSharePath
+		}
+		return &shareRequest{Paths: paths}, nil
+	}
 	limit := int64(64 << 10)
 	if kind == "link" {
 		limit = 16 << 10

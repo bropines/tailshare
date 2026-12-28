@@ -30,3 +30,15 @@ func TestDraftLimits(t *testing.T) {
 		t.Fatal("overwrote a draft")
 	}
 }
+
+func TestShareFilesStdin(t *testing.T) {
+	r, err := readDraft("files", strings.NewReader(`["C:\\Trip","D:\\Фото 1.png"]`))
+	if err != nil || len(r.Paths) != 2 || r.Paths[1] != `D:\Фото 1.png` {
+		t.Fatal("file selection")
+	}
+	for _, input := range []string{"[]", "null", `["../../bad"]`, `["C:\\x"] []`, `{"cmd":"send"}`, strings.Repeat(" ", 513<<10)} {
+		if _, err := readDraft("files", strings.NewReader(input)); err == nil {
+			t.Fatal("accepted invalid file selection")
+		}
+	}
+}

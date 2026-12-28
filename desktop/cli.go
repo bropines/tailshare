@@ -22,7 +22,7 @@ import (
 var shellIntegration func(string) error
 
 func isCLICommand(name string) bool {
-	if name == "shell" || name == "share" || name == "share-text" || name == "share-link" {
+	if name == "shell" || name == "share" || name == "share-text" || name == "share-link" || name == "share-files" {
 		return shellIntegration != nil
 	}
 	switch name {
@@ -35,6 +35,7 @@ func isCLICommand(name string) bool {
 const programHelp = `Usage:
   tailshare --version
   tailshare shell install|status|remove             Windows Explorer menus
+  tailshare share-files --stdin                     Windows GUI review (JSON paths)
   tailshare share-text|share-link --stdin          Windows GUI review (UTF-8)
   tailshare share -- ABSOLUTE_PATH...             Windows GUI review, no auto-send
   tailshare whoami [--lan PRIVATE_IP] [--qr NEW.png]

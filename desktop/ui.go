@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -17,7 +18,17 @@ import (
 )
 
 // Private stdio protocol for platform frontends. There is deliberately no IPC listener.
+var requestID = regexp.MustCompile("^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+
+func correlated(request string, m uiMsg) uiMsg {
+	if request != "" {
+		m["request"] = request
+	}
+	return m
+}
+
 type uiCommand struct {
+	Request                string
 	Cmd, IP, ID, FP, Value string
 	Paths                  []string
 	Parts                  []tailshare.Part
@@ -244,6 +255,11 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 			if c.ID != "" {
 				return s.engine.Cancel(c.ID)
 			}
+			for _, pending := range q.pending {
+				if pending.request != "" {
+					write(correlated(pending.request, uiMsg{"type": "error", "message": "Отменено до начала отправки"}))
+				}
+			}
 			q.cancelAll()
 			return nil
 		case "save":
@@ -301,6 +317,7 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 			if err != nil {
 				return err
 			}
+			j.request = c.Request
 			j.pin = c.FP
 			q.pending = append(q.pending, j)
 			return nil
@@ -325,7 +342,7 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 				case "send":
 					kind = "link"
 				}
-				write(uiMsg{"type": "started", "outgoing": true, "id": a.tag, "peer": a.id, "name": name, "kind": kind})
+				write(correlated(a.request, uiMsg{"type": "started", "outgoing": true, "id": a.tag, "peer": a.id, "name": name, "kind": kind}))
 				status("Отправка…")
 				workers.Go(func() {
 					err := a.send(session.engine, session.pins)
@@ -349,7 +366,13 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 			if c.Cmd == "quit" {
 				return nil
 			}
-			report(dispatch(c))
+			if c.Request != "" && !requestID.MatchString(c.Request) {
+				report(errUsage)
+				continue
+			}
+			if err := dispatch(c); err != nil {
+				write(correlated(c.Request, uiMsg{"type": "error", "message": err.Error()}))
+			}
 		case u := <-mailbox:
 			if u.completed != nil {
 				q.finishJob(u.completed)
@@ -357,7 +380,7 @@ func serveUI(ctx context.Context, api localAPI, in io.Reader, out io.Writer, lis
 				if u.err != nil {
 					message = u.err.Error()
 				}
-				write(uiMsg{"type": "finished", "outgoing": true, "id": u.completed.tag, "message": message})
+				write(correlated(u.completed.request, uiMsg{"type": "finished", "outgoing": true, "id": u.completed.tag, "message": message}))
 				if u.err == nil {
 					status("Доставлено")
 				}

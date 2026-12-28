@@ -16,6 +16,7 @@ import (
 )
 
 type job struct {
+	request        string
 	cmd, id, value string
 	source         os.FileInfo
 	pin            string
