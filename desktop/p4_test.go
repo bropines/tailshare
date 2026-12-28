@@ -212,3 +212,18 @@ func TestRetryHistory(t *testing.T) {
 		t.Fatal("clear")
 	}
 }
+
+func TestProgressWaitsForVerification(t *testing.T) {
+	e := tailshare.Event{Type: "progress", Total: 10 << 30, Done: 10 << 30, BytesPerSecond: 25 << 20}
+	if !strings.Contains(rateText(e), "Проверка") {
+		t.Fatal(rateText(e))
+	}
+	e.Outgoing = true
+	if !strings.Contains(rateText(e), "Ожидание") {
+		t.Fatal(rateText(e))
+	}
+	e.Done--
+	if !strings.Contains(rateText(e), "/с") {
+		t.Fatal(rateText(e))
+	}
+}

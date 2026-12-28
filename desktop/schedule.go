@@ -106,6 +106,12 @@ func (j job) cleanup() {
 	}
 }
 func rateText(e tailshare.Event) string {
+	if e.Type == "progress" && e.Total > 0 && e.Done == e.Total {
+		if e.Outgoing {
+			return "  •  Ожидание подтверждения доставки"
+		}
+		return "  •  Проверка файла"
+	}
 	if e.BytesPerSecond <= 0 {
 		return ""
 	}
