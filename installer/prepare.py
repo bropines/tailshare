@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Generate immutable version URLs and hash-pinned bootstraps after signing."""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+
+FILES = {
+    'WINDOWS': 'TailShare-Setup-x64.exe',
+    'LINUX': 'tailshare-linux-amd64-gnome.tar.gz',
+    'ARM64': 'TailShare-macOS-arm64.zip',
+    'INTEL': 'TailShare-macOS-x86_64.zip',
+}
+
+
+def digest(path):
+    with path.open('rb') as f:
+        sha = hashlib.sha256()
+        for block in iter(lambda: f.read(1024 * 1024), b''):
+            sha.update(block)
+        return sha.hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('tag')
+    parser.add_argument('directory', type=Path)
+    parser.add_argument('--partial', action='store_true', help='local testing only')
+    args = parser.parse_args()
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?', args.tag):
+        parser.error('expected vX.Y.Z or vX.Y.Z-rc.N')
+    root = args.directory
+    source = Path(__file__).resolve().parent
+    if root.resolve() == source:
+        parser.error('refusing to overwrite installer templates')
+    hashes = {}
+    for key, name in FILES.items():
+        p = root / name
+        if not p.is_file() and args.partial:
+            continue
+        if not p.is_file() or p.is_symlink() or not p.stat().st_size:
+            parser.error(f'missing or invalid asset: {name}')
+        hashes[name] = digest(p)
+    if not hashes:
+        parser.error('no assets')
+    for template in ('install.sh', 'install.ps1'):
+        content = (source / template).read_text().replace('@TAG@', args.tag)
+        for key, name in FILES.items():
+            content = content.replace('@' + key + '@', hashes.get(name, 'unavailable'))
+        path = root / template
+        path.write_text(content, encoding='utf-8', newline='\n')
+        hashes[template] = digest(path)
+    (root / 'SHA256SUMS.install').write_text(''.join(
+        f'{sha}  {name}\n' for name, sha in sorted(hashes.items())), newline='\n')
+
+
+if __name__ == '__main__':
+    main()

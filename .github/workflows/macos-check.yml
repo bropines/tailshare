@@ -1,0 +1,38 @@
+name: macOS package check
+on:
+  workflow_dispatch:
+  push:
+    branches: [review/desktop-installers-mtu]
+    paths: ['macos/**', 'installer/**', '.github/workflows/macos-check.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+      - run: sh macos/test.sh
+      - run: sh installer/build-macos.sh
+      - name: Test in a temporary home
+        run: |
+          set -eu
+          python3 installer/prepare.py --partial v0.0.0-review dist
+          export HOME="$(mktemp -d)"
+          sh dist/install.sh install dist
+          sh dist/install.sh install dist
+          "$HOME/Applications/TailShare.app/Contents/Helpers/tailshare" --version
+          sh dist/install.sh uninstall
+          test ! -d "$HOME/Applications/TailShare.app"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-test-bundles
+          path: dist/TailShare-macOS-*.zip
+          if-no-files-found: error
+          retention-days: 7
