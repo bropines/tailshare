@@ -2,6 +2,11 @@
 
 ## 1.0.0 development preview · unpublished
 
+- Add [embedded engine bindings](docs/embedded.md) and a [TypeScript IPC client](bindings/c/typescript/README.md).
+- Add optional daemon snapshots and resumable event subscriptions, resource presets and explicit memory pressure signals.
+- Reuse verified Drive extents in a [peer-scoped store](docs/cas.md). Add optional route grouping, timing forecasts, metered send limits and write stall handling.
+- Add [doctor](docs/sdk-contract.md), API compatibility checks, versioned outbox updates and crash recovery tests.
+
 - Add opt-in staggered route dialing and bounded QUIC receive windows. Existing connections and default transport settings stay unchanged.
 - Coordinate outbox and receipt transactions per directory. Reuse validated queue snapshots after rechecking the file contents.
 - Building the SDK and its companion Go modules now requires Go 1.27.5 or later. Unix inboxes must deny write access to group and other users.

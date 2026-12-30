@@ -26,7 +26,7 @@ func isCLICommand(name string) bool {
 		return shellIntegration != nil
 	}
 	switch name {
-	case "acl", "rules", "nearby", "guest", "clip", "sync", "drive", "outbox", "partials", "send", "receive", "probe", "peers", "whoami", "listen", "web", "stdio", "lan", "lan-addresses":
+	case "acl", "rules", "nearby", "guest", "clip", "sync", "drive", "outbox", "partials", "send", "receive", "probe", "doctor", "peers", "whoami", "listen", "web", "stdio", "lan", "lan-addresses":
 		return true
 	}
 	return false
@@ -74,6 +74,7 @@ const programHelp = `Usage:
   tailshare receive --peer ID --accept --kind stream|wifi --stdout
   tailshare receive --peer ID --accept --kind text|link|file|image|batch [options]
   tailshare probe --peer ID [options]
+  tailshare doctor --peer ID [--samples 1..10] [--archive NEW.zip] [--timeout 15s] [--lan IP | --quic]
   tailshare stdio                 NDJSON on stdin and stdout
   tailshare listen                interactive console
   tailshare lan-addresses | lan PRIVATE_IP
@@ -99,6 +100,8 @@ The default result is one JSON record on stdout. Errors go to stderr.`
 var errUsage = errors.New("invalid arguments")
 
 type cliOptions struct {
+	samples                             int
+	archive                             string
 	quic, eco                           bool
 	compress, compressSet               bool
 	command, id, ip, kind, name, output string
@@ -119,7 +122,11 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 	fs.StringVar(&o.id, "peer", "", "")
 	fs.StringVar(&o.ip, "lan", "", "")
 	fs.DurationVar(&o.timeout, "timeout", 30*time.Minute, "")
-	if command != "probe" {
+	if command == "doctor" {
+		fs.IntVar(&o.samples, "samples", 3, "")
+		fs.StringVar(&o.archive, "archive", "", "")
+		o.timeout = 15 * time.Second
+	} else if command != "probe" {
 		fs.BoolVar(&o.progress, "progress", false, "")
 		fs.IntVar(&o.streams, "streams", 0, "")
 	}
@@ -209,6 +216,10 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 				return o, errUsage
 			}
 		default:
+			return o, errUsage
+		}
+	case "doctor":
+		if fs.NArg() != 0 || o.samples < 1 || o.samples > 10 || explicit["archive"] && o.archive == "" {
 			return o, errUsage
 		}
 	case "probe":
@@ -373,6 +384,20 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 		return err
 	}
 	defer e.Close()
+	if o.command == "doctor" {
+		ctx, cancel := context.WithTimeout(ctx, o.timeout)
+		defer cancel()
+		report, probeErr := e.Doctor(ctx, o.id, o.samples)
+		if o.archive != "" {
+			if err := saveDoctor(o.archive, report); err != nil {
+				return err
+			}
+		}
+		if err := json.NewEncoder(out).Encode(report); err != nil {
+			return err
+		}
+		return probeErr
+	}
 	state := "delivered"
 	if o.command == "probe" {
 		state = "ready"

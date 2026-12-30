@@ -122,7 +122,7 @@ func main() {
 		err = runOutbox(ctx, os.Args[2:])
 	case len(os.Args) > 1 && (os.Args[1] == "partials" || os.Args[1] == "peers" || os.Args[1] == "whoami"):
 		err = inspectProfile(ctx, &local.Client{}, os.Args[1], os.Args[2:], os.Stdout)
-	case len(os.Args) > 1 && (os.Args[1] == "send" || os.Args[1] == "receive" || os.Args[1] == "probe"):
+	case len(os.Args) > 1 && (os.Args[1] == "send" || os.Args[1] == "receive" || os.Args[1] == "probe" || os.Args[1] == "doctor"):
 		err = oneShot(ctx, &local.Client{}, os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	case len(os.Args) == 2 && os.Args[1] == "web":
 		err = runWeb(ctx, os.Stdout)

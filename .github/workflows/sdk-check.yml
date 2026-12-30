@@ -9,6 +9,7 @@ on:
       - '**/go.sum'
       - 'bindings/c/**'
       - '.github/workflows/sdk-check.yml'
+      - '.github/scripts/check-sdk.sh'
   pull_request:
     paths:
       - '**.go'
@@ -16,6 +17,7 @@ on:
       - '**/go.sum'
       - 'bindings/c/**'
       - '.github/workflows/sdk-check.yml'
+      - '.github/scripts/check-sdk.sh'
 permissions:
   contents: read
 jobs:
@@ -66,3 +68,18 @@ jobs:
         working-directory: ${{ matrix.module }}
       - run: go test -race -count=1 -timeout 8m ./...
         working-directory: ${{ matrix.module }}
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sh .github/scripts/check-sdk.sh
+      - run: INTEROP_RACE=1 go -C experiments/interop test -race -count=1 ./...
+      - run: sh bindings/c/embedded/check.sh

@@ -277,4 +277,11 @@ Use `PublishDrive(ctx, peer, fingerprint, items, ttl)` only after local folder s
 
 В рабочем дереве доступны [память и нагрев](docs/resources.md), [диагностика](docs/adaptive.md), [подготовка папок](docs/batch-preparation.md), [квитанции](docs/receipts.md), выборочный приём, повторное использование локальных блоков и очередь SDK. См. [памятку интегратора](docs/sdk-integration.md). Для использования этих API до публикации версии подключайте локальную копию исходников.
 
-Отдельно доступны [фоновая служба](docs/daemon.md), [IPC](docs/ipc.md), [локальный транспорт](docs/local-ipc.md), [клиент на C](docs/c-abi.md) и [несколько путей](docs/routes.md). Эти каталоги находятся за пределами списка BSD-компонентов в [LICENSE](LICENSE). Прямой импорт корневого пакета не подключает их.
+Отдельно доступны [фоновая служба](docs/daemon.md), [IPC](docs/ipc.md), [локальный транспорт](docs/local-ipc.md), [клиент на C](docs/c-abi.md) и [несколько путей](docs/routes.md). Эти компоненты включены в [BSD-3-Clause](LICENSE). У дополнительного транспорта QUIC отдельная лицензия AGPL-3.0-only. Прямой импорт корневого пакета не подключает их.
+
+### Интеграция для клиентов
+
+- Для Go используйте корневой пакет. Подключайте [общие бюджеты](docs/resources.md) и [кеш блоков](docs/cas.md) отдельно для нужных профилей.
+- Для процесса с собственным движком доступны [Embedded ABI v1](docs/embedded.md) и примеры для C, Python, Kotlin/JNI, Swift, Rust и .NET.
+- Для нескольких окон используйте один демон и [локальный IPC](docs/local-ipc.md). [TypeScript](bindings/c/typescript/README.md) получает авторизованный адаптер от хоста.
+- [Совместимость и диагностика](docs/sdk-contract.md) описывают версии форматов, обработку ошибок, проверку API и команду doctor.

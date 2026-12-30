@@ -42,3 +42,49 @@ One short in-process stress run established 50,711 authenticated sessions over n
 - Validate on hardware with LAN, direct Tailscale, relayed paths and QUIC. Record first-byte latency, final verification time, CPU seconds/GiB, thermal state, power and p95 interactive latency under load.
 - Exercise the native macOS endpoint, filesystem-specific crash recovery and disk exhaustion on supported operating systems.
 - Before a stable tag, freeze public API and error semantics and review client integration, provisioning and independent security testing.
+
+## SDK 1.0 development checks
+
+These local results describe the feat/sdk-one worktree. Keep the environment
+and the version under test with each result. In particular the 100 GiB run
+used the b4d45d8 core in a separate source tree, with the larger test fixture.
+The 10 GiB regression ran against the updated worktree. Both used the shared
+8 MiB buffer budget, a loopback TCP path, explicit consent after restart and
+a separate SHA-256 readback. The second pass includes protocol overhead.
+
+| Source bytes | Retained bytes after interruption | Second pass wire bytes | SHA-256 |
+| ---: | ---: | ---: | --- |
+| 107374194745 | 43003150336 | 64695067247 | `6c51ad72576a7aadb3a39235e30a69fd09c86cb0fbcd1d69f7da946ecf4b8bae` |
+| 10737430585 | 4357881856 | 6411860653 | `32769de27d5cddb57d12d36de6693ff156b7106e72e4eb744cc89aec6b1cf9fa` |
+
+For the large test set TMPDIR to a private scratch filesystem with at least
+210 GiB available. The small-file test needs 2 GiB and 210k inodes.
+
+```sh
+TAILSHARE_TEST_BUDGET=1 TAILSHARE_TEST_100G=1 go test -timeout 65m -count=1 -v ./tests -run TestPowerCycle
+TAILSHARE_TEST_100K=1 go test -timeout 45m -count=1 -v ./tests -run TestBulk100K
+go test -race -count=1 ./internal/core -run 'PartialProcessCrash|DriveExportENOSPC|CAS'
+```
+
+- The RAM-backed small-file run verified 100,000 distinct 1 KiB files over
+  loopback mTLS in 25 batches with 25 decisions. The test took 8.92 seconds.
+- The process crash test exits a helper without deferred cleanup during the
+  second block. A new process reuses the first verified 4 MiB after consent.
+  Linux also exercises export to /dev/full and a subsequent cache retry.
+- The Windows route test now checks for a new secondary request after the
+  stalled write was released. A simulated 3.2 second post-verification delay
+  reproduced the previous timeout even after successful failover. The revised
+  test passed that scenario and 20 native Windows repetitions. This does not
+  identify the exact delay on the hosted runner.
+- The embedded ABI smoke test ran on Linux and Windows x64. Python, Rust and
+  .NET exchanged data on Linux. Swift and Kotlin/JNI exercised open, status
+  and close on Linux. The TypeScript client used a real local daemon over
+  authenticated IPC. Mobile application integration remains a separate check.
+- Twenty interoperability cases passed under the race detector. The Go API
+  check passed against de985b1. Optional operations still require discovery.
+
+A 60-second run of TestDaemonSoak on the updated development tree completed
+73,451 local authenticated sessions. Goroutines stayed at 5, open descriptors
+at 8, and live Go heap after GC changed from 847,016 to 1,117,048 bytes.
+The short test uses an in-memory pipe. It does not validate day-long stability
+or the resident memory of a platform client.
