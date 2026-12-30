@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Native Linux shell for the TailShare companion. Only stdio connects the two."""
 import base64
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,7 @@ APP = "io.github.bropines.TailShare"
 KINDS = {"batch": tr("File bundle"), "file": tr("File"), "image": tr("Image"), "link": tr("Link"), "text": tr("Text")}
 PIN = re.compile("[0-9a-f]{64}")
 V = Gtk.Orientation.VERTICAL
+PRIVATE_LAN = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
 
 def plain(value):
@@ -696,6 +698,265 @@ class Drive:
         self.update()
 
 
+def qr_picture(description):
+    return Gtk.Picture(height_request=218, width_request=218, halign=Gtk.Align.CENTER,
+                       alternative_text=description)
+
+
+def show_qr(picture, encoded):
+    try:
+        data = GLib.Bytes.new(base64.b64decode(encoded, validate=True))
+        texture = Gdk.Texture.new_from_bytes(data)
+    except (ValueError, GLib.Error):
+        texture = None
+    picture.set_paintable(texture)
+    picture.set_visible(texture is not None)
+
+
+class Tools:
+    """A session-scoped modal. The helper owns the catalog and validates each request."""
+    OUTPUT_LIMIT = 65536
+
+    def __init__(self, window):
+        self.window = window
+        self.dialog = Adw.Dialog(title=tr("Tools"), content_width=590, content_height=640)
+        body = Gtk.Box(orientation=V, spacing=14, margin_top=12, margin_bottom=16,
+                       margin_start=16, margin_end=16)
+        toolbar = Adw.ToolbarView(content=Gtk.ScrolledWindow(child=body, hscrollbar_policy=Gtk.PolicyType.NEVER))
+        toolbar.add_top_bar(Adw.HeaderBar())
+        # Keep consent controls reachable even when the form is scrolled to its output.
+        self.requests = Gtk.ScrolledWindow(max_content_height=160, propagate_natural_height=True,
+                                           hscrollbar_policy=Gtk.PolicyType.NEVER)
+        toolbar.add_top_bar(self.requests)
+        self.update_requests()
+        self.dialog.set_child(toolbar)
+        self.dialog.connect("closed", self.closed)
+        self.running = None
+        self.catalog = sorted(window.session["tools"], key=lambda t: self.localized(t, "group", "groupRu"))
+        self.form = Gtk.Box(orientation=V, spacing=12)
+        body.append(self.form)
+        choices = Adw.PreferencesGroup()
+        self.form.append(choices)
+        self.selector = Adw.ComboRow(title=tr("Tool"), use_markup=False, use_subtitle=True, enable_search=True,
+                                     model=Gtk.StringList.new([self.title(t) for t in self.catalog]))
+        choices.add(self.selector)
+        self.help = Gtk.Label(wrap=True, xalign=0)
+        self.form.append(self.help)
+        self.warning = Gtk.Label(wrap=True, xalign=0, label=tr(
+            "Receiving will pause. Finish transfers, resolve requests and stop Drive activity first."))
+        self.warning.add_css_class("warning")
+        self.form.append(self.warning)
+        self.fields = None
+        controls = Gtk.Box(spacing=8)
+        body.append(controls)
+        self.spinner = Gtk.Spinner()
+        controls.append(self.spinner)
+        self.status = Gtk.Label(xalign=0, wrap=True, hexpand=True)
+        controls.append(self.status)
+        self.run = button(self.submit, label=tr("Run"), style="suggested-action")
+        self.stop = button(self.cancel, label=tr("Stop"), style="destructive-action")
+        self.stop.set_visible(False)
+        controls.append(self.run)
+        controls.append(self.stop)
+        self.guest_qr = qr_picture(tr("One-time guest download QR code"))
+        body.append(self.guest_qr)
+        self.output = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                                   left_margin=10, right_margin=10, top_margin=8, bottom_margin=8)
+        self.output.get_buffer().set_enable_undo(False)
+        scroll = Gtk.ScrolledWindow(child=self.output, min_content_height=150, vexpand=True,
+                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.add_css_class("card")
+        body.append(scroll)
+        self.selector.connect("notify::selected", self.render)
+        self.render()
+
+    @staticmethod
+    def localized(item, key, ru):
+        return (item.get(ru) if LANGUAGE == "ru" else None) or item.get(key, "")
+
+    def title(self, tool):
+        return self.localized(tool, "group", "groupRu") + " · " + self.localized(tool, "title", "ru")
+
+    def update_requests(self):
+        offers = [e for e in self.window.pending.values() if e["type"] == "offer"]
+        self.requests.set_visible(bool(offers))
+        if not offers:
+            self.requests.set_child(None)
+            return
+        group = Adw.PreferencesGroup(title=tr("Inbox"), margin_start=16, margin_end=16, margin_bottom=8)
+        for event in offers:
+            group.add(self.window.inbox_row(event))
+        self.requests.set_child(group)
+
+    def clear_output(self):
+        self.guest_qr.set_visible(False)
+        self.guest_qr.set_paintable(None)
+        self.output.get_buffer().set_text("")
+
+    def render(self, *_):
+        self.tool = self.catalog[self.selector.get_selected()]
+        self.help.set_label(self.localized(self.tool, "help", "helpRu"))
+        self.warning.set_visible(bool(self.tool.get("exclusive")))
+        self.run.set_label(tr("Review…") if self.tool.get("confirm") else tr("Run"))
+        self.status.set_label("")
+        self.clear_output()
+        if self.fields:
+            self.form.remove(self.fields)
+        self.fields = Adw.PreferencesGroup()
+        self.form.append(self.fields)
+        self.inputs = []
+        self.peer = None
+        self.devices = []
+        for field in self.tool.get("fields") or []:
+            kind = field["type"]
+            label = self.localized(field, "label", "ru")
+            if field.get("optional") and kind != "bool":
+                label += tr(" (optional)")
+            default = field.get("default", "")
+            if kind == "peer":
+                widget = self.peer = Adw.ComboRow(title=label, use_markup=False, use_subtitle=True)
+                self.set_peers(self.window.peers)
+            elif kind == "bool":
+                widget = Adw.SwitchRow(title=label, use_markup=False, active=default == "true")
+            else:
+                widget = Adw.EntryRow(title=label, use_markup=False, text=default)
+                if kind in ("file", "folder"):
+                    method = "open" if kind == "file" else "select_folder"
+                    widget.add_suffix(button(lambda m=method, w=widget: self.window.choose(
+                        m, lambda paths: w.set_text(paths[0])), icon="folder-open-symbolic",
+                        tip=tr("Choose…"), style="flat"))
+                elif kind == "number":
+                    widget.set_input_purpose(Gtk.InputPurpose.NUMBER)
+                elif kind == "ip":
+                    widget.set_tooltip_text(tr("Private IPv4 address"))
+            self.fields.add(widget)
+            self.inputs.append((field, widget))
+
+    def selected_peer(self):
+        index = self.peer.get_selected()
+        return self.devices[index - 1] if 0 < index <= len(self.devices) else ("", "")
+
+    def set_peers(self, peers):
+        if self.peer is None:
+            return
+        old = self.selected_peer()
+        trusted = [p for p in peers if p.get("trusted") and PIN.fullmatch(p.get("fp", ""))]
+        self.devices = [(p["id"], p["fp"]) for p in trusted]
+        labels = [tr("Choose a recipient") if trusted else tr("No paired devices")]
+        labels += [plain(p.get("name") or p["id"]) + " · " + plain(p["id"]) +
+                   ("" if p.get("online") else tr(" · Offline")) for p in trusted]
+        self.peer.set_model(Gtk.StringList.new(labels))
+        self.peer.set_selected(self.devices.index(old) + 1 if old in self.devices else 0)
+
+    def request(self):
+        w = self.window
+        if self.tool.get("exclusive") and (w.pending or w.outgoing or w.transfer.get_visible()
+                or w.drive.pending or w.drive.sharing.get_visible() or w.drive.mounted.get_visible()):
+            self.status.set_label(self.warning.get_label())
+            return None
+        options, fp = {}, ""
+        for field, widget in self.inputs:
+            kind = field["type"]
+            if kind == "peer":
+                value, fp = self.selected_peer()
+            elif kind == "bool":
+                value = "true" if widget.get_active() else "false"
+            else:
+                value = widget.get_text()
+            valid = not value and field.get("optional")
+            if value:
+                valid = bool(value.strip()) and len(value.encode()) <= 4096 and not re.search(r"[\r\n\x00]", value)
+            if valid and value and kind == "number":
+                maximum = (1 << 20) if field["key"] == "limit" else (1 << 40) - 1
+                valid = re.fullmatch(r"[0-9]+", value) and 0 < int(value) <= maximum
+            if valid and value and kind in ("file", "folder"):
+                valid = os.path.isabs(value)
+            if valid and value and kind == "ip":
+                try:
+                    valid = any(ipaddress.IPv4Address(value) in subnet for subnet in PRIVATE_LAN)
+                except ValueError:
+                    valid = False
+            if not valid:
+                self.status.set_label(tr("Check {field}", field=widget.get_title()))
+                widget.grab_focus()
+                return None
+            options[field["key"]] = value
+        return dict(value=self.tool["id"], options=options, fp=fp, accepted=True, lang=LANGUAGE)
+
+    def submit(self):
+        if self.running:
+            return
+        request = self.request()
+        if request is None:
+            return
+
+        def start():
+            if self.window.tools is not self or self.running or request != self.request():
+                return
+            if self.window.post("tool", **request):
+                self.clear_output()
+                self.status.set_label(tr("Starting…"))
+                self.busy(True)
+            else:
+                self.status.set_label(tr("Could not queue the command. Check the data size and connection."))
+
+        if self.tool.get("confirm"):
+            lines = [widget.get_title() + " — " + plain(request["options"][field["key"]])
+                     for field, widget in self.inputs if request["options"][field["key"]]]
+            if request["fp"]:
+                lines.append(fp_display(request["fp"]))
+            self.window.confirm(self.title(self.tool), self.help.get_label(), tr("Run"), start,
+                                preview="\n".join(lines))
+        else:
+            start()
+
+    def busy(self, active):
+        self.running = self.tool["id"] if active else None
+        self.dialog.set_can_close(not active)
+        self.form.set_sensitive(not active)
+        self.run.set_visible(not active)
+        self.stop.set_visible(active)
+        self.stop.set_sensitive(active)
+        self.spinner.set_spinning(active)
+
+    def cancel(self):
+        if self.running and self.window.post("tool-cancel"):
+            self.stop.set_sensitive(False)
+            if self.running == "guest":
+                self.clear_output()
+            self.status.set_label(tr("Stopping…"))
+
+    def event(self, event):
+        if not self.running or event.get("id") != self.running:
+            return
+        action = event["action"]
+        if self.running == "guest":
+            if action in ("done", "error"):
+                self.clear_output()
+            elif action == "output":
+                if not self.stop.get_sensitive():
+                    return
+                if event.get("qr"):
+                    show_qr(self.guest_qr, event["qr"])
+        if action == "started" and self.stop.get_sensitive():
+            self.status.set_label(tr("Running…"))
+        if value := event.get("value"):
+            buf = self.output.get_buffer()
+            buf.insert(buf.get_end_iter(), value[-self.OUTPUT_LIMIT:])
+            excess = buf.get_char_count() - self.OUTPUT_LIMIT
+            if excess > 0:
+                buf.delete(buf.get_start_iter(), buf.get_iter_at_offset(excess))
+            self.output.scroll_to_iter(buf.get_end_iter(), 0, False, 0, 0)
+        if action in ("error", "done"):
+            self.busy(False)
+            self.status.set_label(tr("Failed") if action == "error" else tr("Finished"))
+
+    def closed(self, *_):
+        self.clear_output()
+        if self.window.tools is self:
+            self.window.tools = None
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, backend):
         super().__init__(application=app, title="TailShare", default_width=820, default_height=710)
@@ -865,8 +1126,7 @@ class Window(Adw.ApplicationWindow):
     def pair_ui(self):
         _, page = self.page("pair", tr("Trust"), "security-high-symbolic")
         self.identity = Adw.PreferencesGroup(title=tr("This device"))
-        self.qr = Gtk.Picture(height_request=218, width_request=218, halign=Gtk.Align.CENTER,
-                              alternative_text=tr("Pairing QR code"))
+        self.qr = qr_picture(tr("Pairing QR code"))
         self.identity.add(self.qr)
         self.qr.set_margin_top(12)
         self.self_row = row(tr("Device ID"))
@@ -926,6 +1186,12 @@ class Window(Adw.ApplicationWindow):
         page.append(self.lan)
         features = Adw.PreferencesGroup()
         features.add(self.drive.toggle)
+        self.tools = None
+        self.open_tools = row(tr("Tools"), icon="applications-utilities-symbolic")
+        self.open_tools.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        self.open_tools.set_activatable(True)
+        self.open_tools.connect("activated", self.show_tools)
+        features.add(self.open_tools)
         page.append(features)
         limits = Adw.PreferencesGroup(title=tr("Profile limits"),
             description=tr("Applies to all outgoing files combined. Set to 0 for unlimited speed."))
@@ -943,6 +1209,12 @@ class Window(Adw.ApplicationWindow):
         limits.add(self.streams)
         limits.add(self.compression)
         self.compression.connect("notify::active", self.update_limits)
+        self.quic = Adw.SwitchRow(title=tr("QUIC transport"), subtitle=tr("Requires Tailscale."))
+        self.prehash = Adw.SwitchRow(title=tr("Calculate SHA-256 before sending"),
+                                     subtitle=tr("Reads the entire file before starting the transfer."))
+        for setting in (self.quic, self.prehash):
+            limits.add(setting)
+            setting.connect("notify::active", self.update_limits)
         limits.add(self.eco)
         for setting in self.drive.controls:
             limits.add(setting)
@@ -965,6 +1237,11 @@ class Window(Adw.ApplicationWindow):
         note = Gtk.Label(label=tr("Keep the app open while receiving."), wrap=True)
         note.add_css_class("dim-label")
         page.append(note)
+
+    def show_tools(self, *_):
+        if self.session and self.session.get("tools") and self.tools is None:
+            self.tools = Tools(self)
+            self.tools.dialog.present(self)
 
     def change_language(self, combo, *_):
         choice = OPTIONS[combo.get_selected()]
@@ -991,6 +1268,8 @@ class Window(Adw.ApplicationWindow):
         dirty = self.session and (int(self.quota.get_value()) != self.session.get("quota", 8 << 30) >> 20
                                   or rate != self.session.get("rate", 0) >> 10
                                   or int(self.streams.get_value()) != self.session.get("streams", 0)
+                                  or self.prehash.get_active() != self.session.get("prehash", False)
+                                  or (self.quic.get_sensitive() and self.quic.get_active() != self.session.get("quic", False))
                                   or self.compression.get_active() != self.session.get("compression", False)
                                   or any(self.session.get(key, 0) != value
                                          for key, value in self.drive.settings().items())
@@ -1025,7 +1304,8 @@ class Window(Adw.ApplicationWindow):
                         "and your draft and session history will be cleared."),
                      tr("Apply"), lambda: self.post("settings", quota=quota << 20, rate=rate << 10,
                                                     streams=streams, eco=eco, compression=self.compression.get_active(),
-                                                    **self.drive.settings()))
+                                                    quic=self.quic.get_sensitive() and self.quic.get_active(),
+                                                    prehash=self.prehash.get_active(), **self.drive.settings()))
 
     def close_bridge(self, *_):
         self.stop_timer()
@@ -1047,6 +1327,11 @@ class Window(Adw.ApplicationWindow):
     def disconnected(self):
         self.generation += 1
         self.session = None
+        self.open_tools.set_visible(False)
+        if self.tools:
+            self.tools.clear_output()
+            self.tools.dialog.force_close()
+            self.tools = None
         self.drive.reset()
         self.self_row.set_title(tr("Device ID"))
         self.self_row.set_subtitle("")
@@ -1119,6 +1404,8 @@ class Window(Adw.ApplicationWindow):
 
     def set_peers(self, peers):
         self.drive.set_peers(peers)
+        if self.tools:
+            self.tools.set_peers(peers)
         old = self.current()
         self.peers = peers
         labels = []
@@ -1603,20 +1890,33 @@ class Window(Adw.ApplicationWindow):
             group.add(r)
         box.append(group)
 
+    def inbox_row(self, e):
+        ident = e["id"]
+        amount = size_text(e.get("total", 0))
+        icons = {"batch": "folder-symbolic", "file": "text-x-generic-symbolic",
+                 "image": "image-x-generic-symbolic", "link": "insert-link-symbolic",
+                 "text": "insert-text-symbolic"}
+        hint = file_hint(e.get("name", "")) if e["kind"] == "file" else ""
+        item = row(title_of(e), f"{hint}{e['peer']} · {amount}", icons.get(e.get("kind")))
+        if e["type"] == "offer":
+            item.add_suffix(button(lambda i=ident: self.post("reject", id=i), icon="window-close-symbolic",
+                                   tip=tr("Decline"), style="flat"))
+            item.add_suffix(button(lambda i=ident: self.post("accept", id=i),
+                                   label=tr("Accept"), style="suggested-action"))
+        return item
+
     def redraw_inbox(self):
+        if self.tools:
+            self.tools.update_requests()
         self.progress.clear()
         while self.inbox.get_first_child():
             self.inbox.remove(self.inbox.get_first_child())
         self.inbox_page.set_badge_number(len(self.pending))
         self.inbox_page.set_needs_attention(any(e["type"] == "offer" for e in self.pending.values()))
         self.empty.set_visible(not self.pending and not self.history and not self.partial_box.get_first_child())
-        icons = {"batch": "folder-symbolic", "file": "text-x-generic-symbolic",
-                 "image": "image-x-generic-symbolic", "link": "insert-link-symbolic",
-                 "text": "insert-text-symbolic"}
         for e in [*self.pending.values(), *self.history]:
             ident = e["id"]
             group = Adw.PreferencesGroup()
-            amount = size_text(e.get("total", 0))
             if e["type"] == "progress":
                 item = self.partial_row(e, False)
                 self.progress[ident] = item
@@ -1624,14 +1924,12 @@ class Window(Adw.ApplicationWindow):
                 group.add(item)
                 self.inbox.append(group)
                 continue
-            hint = file_hint(e.get("name", "")) if e["kind"] == "file" else ""
-            item = row(title_of(e), f"{hint}{e['peer']} · {amount}", icons.get(e.get("kind")))
+            item = self.inbox_row(e)
             if e["type"] == "offer":
-                item.add_suffix(button(lambda i=ident: self.post("reject", id=i), icon="window-close-symbolic",
-                                       tip=tr("Decline"), style="flat"))
-                item.add_suffix(button(lambda i=ident: self.post("accept", id=i),
-                                       label=tr("Accept"), style="suggested-action"))
-            elif e["kind"] in ("text", "link"):
+                group.add(item)
+                self.inbox.append(group)
+                continue
+            if e["kind"] in ("text", "link"):
                 if e["kind"] == "link" and link_scheme(e["value"]):
                     item.add_suffix(button(lambda v=e["value"]: self.open_link(v), label=tr("Open…")))
                 item.add_suffix(button(lambda v=e["value"]: self.copy(v), icon="edit-copy-symbolic",
@@ -1678,11 +1976,17 @@ class Window(Adw.ApplicationWindow):
             self.update_network()
         elif kind in ("partials", "resumable") and self.session:
             self.recovery(e.get("items") or [], kind == "resumable")
+        elif kind == "tool" and self.tools:
+            self.tools.event(e)
         elif kind == "drive" and self.session:
             self.drive.event(e)
         elif kind == "ready":
             self.disconnected()
             self.session = e
+            self.open_tools.set_visible(bool(e.get("tools")))
+            self.quic.set_sensitive(e.get("quicAvailable", True) and (not e.get("ip") or e["ip"].startswith("auto:")))
+            self.quic.set_active(self.quic.get_sensitive() and e.get("quic", False))
+            self.prehash.set_active(e.get("prehash", False))
             self.drive.restore()
             self.selected()
             self.limits.set_sensitive(True)
@@ -1697,8 +2001,7 @@ class Window(Adw.ApplicationWindow):
             self.pair.set_sensitive(True)
             self.self_row.set_title(plain(e["self"]))
             self.self_row.set_subtitle(fp_display(e["fp"]))
-            data = GLib.Bytes.new(base64.b64decode(e["qr"]))
-            self.qr.set_paintable(Gdk.Texture.new_from_bytes(data))
+            show_qr(self.qr, e["qr"])
             route = e.get("ip") or "Tailscale"
             if route.startswith("auto:"):
                 route = "Tailscale + LAN · " + route[5:]

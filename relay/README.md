@@ -1,7 +1,8 @@
 # TailShare relay (experimental)
 
 An optional Linux CLI for delivering a file when the recipient is offline.
-It runs independently of the SDK and desktop clients. There is no automatic
+The server runs separately. The [desktop tools](../docs/relay.md) and Linux CLI
+share the Go client in this module. There is no automatic
 fallback, discovery, inbox polling, resume or automatic opening. Run one
 instance per recipient and trust group. This service is intended for a private
 network with a firewall and a dedicated unprivileged user.
@@ -17,7 +18,7 @@ go vet ./...
 CGO_ENABLED=0 go build -trimpath -o tailshare-relay .
 ```
 
-Install the binary on each host. Run the following in private working
+Install the binary on the server and hosts using the CLI. Run the following in private working
 directories outside source control. Use a local filesystem supporting flock
 and hard links. Keep tokens, keys and output files outside the spool.
 

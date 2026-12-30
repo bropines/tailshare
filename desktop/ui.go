@@ -41,6 +41,9 @@ var hostImage func(string) (job, error)
 var hostValidate func([]string) error
 
 type uiCommand struct {
+	Lang                   string
+	Options                map[string]string
+	QUIC, Prehash          *bool
 	RAM, Disk              *int64
 	Prefetch               *bool
 	Streams                *int
@@ -107,7 +110,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 	var webInput <-chan uiCommand
 	write := func(m uiMsg) {
 		localizeMessage(m)
-		if web != nil && m["type"] != "drive" {
+		if web != nil && m["type"] != "drive" && m["type"] != "tool" {
 			web.Broadcast(m)
 		}
 		if writeErr != nil {
@@ -132,6 +135,10 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		}
 		write(uiMsg{"type": "interfaces", "ips": append([]string{}, lan.Addresses()...), "auto": autoAddresses(listed)})
 	}
+	webResults := make(chan uiMsg, 2)
+	var tool activeTool
+	var clips clipRing
+	var resumeID, resumeFP, resumeDir string
 	var panel drivePanel
 	var s *guiSession
 	var q scheduler
@@ -152,6 +159,10 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		}
 	}
 	closeSession := func() {
+		if tool.stop != nil {
+			tool.stop()
+			tool = activeTool{}
+		}
 		stopWeb()
 		q.cancelAll()
 		if s != nil {
@@ -160,6 +171,9 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			s = nil
 		}
 		workers.Wait()
+		if resumeID == "" {
+			clips = clipRing{}
+		}
 		panel = drivePanel{}
 		mailbox = nil
 		q.running = nil
@@ -171,6 +185,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		if hosted {
 			write = func(uiMsg) {}
 		}
+		cancel()
 		closeSession()
 	}()
 	peers := func() error {
@@ -214,7 +229,9 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		return nil
 	}
 	connect := func(ip string) error {
-		closeSession()
+		if resumeID == "" {
+			closeSession()
+		}
 		ch := make(chan uiUpdate, 128)
 		sessionCtx, drop := context.WithCancel(ctx)
 		post := func(u uiUpdate) bool {
@@ -269,8 +286,19 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			closeSession()
 			return err
 		}
-		write(uiMsg{"type": "ready", "ram": s.prefs.RAM, "disk": s.prefs.Disk, "prefetch": s.prefs.Prefetch, "compression": s.prefs.Compression, "eco": s.prefs.Eco, "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
-		report(partials(false))
+		if resumeID == "" || s.id != resumeID || s.fp != resumeFP || s.dir != resumeDir {
+			if resumeID != "" {
+				q.cancelAll()
+				history = guiInbox{}
+				clips = clipRing{}
+				write(uiMsg{"type": "disconnected"})
+			}
+			write(uiMsg{"type": "ready", "tools": nativeTools(s.local != nil), "quicAvailable": quicAvailable && s.local == nil, "quic": s.local == nil && s.prefs.QUIC && quicAvailable, "prehash": s.prefs.Prehash, "ram": s.prefs.RAM, "disk": s.prefs.Disk, "prefetch": s.prefs.Prefetch, "compression": s.prefs.Compression, "eco": s.prefs.Eco, "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
+		}
+		if s.quicDegraded {
+			report(errors.New("QUIC unavailable for incoming connections. TCP remains active. / Для входящих доступен только TCP."))
+		}
+		report(partials(resumeID != ""))
 		return peers()
 	}
 	retries := func() {
@@ -283,6 +311,15 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		write(uiMsg{"type": "resumable", "items": rows})
 	}
 	dispatch := func(c uiCommand) error {
+		if c.Cmd == "tool-cancel" {
+			if tool.stop != nil {
+				tool.stop()
+			}
+			return nil
+		}
+		if tool.stop != nil && (tool.exclusive || c.Cmd == "connect" || c.Cmd == "settings" || c.Cmd == "pin" || c.Cmd == "unpin" || c.Cmd == "tool") {
+			return tailshare.ErrBusy
+		}
 		if c.Cmd == "clipboard-image" {
 			defer write(uiMsg{"type": "clipboard-imported", "value": c.Value})
 		}
@@ -303,6 +340,33 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			return errors.New("Подключитесь к сети")
 		}
 		switch c.Cmd {
+		case "web-probe", "web-status":
+			return startWebDiagnostic(s, c, &workers, webResults)
+		case "tool":
+			spec, err := validateTool(s, c)
+			if err != nil {
+				return err
+			}
+			session := s
+			if spec.Exclusive {
+				if len(q.running)+len(q.pending)+len(history.waiting)+len(exports) > 0 || panel.read != nil || panel.share != nil || panel.mount != nil || preview.ack != nil || len(mailbox) > 0 {
+					return tailshare.ErrBusy
+				}
+				stopWeb()
+				resumeID, resumeFP, resumeDir = s.id, s.fp, s.dir
+				s.close()
+				s = nil
+				workers.Wait()
+				panel = drivePanel{}
+				mailbox = nil
+			}
+			write(uiMsg{"type": "tool", "id": c.Value, "action": "started", "value": ""})
+			parent := ctx
+			if !spec.Exclusive {
+				parent = session.ctx
+			}
+			tool = runTool(parent, session, c, spec, &clips, &workers)
+			return nil
 		case "web-open":
 			if s.local != nil {
 				return errors.New("Веб-интерфейс доступен только в режиме Tailscale")
@@ -348,6 +412,15 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			return nil
 		case "settings":
 			prefs := s.prefs
+			if c.QUIC != nil && s.local == nil {
+				if *c.QUIC && !quicAvailable {
+					return errUsage
+				}
+				prefs.QUIC = *c.QUIC
+			}
+			if c.Prehash != nil {
+				prefs.Prehash = *c.Prehash
+			}
 			if c.RAM != nil {
 				prefs.RAM = *c.RAM
 			}
@@ -646,6 +719,36 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			expired = p.ctx.Done()
 			p.msg["id"] = strconv.FormatUint(ticket, 10)
 			write(p.msg)
+		case m := <-webResults:
+			if hosted {
+				if web != nil {
+					web.Broadcast(m)
+				}
+			} else {
+				write(m)
+			}
+		case m := <-tool.events:
+			if m["action"] == "output" {
+				write(m)
+				continue
+			}
+			finished := tool
+			tool = activeTool{}
+			finished.stop()
+			write(m)
+			if finished.exclusive {
+				if err := connect(finished.ip); err != nil {
+					if s == nil {
+						clips = clipRing{}
+						write(uiMsg{"type": "disconnected"})
+					}
+					report(err)
+				}
+				resumeID, resumeFP, resumeDir = "", "", ""
+				if s == nil {
+					closeSession()
+				}
+			}
 		case res := <-panel.events:
 			if res.done {
 				if res.mount {
@@ -665,6 +768,10 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			}
 		case c := <-webInput:
 			switch c.Cmd {
+			case "web-probe", "web-status":
+				if err := dispatch(c); err != nil && web != nil {
+					web.Broadcast(correlated(c.Request, uiMsg{"type": "web-result", "action": "error"}))
+				}
 			case "drive-list", "drive-preview", "drive-thumbnail":
 				if s != nil && web != nil {
 					if err := panel.start(s, c, &workers, true); err != nil {
@@ -699,6 +806,10 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				continue
 			}
 			if err := dispatch(c); err != nil {
+				if c.Cmd == "tool" {
+					write(uiMsg{"type": "tool", "action": "error", "id": c.Value, "value": err.Error()})
+					continue
+				}
 				write(correlated(c.Request, uiMsg{"type": "error", "message": err.Error()}))
 			}
 		case u := <-mailbox:

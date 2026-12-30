@@ -28,7 +28,7 @@ func TestOptIn(t *testing.T) {
 		t.Fatal("mixed routes")
 	}
 	n, a := testNetwork(t)
-	if _, err = n.identify(t.Context(), datagramPeer{}); err != nil || a.last != "udp 100.64.0.11:54321" {
-		t.Fatal(err, a.last)
+	if _, err = n.identify(t.Context(), datagramPeer{}); err != nil || a.last.Load() != "udp 100.64.0.11:54321" {
+		t.Fatal(err, a.last.Load())
 	}
 }

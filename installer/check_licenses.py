@@ -23,7 +23,12 @@ def modules():
                      "{{with .Module}}{{.Path}}@{{.Version}}{{end}}", ".",
                      GOOS=system, GOARCH=arch, CGO_ENABLED="0", GOWORK="off")
         result.update(deps)
-    result -= {"", "github.com/bropines/tailshare/desktop@", "github.com/bropines/tailshare@v0.3.7", "github.com/bropines/tailshare/transport/quic@v0.0.0"}
+    result -= {
+        "", "github.com/bropines/tailshare/desktop@",
+        "github.com/bropines/tailshare@v0.3.7",
+        "github.com/bropines/tailshare/relay@v0.0.0",
+        "github.com/bropines/tailshare/transport/quic@v0.0.0",
+    }
     return result
 
 

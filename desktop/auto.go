@@ -311,6 +311,7 @@ func (d *dualListener) pump(l net.Listener, r *autoLAN) {
 // Rebinding the optional listener must never restart the transfer engine.
 // A new generation gets a new context, empty route cache and fresh sockets.
 type autoMode struct {
+	transport func(context.Context, string) (net.Conn, error)
 	s         *guiSession
 	networkID string
 	selected  string
@@ -355,7 +356,7 @@ func (m *autoMode) dial(ctx context.Context, id string) (net.Conn, error) {
 	if ctx.Value(probeAddress{}) != nil {
 		return nil, net.ErrClosed
 	}
-	return m.s.network.dial(ctx, id)
+	return m.overlay(ctx, id)
 }
 func (m *autoMode) identify(ctx context.Context, c net.Conn) (string, error) {
 	if l, ok := c.(*autoConn); ok {
@@ -438,7 +439,7 @@ func (m *autoMode) watch(d *dualListener) {
 				}
 			} else {
 				child, stop := context.WithCancel(d.ctx)
-				r = &autoLAN{s: m.s, a: adapter, ctx: child, stop: stop, dialTS: m.s.network.dial, dialLAN: adapter.Dial, changed: m.changed, last: map[string]string{}}
+				r = &autoLAN{s: m.s, a: adapter, ctx: child, stop: stop, dialTS: m.overlay, dialLAN: adapter.Dial, changed: m.changed, last: map[string]string{}}
 				m.active.Store(r)
 				go d.pump(l, r)
 				go r.watch()
@@ -515,4 +516,11 @@ func (r *autoLAN) actual(id string, out bool) string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.last[direction(id, out)]
+}
+
+func (m *autoMode) overlay(ctx context.Context, id string) (net.Conn, error) {
+	if m.transport != nil {
+		return m.transport(ctx, id)
+	}
+	return m.s.network.dial(ctx, id)
 }

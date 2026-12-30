@@ -9,6 +9,12 @@ pub(super) struct Direct {
     toast: Option<crate::toast::Progress>,
 }
 
+impl Direct {
+    pub(super) fn idle(&self) -> bool {
+        self.waiting.is_empty() && self.requests.is_empty()
+    }
+}
+
 fn command(peers: &[Value], target: &str, paths: Vec<String>) -> Option<Value> {
     let id = recipient_id(peers, target)?;
     let peer = peers

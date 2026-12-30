@@ -7,7 +7,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "TailShare-Legal.zip"
 NOTICES = "THIRD-PARTY-NOTICES.zip"
-DIGEST = "75c0be7e49de8b693b9abc9de42061861bf1e6c4245eb8d41a84d0d34f63ea38"
+DIGEST = "f886daf94a0d9e1cf9571dc26181ccb4d0a97c2c61bc913c9c7a242d0464d7f4"
 DOCS = ("LICENSE", "NOTICE", "LICENSES/BSD-3-Clause.txt", "LICENSES/AGPL-3.0-only.txt",
         "LICENSES/MIT.txt", "third_party/Glossa.txt", "LICENSING.md", "LICENSING.ru.md",
         "THIRD_PARTY.md", "PRIVACY.md", "SECURITY.md", "CHANGELOG.md", "SOURCE.txt",

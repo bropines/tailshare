@@ -16,3 +16,7 @@ const quicAvailable = false
 func enableQUIC(network, *tailshare.Config) io.Closer                         { return nil }
 func listenQUIC(net.Listener, tailshare.Config, string) (net.Listener, error) { return nil, errUsage }
 func drainQUIC(context.Context, net.Listener)                                 {}
+
+func listenPinnedQUIC(net.Listener, tailshare.Config, *pinStore) (net.Listener, error) {
+	return nil, errUsage
+}

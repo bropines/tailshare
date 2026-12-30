@@ -502,3 +502,158 @@ func testDrive() throws {
 }
 try testDrive()
 print("PASS: Drive trust, Finder, text and image previews, sharing, offline saves, removal and cache settings")
+
+func testTools() throws {
+    let ready = decode(#"""
+    {"type":"ready","quic":true,"prehash":true,"tools":[
+      {"id":"sync","title":"Exchange","ru":"Обмен","group":"Sync","groupRu":"Синхронизация",
+       "help":"Review folders","helpRu":"Проверьте папки","confirm":true,"exclusive":true,
+       "fields":[{"type":"peer","key":"peer","label":"Device","ru":"Устройство"},
+       {"type":"file","key":"file","label":"File","ru":"Файл","optional":true},
+       {"type":"folder","key":"dir","label":"Folder","ru":"Папка"},
+       {"type":"number","key":"count","label":"Count","ru":"Число","default":"1"},
+       {"type":"bool","key":"check","label":"Check","ru":"Проверка","default":"true"},
+       {"type":"text","key":"label","label":"Label","ru":"Метка","default":"Two words"},
+       {"type":"ip","key":"local","label":"IP","ru":"IP","default":"10.0.0.1"}]},
+      {"id":"info","title":"Info","ru":"Сведения","group":"Status","groupRu":"Статус","help":"Read","helpRu":"Чтение"}
+    ]}
+    """#)
+    var tools = Tools()
+    tools.catalog = ready.tools!
+    let fp = String(repeating: "e", count: 64)
+    let peer = Peer(id: "phone", name: "Phone", trusted: true, online: false, fp: fp)
+    precondition(tools.request(peers: [peer], idle: true) == nil)
+    tools.select("sync")
+    precondition(tools.values["count"] == "1" && tools.values["check"] == "true")
+    tools.values["peer"] = peer.id
+    tools.values["dir"] = "/Users/Test/Two words"
+    precondition(tools.request(peers: [], idle: true) == nil)
+    precondition(tools.request(peers: [peer], idle: false) == nil)
+    for (field, invalid) in [("count","1.5"),("local","8.8.8.8"),("check","1"),("dir","../a"),("label","a\nb")] {
+        let saved = tools.values[field]
+        tools.values[field] = invalid
+        precondition(tools.request(peers: [peer], idle: true) == nil)
+        tools.values[field] = saved
+    }
+    let request = tools.request(peers: [peer], idle: true)!
+    let payload = try JSONSerialization.jsonObject(with: request.line()) as! [String: Any]
+    precondition(payload["accepted"] as? Bool == true && payload["cmd"] as? String == "tool")
+    precondition(payload["fp"] as? String == fp && payload["value"] as? String == "sync")
+    precondition(payload["options"] as? [String:String] == tools.values)
+    tools.submitted()
+    tools.select("info")
+    precondition(tools.exclusive && tools.request(peers: [peer], idle: true) == nil)
+    tools.receive(decode(#"{"type":"tool","id":"info","action":"done","value":"stale"}"#))
+    precondition(tools.output.isEmpty && tools.exclusive)
+    tools.receive(decode(#"{"type":"tool","id":"sync","action":"started"}"#))
+    let text = String(repeating: "я", count: 100_000)
+    tools.receive(decode(#"{"type":"tool","id":"sync","action":"output","value":"\#(text)"}"#))
+    precondition(tools.output.utf8.count <= 128 << 10 && tools.output.hasPrefix("…"))
+    tools.receive(decode(#"{"type":"tool","id":"sync","action":"done","value":"ok"}"#))
+    precondition(!tools.exclusive && tools.running == nil && tools.output.hasSuffix("ok\n"))
+    tools.select("info")
+    precondition(tools.output.isEmpty && tools.values.isEmpty)
+    precondition(tools.request(peers: [], idle: false)?.options == [:])
+    tools.submitted()
+    tools.receive(decode(#"{"type":"tool","id":"info","action":"error","value":"busy"}"#))
+    precondition(tools.running == nil && tools.output.contains("busy"))
+    let command = limits(quotaMiB: "32", rateKiB: "0", streams: 0, eco: false, quic: ready.quic!, prehash: ready.prehash!)!
+    let settings = try JSONSerialization.jsonObject(with: command.line()) as! [String: Any]
+    precondition(settings["quic"] as? Bool == true && settings["prehash"] as? Bool == true)
+}
+try testTools()
+print("PASS: native tool schema, private IPv4, pin, idle checks, bounded output and transport settings")
+
+func testToolsProtocol() throws {
+    precondition(!decode(#"{"type":"ready","quicAvailable":false,"quic":true}"#).allowsQUIC)
+    precondition(!decode(#"{"type":"ready","quicAvailable":true,"ip":"192.168.1.1"}"#).allowsQUIC)
+    precondition(decode(#"{"type":"ready","quicAvailable":true,"ip":"auto:192.168.1.1"}"#).allowsQUIC)
+    precondition(decode(#"{"type":"ready","ip":""}"#).allowsQUIC)
+    let ready = decode(#"""
+    {"type":"ready","tools":[
+      {"id":"relay-receive","group":"Offline relay","groupRu":"Ретранслятор",
+       "title":"Receive encrypted file","ru":"Получить с сервера","help":"Verify","helpRu":"Проверьте",
+       "fields":[{"key":"url","type":"text","label":"Origin","ru":"Адрес"},
+                 {"key":"token","type":"file","label":"Token","ru":"Токен"},
+                 {"key":"identity","type":"file","label":"Identity","ru":"Ключ"},
+                 {"key":"id","type":"text","label":"Object ID","ru":"ID"},
+                 {"key":"sha256","type":"text","label":"Expected SHA-256","ru":"SHA-256 от отправителя"},
+                 {"key":"folder","type":"folder","label":"Private folder","ru":"Личная папка"},
+                 {"key":"name","type":"text","label":"New filename","ru":"Имя"},
+                 {"key":"limit","type":"number","label":"Limit","ru":"Лимит","default":"1024"}],
+        "confirm":true,"exclusive":false}]}
+    """#)
+    var tools = Tools()
+    tools.catalog = ready.tools!
+    tools.select("relay-receive")
+    precondition(tools.selected?.inputs.count == 8)
+    tools.values.merge(["url":"https://example.org/", "token":"/private/token", "identity":"/private/key",
+                        "sha256":String(repeating:"aB",count:32), "id":"abc", "folder":"/private/inbox", "name":"pic.png"]) { _, new in new }
+    let valid = tools.values
+    for (field, invalid) in [("limit","0"),("limit","1048577"),("id"," "),("id",String(repeating:"я", count:2049)),
+                             ("sha256",""),("sha256","ab"),("sha256",String(repeating:"g",count:64)),
+                             ("name","../file"),("name","file."),("url","https://user@example.org"),
+                             ("url","http://example.org"),("url","https://example.org/path")] {
+        tools.values[field] = invalid
+        precondition(tools.request(peers: [], idle: true) == nil)
+        tools.values = valid
+    }
+    let cmd = tools.request(peers: [], idle: true)!
+    precondition(cmd.fp == nil && cmd.options == valid)
+    let original = Language.current
+    defer { Language.current = original }
+    for language in [Language.ru, .en, .system] {
+        Language.current = language
+        let request = tools.request(peers: [], idle: true)!
+        let payload = try JSONSerialization.jsonObject(with: request.line()) as! [String:Any]
+        precondition(payload["lang"] as? String == Language.effective.rawValue)
+        precondition(request.lang == "en" || request.lang == "ru")
+        precondition(payload["options"] as? [String:String] == valid)
+    }
+    precondition(Command("tool-cancel").lang == nil)
+    tools.submitted()
+    tools.cancelRequested()
+    tools.receive(decode(#"{"type":"tool","id":"relay-receive","action":"started","value":""}"#))
+    precondition(tools.stopping && tools.running != nil)
+    tools.receive(decode(#"{"type":"tool","id":"relay-receive","action":"error","value":"context canceled"}"#))
+    precondition(!tools.stopping && tools.running == nil && tools.status?.en == "Stopped")
+    tools.submitted()
+    let prefix = String(repeating: "A", count: 32768)
+    tools.receive(decode(#"{"type":"tool","id":"relay-receive","action":"output","value":"\#(prefix)"}"#))
+    tools.receive(decode(#"{"type":"tool","id":"relay-receive","action":"output","value":"конец\n"}"#))
+    precondition(tools.output == prefix + "конец\n")
+    tools.cancelRequested()
+    tools.receive(decode(#"{"type":"tool","id":"relay-receive","action":"error","value":"busy"}"#))
+    precondition(tools.running == nil && !tools.stopping && tools.status?.en == "Failed" && tools.output.hasSuffix("busy\n"))
+}
+try testToolsProtocol()
+print("PASS: 8 relay fields, EN/RU tool commands, cancellation, output fragments and QUIC availability")
+
+func testGuestQR() {
+    var tools = Tools()
+    tools.catalog = decode(#"{"type":"ready","tools":[{"id":"guest","group":"Nearby","groupRu":"Рядом","title":"Guest","ru":"Гость","help":"Verify","helpRu":"Проверьте","fields":[]}]}"#).tools!
+    tools.select("guest")
+    let qr = decode(#"{"type":"tool","id":"guest","action":"output","value":"","qr":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}"#)
+    let link = decode(#"{"type":"tool","id":"guest","action":"output","value":"https://example.org/#secret"}"#)
+    for action in ["done", "error", "cancel"] {
+        tools.submitted()
+        tools.receive(qr)
+        tools.receive(link)
+        precondition(tools.guestQR == Data(base64Encoded: qr.qr!) && tools.output.contains("#secret"))
+        if action == "cancel" {
+            tools.cancelRequested()
+            tools.receive(qr)
+            tools.receive(link)
+            precondition(tools.guestQR == nil && tools.output.isEmpty)
+            tools.receive(decode(#"{"type":"tool","id":"guest","action":"error","value":"context canceled"}"#))
+        } else {
+            tools.receive(decode(#"{"type":"tool","id":"guest","action":"\#(action)","value":"https://example.org/#secret"}"#))
+        }
+        tools.receive(qr)
+        precondition(tools.guestQR == nil && tools.output.isEmpty && tools.running == nil)
+    }
+    tools.select("")
+    precondition(tools.guestQR == nil && tools.output.isEmpty)
+}
+testGuestQR()
+print("PASS: transient guest QR, cancellation and URL cleanup")

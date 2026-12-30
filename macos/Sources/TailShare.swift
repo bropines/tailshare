@@ -30,10 +30,10 @@ struct TailShareApp: App {
             CommandMenu(LocalizedStringKey(L("Transfer", "Обмен"))) {
                 Button(L("Send Files…", "Отправить файлы…")) { model.chooseFiles(folder: false) }
                     .keyboardShortcut("o")
-                    .disabled(model.selected == nil || model.finderSelection != nil)
+                    .disabled(model.tools.exclusive || model.selected == nil || model.finderSelection != nil)
                 Button(L("Send Folder…", "Отправить папку…")) { model.chooseFiles(folder: true) }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
-                    .disabled(model.selected == nil || model.finderSelection != nil)
+                    .disabled(model.tools.exclusive || model.selected == nil || model.finderSelection != nil)
                 Divider()
                 Button(L("Inbox", "Входящие")) { model.page = .inbox }.keyboardShortcut("i")
                 Button(L("Pairing", "Сопряжение")) { model.page = .pair }.keyboardShortcut("k")
@@ -50,7 +50,7 @@ struct TailShareApp: App {
         MenuBarExtra(isInserted: $showMenuBarExtra) {
             Text("TailShare · " + menuStatus.title)
             Divider()
-            ForEach(Page.allCases.filter { $0 != .drive || model.driveEnabled }, id: \.self) { page in
+            ForEach(model.pages, id: \.self) { page in
                 Button {
                     FinderDelegate.showWindow()
                     if NSApp.modalWindow == nil { model.page = page }
@@ -104,7 +104,7 @@ struct MainPane: View {
     var body: some View {
         NavigationSplitView {
             List(selection: $model.page) {
-                ForEach(Page.allCases.filter { $0 != .drive || model.driveEnabled }, id: \.self) { page in
+                ForEach(model.pages, id: \.self) { page in
                     Label(page.title, systemImage: page.icon)
                         .badge(page == .inbox ? model.inbox.awaitingConsent : 0)
                         .tag(page)
@@ -133,13 +133,17 @@ struct MainPane: View {
         } detail: {
             VStack(spacing: 0) {
                 switch model.page ?? .send {
-                case .send: SendPane(model: model)
-                case .inbox: InboxPane(model: model)
-                case .pair: PairPane(model: model)
-                case .drive: DrivePane(model: model)
-                case .network: NetworkPane(model: model)
+                case .send: SendPane(model: model).disabled(model.tools.exclusive)
+                case .inbox: InboxPane(model: model).disabled(model.tools.exclusive)
+                case .pair: PairPane(model: model).disabled(model.tools.running != nil)
+                case .drive: DrivePane(model: model).disabled(model.tools.exclusive)
+                case .tools: ToolsPane(model: model)
+                case .network: NetworkPane(model: model).disabled(model.tools.running != nil)
                 }
                 Divider()
+                if model.tools.running != nil && model.page != .tools {
+                    Button(L("Return to running tool", "К выполняемой операции")) { model.page = .tools }.padding(6)
+                }
                 HStack(spacing: 10) {
                     Image(systemName: model.failed ? "exclamationmark.triangle.fill" : "info.circle")
                         .foregroundStyle(model.failed ? Color.orange : Color.secondary)
@@ -474,6 +478,15 @@ struct SendPane: View {
     }
 }
 
+struct QRView: View {
+    let image: NSImage
+    let label: String
+    var body: some View {
+        Image(nsImage: image).interpolation(.none).resizable()
+            .frame(width: 180, height: 180).accessibilityLabel(label)
+    }
+}
+
 struct PairPane: View {
     @ObservedObject var model: Model
     var body: some View {
@@ -481,8 +494,7 @@ struct PairPane: View {
             Section(L("This Mac", "Этот Mac")) {
                 HStack(spacing: 18) {
                     if let image = model.qr {
-                        Image(nsImage: image).interpolation(.none).resizable()
-                            .frame(width: 180, height: 180).accessibilityLabel(L("QR code for this Mac", "QR-код этого Mac"))
+                        QRView(image: image, label: L("QR code for this Mac", "QR-код этого Mac"))
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Text(model.node).font(.headline).textSelection(.enabled)
@@ -559,6 +571,12 @@ struct NetworkPane: View {
                 if model.ips.isEmpty { Text(L("No private IPv4 addresses available.", "Нет доступных частных адресов IPv4.")).foregroundStyle(.secondary) }
                 Button(L("Refresh Addresses", "Обновить адреса")) { model.send(Command("interfaces")) }
             }
+            Section(L("Tools", "Инструменты")) {
+                Toggle(L("Show Tools", "Показывать инструменты"), isOn: $model.toolsEnabled)
+                Text(L("Run operations supplied by the bundled helper. Review their settings before starting.",
+                       "Запускайте операции встроенного клиента. Перед запуском проверьте параметры."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Drive") {
                 Toggle(L("Show Drive", "Показывать Drive"), isOn: $model.driveEnabled).disabled(!model.drive.idle)
                 Text(model.drive.idle
@@ -575,6 +593,9 @@ struct NetworkPane: View {
                     Text(L("Streams", "Потоки") + " · " + (model.streams == 0 ? L("Automatic", "Авто") : String(model.streams)))
                 }
                 Toggle(L("Block compression (enable on both devices)", "Сжатие блоков (включите на обоих устройствах)"), isOn: $model.compression).disabled(model.eco)
+                Toggle(L("Try QUIC over Tailscale", "Использовать QUIC в Tailscale"), isOn: $model.quic)
+                    .disabled(!model.allowsQUIC)
+                Toggle(L("Calculate SHA-256 before sending", "Вычислять SHA-256 перед отправкой"), isOn: $model.prehash)
                 Toggle(L("Low power mode", "Режим энергосбережения"), isOn: $model.eco)
                 Text(L("Use up to two streams and disable compression.", "До двух потоков без сжатия."))
                     .font(.caption).foregroundStyle(.secondary)

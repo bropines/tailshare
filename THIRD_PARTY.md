@@ -20,4 +20,4 @@ From a clean checkout with Go, Cargo, the Windows GNU target and dependencies av
 
 For each release include the full applicable texts, copyright lines, required NOTICE files, font and generated-data notices, and third-party modifications. Keep corresponding dependency source available with the release where required. Preserve the archive when redistributing a client. A release manifest records checksums, not permission to use a component.
 
-The separate Linux tools have independent Go modules. See [FUSE notices](fuse/NOTICE) and [relay notices](relay/NOTICE). Neither tool is linked into the desktop or SDK binaries.
+The separate Linux tools have independent Go modules. See [FUSE notices](fuse/NOTICE) and [relay notices](relay/NOTICE). The desktop application links the local AGPL relay client package and includes its external dependencies in the Go inventory and notices archive. The SDK remains independent of both tools.

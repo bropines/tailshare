@@ -21,6 +21,14 @@ Keep `tailshare`, `tailshare.py`, `tailshare_i18n.py`, `file_manager.py` and bot
 
 TailShare follows the GNOME color scheme. On supported versions of libadwaita, the system accent highlights actions, the selected network and progress indicators. The button on the right of the header shows connection status and opens **Network**. If the recipient is untrusted, **Transfer** offers to pair the devices.
 
+## Tools and transfer settings
+
+Open **Network → Tools** to choose a tool. Select a paired device explicitly, even when it is offline. Review the paths and device fingerprint before confirming. Some tools pause receiving while they run. Finish transfers, answer pending requests and stop Drive shares and mounts first. **Stop** requests cancellation. You can select and copy the last 65,536 characters of output. The window clears the output when you change tools, close it or switch profiles.
+
+For a one-time guest download, show the QR code only to the intended recipient. Compare the full SHA-256 certificate fingerprint in the receiving browser before accepting. Never install the certificate. The QR code and URL disappear when you stop sharing or the session ends.
+
+Under **Network → Profile limits**, QUIC is available with Tailscale, including automatic LAN selection. Calculating SHA-256 before sending adds a full read of the file. Both switches default to off.
+
 ## Language
 
 Open **Network → Language** (**Сеть → Язык** in Russian). The default **System** option uses Russian for a Russian locale and English otherwise. Select **English** or **Русский** to override it.

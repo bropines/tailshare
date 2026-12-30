@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
+
 	"errors"
 	"flag"
 	"fmt"
@@ -18,7 +18,7 @@ import (
 	"github.com/bropines/tailshare"
 )
 
-func syncCommand(ctx context.Context, api localAPI, args []string, out io.Writer) error {
+func syncCommand(ctx context.Context, api localAPI, args []string, out, diag io.Writer) error {
 	fs := flag.NewFlagSet("sync "+args[0], flag.ContinueOnError)
 	var conditions syncConditions
 	if args[0] == "exchange" {
@@ -73,7 +73,7 @@ func syncCommand(ctx context.Context, api localAPI, args []string, out io.Writer
 		if err := applySync(ctx, j, dir, current, next, map[string]string{v.File.SHA: filepath.Join(dir, v.ID+".blob")}, v.File.Bytes); err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(v)
+		return operationResult(out, v)
 	}
 	ctx, unwatch, err := conditions.watch(ctx)
 	if err != nil {
@@ -123,7 +123,7 @@ func syncCommand(ctx context.Context, api localAPI, args []string, out io.Writer
 	state := filepath.Join(dir, fmt.Sprintf("%x.index", key))
 	return exchangeSync(ctx, cfg, func(cfg tailshare.Config) (net.Listener, *tailshare.Engine, error) {
 		return listenAndOpen(n, nil, net.Listen, cfg)
-	}, j, dir, state, share, listen, del, limit, out)
+	}, j, dir, state, share, listen, del, limit, out, diag)
 }
 
 type syncSession struct {
@@ -179,7 +179,7 @@ func (s *syncSession) receive(kind, name string, limit int64) (tailshare.Event, 
 	}
 }
 
-func exchangeSync(ctx context.Context, cfg tailshare.Config, open func(tailshare.Config) (net.Listener, *tailshare.Engine, error), j job, dir, state, share string, listen, del bool, limit int64, out io.Writer) error {
+func exchangeSync(ctx context.Context, cfg tailshare.Config, open func(tailshare.Config) (net.Listener, *tailshare.Engine, error), j job, dir, state, share string, listen, del bool, limit int64, out, diag io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	mine, err := scanSync(ctx, j, dir)
@@ -227,7 +227,9 @@ func exchangeSync(ctx context.Context, cfg tailshare.Config, open func(tailshare
 	s.engine = e
 	go func() { _ = e.Serve(l); cancel() }()
 	if listen {
-		fmt.Fprintln(os.Stderr, "TailShare: listening")
+		if _, err := fmt.Fprintln(diag, "TailShare: listening / Готово к приёму"); err != nil {
+			return err
+		}
 	}
 	var remote syncManifest
 	const fileName = "tailshare-sync-v1.json"
@@ -338,7 +340,7 @@ func exchangeSync(ctx context.Context, cfg tailshare.Config, open func(tailshare
 	if err := writeSyncIndex(state, actual); err != nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(uiMsg{"type": "synced", "peer": j.id, "files": len(actual), "sent": sent, "received": received, "conflicts": p.Conflicts})
+	return operationResult(out, uiMsg{"type": "synced", "peer": j.id, "files": len(actual), "sent": sent, "received": received, "conflicts": p.Conflicts})
 }
 
 // SendBatch may reopen each item repeatedly. Snapshot only missing blobs in

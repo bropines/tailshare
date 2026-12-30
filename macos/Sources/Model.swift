@@ -4,10 +4,11 @@ import UniformTypeIdentifiers
 import ImageIO
 
 enum Page: Hashable, CaseIterable {
-    case send, inbox, drive, pair, network
+    case send, inbox, drive, tools, pair, network
 
     var title: String {
         switch self {
+        case .tools: return L("Tools", "Инструменты")
         case .drive: return "Drive"
         case .send: return L("Send", "Отправить")
         case .inbox: return L("Inbox", "Входящие")
@@ -18,6 +19,7 @@ enum Page: Hashable, CaseIterable {
 
     var icon: String {
         switch self {
+        case .tools: return "wrench.and.screwdriver"
         case .drive: return "externaldrive"
         case .send: return "paperplane"
         case .inbox: return "tray"
@@ -63,6 +65,57 @@ final class Model: ObservableObject {
     @Published var streams = 0
     @Published var eco = false
     @Published var compression = false
+    @Published var quic = false
+    @Published var prehash = false
+    @Published var tools = Tools()
+    @Published var toolsEnabled = UserDefaults.standard.bool(forKey: "TailShare.ShowTools") {
+        didSet {
+            UserDefaults.standard.set(toolsEnabled, forKey: "TailShare.ShowTools")
+            if !toolsEnabled { tools.select("") }
+        }
+    }
+    var pages: [Page] { Page.allCases.filter { ($0 != .drive || driveEnabled) && ($0 != .tools || toolsEnabled) } }
+    @Published private(set) var allowsQUIC = false
+    var toolsIdle: Bool { inbox.pending.isEmpty && inbox.outgoing.isEmpty && drive.idle }
+    var toolRequest: Command? {
+        guard connected, toolsEnabled else { return nil }
+        return tools.request(peers: peers, idle: toolsIdle)
+    }
+
+    func cancelTool() {
+        guard tools.running != nil, !tools.stopping, send(Command("tool-cancel")) else { return }
+        tools.cancelRequested()
+    }
+
+    func runTool() {
+        guard let command = toolRequest, let spec = tools.selected else { return }
+        let current = session
+        if spec.confirm == true || spec.exclusive == true || command.fp != nil {
+            var review = [spec.explanation]
+            if spec.exclusive == true { review.append(spec.warning) }
+            for field in spec.inputs {
+                review.append(field.title + " · " + (command.options?[field.key] ?? ""))
+            }
+            if let fp = command.fp { review.append("SHA-256 · " + fp) }
+            guard confirm(spec.name, review.joined(separator: "\n\n"), L("Run", "Запустить")) else { return }
+        }
+        guard current == session, let checked = toolRequest, command.fp == checked.fp,
+              command.value == checked.value, command.options == checked.options, send(command) else { return }
+        tools.submitted()
+    }
+
+    func pickToolPath(_ field: ToolField) {
+        let current = session
+        let tool = tools.chosen
+        let panel = NSOpenPanel()
+        panel.title = field.title
+        panel.canChooseDirectories = field.type == "folder"
+        panel.canChooseFiles = field.type == "file"
+        panel.resolvesAliases = false
+        guard panel.runModal() == .OK, let url = panel.url, current == session,
+              tools.chosen == tool, tools.running == nil else { return }
+        tools.values[field.key] = url.path
+    }
     @Published var driveEnabled = UserDefaults.standard.bool(forKey: "TailShare.ShowDrive") {
         didSet {
             UserDefaults.standard.set(driveEnabled, forKey: "TailShare.ShowDrive")
@@ -83,6 +136,7 @@ final class Model: ObservableObject {
     var selected: Peer? { peers.first { $0.id == recipient && $0.usable } }
 
     func close() {
+        tools = Tools()
         generation = UUID()
         client?.stop()
         client = nil
@@ -94,6 +148,7 @@ final class Model: ObservableObject {
 
     @discardableResult
     func send(_ command: Command) -> Bool {
+        if tools.exclusive && command.cmd != "tool-cancel" { return false }
         guard client?.send(command) == true else {
             note = Notice("Couldn’t queue the command. Check the data size and connection.", "Не удалось поставить команду в очередь. Проверьте размер данных и подключение.")
             failed = true
@@ -181,6 +236,10 @@ final class Model: ObservableObject {
     }
 
     private func clearSession() {
+        tools = Tools()
+        allowsQUIC = false
+        quic = false
+        prehash = false
         submissions.reset()
         refreshShared()
         session = UUID()
@@ -261,6 +320,7 @@ final class Model: ObservableObject {
             inbox.update(event)
             failed = !(event.message ?? "").isEmpty
             note = failed ? event.notice : Notice("Delivered", "Доставлено")
+        case "tool": tools.receive(event)
         case "drive":
             drive.receive(event)
             if drive.needsUnmount { driveSend(Command("drive-unmount")) }
@@ -276,6 +336,10 @@ final class Model: ObservableObject {
             streams = event.streams ?? 0
             eco = event.eco ?? false
             compression = event.compression ?? false
+            tools.catalog = event.tools ?? []
+            allowsQUIC = event.allowsQUIC
+            quic = allowsQUIC && event.quic == true
+            prehash = event.prehash ?? false
             ram = String(event.ram ?? 0)
             disk = String(event.disk ?? 0)
             pinEnabled = (event.disk ?? 0) > 0
@@ -442,7 +506,7 @@ final class Model: ObservableObject {
 
     func applyLimits() {
         guard let command = limits(quotaMiB: quotaMiB, rateKiB: rateKiB, streams: streams, eco: eco, compression: compression,
-                                   ram: ram, disk: disk, prefetch: prefetch) else {
+                                   quic: allowsQUIC && quic, prehash: prehash, ram: ram, disk: disk, prefetch: prefetch) else {
             note = Notice("Inbox 1–8,388,608 MiB. Upload 64–1,073,741,824 KiB/s or 0. RAM 0–512 MiB. Disk 0–65,536 MiB.", "Квота 1–8 388 608 МиБ. Скорость 64–1 073 741 824 КиБ/с или 0. ОЗУ 0–512 МиБ. Диск 0–65 536 МиБ.")
             failed = true
             return

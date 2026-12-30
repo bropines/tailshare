@@ -159,11 +159,14 @@ func runGuest(ctx context.Context, args []string) error {
 			return errors.New("guest sharing cancelled")
 		}
 	}
-	cert, err := guestCertificate(args[0])
+	return guestServe(ctx, args[0], adapter, f, info, os.Stdout, false)
+}
+func guestServe(ctx context.Context, ip string, adapter *lan.Adapter, f *os.File, info os.FileInfo, out io.Writer, gui bool) error {
+	cert, err := guestCertificate(ip)
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp4", net.JoinHostPort(args[0], "0"))
+	listener, err := net.Listen("tcp4", net.JoinHostPort(ip, "0"))
 	if err != nil {
 		return err
 	}
@@ -184,7 +187,24 @@ func runGuest(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Guest HTTPS %s (5 minutes to start, Ctrl+C to stop)\nBefore accepting the self-signed certificate, compare the browser's full SHA-256 certificate fingerprint with this terminal. Stop if unavailable or different. Never install the certificate.\nSHA-256 %X\nKeep this QR code private (dark terminal):\n%s", url, sha256.Sum256(cert.Certificate[0]), code.ToSmallString(false))
+	if gui {
+		if w, ok := out.(*toolWriter); ok {
+			png, err := code.PNG(320)
+			if err != nil {
+				return err
+			}
+			select {
+			case w.events <- uiMsg{"type": "tool", "id": "guest", "action": "output", "value": "", "qr": base64.StdEncoding.EncodeToString(png)}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if _, err = fmt.Fprintf(out, "Guest HTTPS (5 min)\nSHA-256 %X\n%s\n", sha256.Sum256(cert.Certificate[0]), url+"#"+share.token); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintf(out, "Guest HTTPS %s (5 minutes to start, Ctrl+C to stop)\nBefore accepting the self-signed certificate, compare the browser's full SHA-256 certificate fingerprint with this terminal. Stop if unavailable or different. Never install the certificate.\nSHA-256 %X\nKeep this QR code private (dark terminal):\n%s", url, sha256.Sum256(cert.Certificate[0]), code.ToSmallString(false))
+	}
 	srv := &http.Server{
 		Handler:        share,
 		ReadTimeout:    10 * time.Second,

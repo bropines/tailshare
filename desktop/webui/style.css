@@ -33,3 +33,8 @@ footer a { color: inherit; }
 #files bdi{flex:1 1 200px}
 #files button{font-size:14px;padding:6px 10px}
 #preview canvas{display:block;max-width:100%;height:auto;margin-top:8px}
+#diagnostics{margin-top:12px}
+#diagnostics .buttons{justify-content:flex-start}
+#result dl{display:grid;grid-template-columns:1fr auto;gap:6px;max-width:420px}
+#result dd{font-weight:600}
+#result{margin:14px 0}

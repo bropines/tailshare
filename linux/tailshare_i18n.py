@@ -84,6 +84,26 @@ def size_text(n):
 
 
 RU = {
+    "One-time guest download QR code": "QR-код для разового скачивания",
+    "Tools": "Инструменты",
+    "Tool": "Инструмент",
+    "Receiving will pause. Finish transfers, resolve requests and stop Drive activity first.":
+        "Приём временно остановится. Сначала завершите передачи, ответьте на запросы и остановите работу Drive.",
+    "Run": "Запустить",
+    "Stop": "Остановить",
+    " (optional)": " (необязательно)",
+    "Choose…": "Выбрать…",
+    "Private IPv4 address": "Частный адрес IPv4",
+    "Check {field}": "Проверьте поле «{field}»",
+    "Starting…": "Запуск…",
+    "Stopping…": "Остановка…",
+    "Running…": "Выполняется…",
+    "Failed": "Ошибка",
+    "Finished": "Завершено",
+    "QUIC transport": "Передача по QUIC",
+    "Requires Tailscale.": "Требуется Tailscale.",
+    "Calculate SHA-256 before sending": "Вычислять SHA-256 до отправки",
+    "Reads the entire file before starting the transfer.": "Файл будет полностью прочитан до начала передачи.",
     "Remove this offline copy?": "Удалить эту локальную копию?",
     "The original on the other device will stay intact.": "Оригинал на другом устройстве сохранится.",
     "Remove copy": "Удалить копию",

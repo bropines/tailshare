@@ -94,6 +94,9 @@ func (q *outbox) save() error {
 }
 
 func runOutbox(ctx context.Context, args []string) error {
+	return outboxCLI(ctx, &local.Client{}, args, os.Stdout)
+}
+func outboxCLI(ctx context.Context, api localAPI, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errUsage
 	}
@@ -105,7 +108,7 @@ func runOutbox(ctx context.Context, args []string) error {
 		n.profile = args[1]
 		args = args[2:]
 	} else {
-		api := &local.Client{}
+
 		init, cancel := context.WithTimeout(ctx, 5*time.Second)
 		st, err := api.Status(init)
 		cancel()
@@ -138,7 +141,7 @@ func runOutbox(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(q)
+	return operationResult(out, q)
 }
 
 func (q *outbox) edit(ctx context.Context, args []string) error {

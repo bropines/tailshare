@@ -56,6 +56,7 @@ func TestSyncExchange(t *testing.T) {
 			}
 			defer ln[i].Close()
 		}
+		var diag [2]bytes.Buffer
 		done := make(chan error, 2)
 		for i, j := range jobs {
 			tmp, err := os.MkdirTemp(dirs[i], "rcv")
@@ -69,7 +70,7 @@ func TestSyncExchange(t *testing.T) {
 				done <- exchangeSync(ctx, cfg, func(c tailshare.Config) (net.Listener, *tailshare.Engine, error) {
 					e, err := tailshare.New(c)
 					return ln[i], e, err
-				}, j, dirs[i], filepath.Join(dirs[i], "base"), "docs", i == 0, del, 1<<20, io.Discard)
+				}, j, dirs[i], filepath.Join(dirs[i], "base"), "docs", i == 0, del, 1<<20, io.Discard, &diag[i])
 			}()
 		}
 		for range jobs {
@@ -77,6 +78,9 @@ func TestSyncExchange(t *testing.T) {
 				t.Error(err)
 				cancel()
 			}
+		}
+		if !strings.Contains(diag[0].String(), "listening") || diag[1].Len() != 0 {
+			t.Error("wrong listening notification")
 		}
 		if t.Failed() {
 			t.FailNow()
@@ -133,7 +137,7 @@ func TestSyncExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 	var history bytes.Buffer
-	if err := syncCommand(t.Context(), nil, []string{"history", jobs[0].value}, &history); err != nil {
+	if err := syncCommand(t.Context(), nil, []string{"history", jobs[0].value}, &history, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	versions := map[string]string{}
@@ -148,7 +152,7 @@ func TestSyncExchange(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"trash", "version"} {
-		if err := syncCommand(t.Context(), nil, []string{"restore", "--version", versions[kind], jobs[0].value}, io.Discard); err != nil {
+		if err := syncCommand(t.Context(), nil, []string{"restore", "--version", versions[kind], jobs[0].value}, io.Discard, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		if kind == "trash" {

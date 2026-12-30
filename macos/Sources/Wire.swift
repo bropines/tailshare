@@ -25,6 +25,7 @@ struct FileItem: Decodable, Identifiable {
 }
 
 struct Message: Decodable {
+    var tools: [ToolSpec]?
     var items: [FileItem]? = nil
     let type: String
     var action: String?
@@ -38,13 +39,18 @@ struct Message: Decodable {
     var streams: Int?
     var eco: Bool?
     var compression: Bool?
+    var quic, prehash, quicAvailable: Bool?
+    var allowsQUIC: Bool {
+        let route = ip ?? ""
+        return quicAvailable != false && (route.isEmpty || route.hasPrefix("auto:"))
+    }
     var outgoing: Bool?
     var node: String?
     var request: UUID?
 
     enum CodingKeys: String, CodingKey {
         case items, type, ips, auto, route, peers, id, peer, kind, value, name, fp, ip, qr, message, messageEn, total, done, outgoing, count, speed, eta, quota, rate
-        case request, streams, eco, compression, action, ram, disk, prefetch
+        case tools, quic, quicAvailable, prehash, request, streams, eco, compression, action, ram, disk, prefetch
         case node = "self"
     }
 
@@ -146,6 +152,8 @@ struct DraftPart: Encodable, Equatable {
 
 struct Command: Encodable {
     let cmd: String
+    var lang: String?
+    var options: [String: String]?
     var accepted: Bool?
     var id, fp, ip, value: String?
     var request: UUID?
@@ -157,6 +165,7 @@ struct Command: Encodable {
     var streams: Int?
     var eco: Bool?
     var compression: Bool?
+    var quic, prehash: Bool?
     var outgoing: Bool?
     init(_ cmd: String, id: String? = nil, fp: String? = nil, ip: String? = nil, value: String? = nil,
          paths: [String]? = nil, parts: [DraftPart]? = nil, quota: Int64? = nil, rate: Int64? = nil, outgoing: Bool? = nil, accepted: Bool? = nil) {
@@ -198,7 +207,7 @@ func linkURL(_ value: String) -> URL? {
 }
 
 func limits(quotaMiB: String, rateKiB: String, streams: Int, eco: Bool, compression: Bool = false,
-            ram: String = "0", disk: String = "0", prefetch: Bool = false) -> Command? {
+            quic: Bool = false, prehash: Bool = false, ram: String = "0", disk: String = "0", prefetch: Bool = false) -> Command? {
     guard let ram = Int(ram), (0...512).contains(ram), let disk = Int(disk), (0...65536).contains(disk),
           (0...32).contains(streams), let quota = Int64(quotaMiB), (1...(8 << 20)).contains(quota),
           let rate = Int64(rateKiB), rate == 0 || (64...(1 << 30)).contains(rate) else { return nil }
@@ -209,6 +218,8 @@ func limits(quotaMiB: String, rateKiB: String, streams: Int, eco: Bool, compress
     command.streams = streams
     command.eco = eco
     command.compression = compression
+    command.quic = quic
+    command.prehash = prehash
     return command
 }
 

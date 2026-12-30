@@ -242,7 +242,7 @@ func rulesCLI(ctx context.Context, api localAPI, args []string, out, diag io.Wri
 	}
 	switch args[0] {
 	case "create":
-		return json.NewEncoder(out).Encode(r)
+		return operationResult(out, r)
 	case "run":
 		r, ok := rs[args[1]]
 		if !ok {
@@ -256,6 +256,6 @@ func rulesCLI(ctx context.Context, api localAPI, args []string, out, diag io.Wri
 		defer cancel()
 		return oneShot(ctx, api, "receive", []string{"--accept", "--peer", r.Peer, "--kind", r.Kind, "--max-bytes", strconv.FormatInt(r.MaxBytes, 10), "--timeout", ttl.String()}, nil, out, diag)
 	default:
-		return json.NewEncoder(out).Encode(rs)
+		return operationResult(out, rs)
 	}
 }

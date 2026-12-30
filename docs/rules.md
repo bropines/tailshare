@@ -16,3 +16,9 @@ Copy the `id` from the create result. Keep the JSON private because it contains 
 - One use is the default. Set `--count 3` at creation to allow three uses, running the same ID separately for each. The maximum is 100. A matching offer spends a use immediately before acceptance, even if the transfer later fails. Unmatched offers spend nothing. The last use removes the rule.
 - The active Tailscale profile, local identity, peer ID and pinned key must match. A change of key requires a new rule. Expired entries remain visible until removed.
 - Removing a rule prevents a waiting listener from spending another use. Stop that listener with Ctrl+C to release the port. Removal cannot recall a use already spent or stop an accepted transfer. Inspect received files and partials separately.
+
+## Access control and JSON
+
+A desktop profile stores paired IDs and certificate fingerprints in `pins.json`. Its `rules/rules.json` is mutable state for the one-shot receiver. It contains counters and expiry timestamps. Manage it through Tools or `tailshare rules` so updates use the same lock as the receiver. The JSON from `tailshare rules list` is suitable for local inspection. It includes private profile metadata.
+
+Drive checks the peer ID and pinned certificate on every remote request. Publishing a folder grants temporary read access to that snapshot for the selected device. Receiving a file under a rule never grants Drive access. Neither file is a general policy for the browser, guest links or relay. There is no global `acl.json` in this build.

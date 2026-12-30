@@ -19,6 +19,7 @@ mod startup;
 mod style;
 #[cfg(windows)]
 mod toast;
+mod tools;
 #[cfg(windows)]
 fn portable() -> Option<&'static std::path::Path> {
     static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
@@ -210,6 +211,7 @@ struct App {
     selected: String,
     direct: direct::Direct,
     drive: drive::Drive,
+    tools: tools::Tools,
     peers: Vec<Value>,
     status: Status,
     error: bool,
@@ -259,6 +261,7 @@ impl App {
             selected: String::new(),
             direct: Default::default(),
             drive: drive::Drive::new(),
+            tools: Default::default(),
             peers: vec![],
             status,
             error: bridge.is_err(),
@@ -285,6 +288,13 @@ impl App {
         self.status = text
     }
     fn send(&mut self, m: Value) -> bool {
+        if self.tools.blocks(s(&m, "cmd")) {
+            self.warn(Status::new(
+                "Сначала остановите инструмент",
+                "Stop the tool first",
+            ));
+            return false;
+        }
         if let Some(b) = &self.bridge {
             match b.send(m) {
                 Ok(()) => return true,
@@ -296,6 +306,7 @@ impl App {
     fn reset(&mut self) {
         self.peers.clear();
         self.direct = Default::default();
+        self.tools = Default::default();
         self.drive.reset();
         self.selected.clear();
         self.me.clear();
@@ -382,7 +393,16 @@ impl App {
             "web" => self.web = yes(&v, "running"),
             "shell" => self.shell_request(ctx, &v),
             "drive" => self.drive.event(ctx, v),
+            "tool" => self.tools.event(ctx, &v),
             "ready" => {
+                self.tools = tools::Tools::new(v["tools"].take());
+                if self
+                    .confirm
+                    .as_ref()
+                    .is_some_and(|d| d.command["cmd"] == "tool")
+                {
+                    self.confirm = None;
+                }
                 self.drive.reset();
                 self.me = s(&v, "self").into();
                 self.network = if s(&v, "ip") == "auto:" {
@@ -563,6 +583,8 @@ impl App {
                 if self.send(d.command) {
                     self.pending = Some((id, self.draft.clone()));
                 }
+            } else if ok && d.command["cmd"] == "tool" {
+                self.run_tool(d.command);
             } else if ok && s(&d.command, "cmd").starts_with("drive-") {
                 self.drive_send(d.command);
             } else if ok {
@@ -592,6 +614,9 @@ impl App {
                     .inner_margin(Margin::symmetric(12, 14)),
             )
             .show(ctx, |ui| {
+                if self.tools.exclusive() {
+                    ui.disable();
+                }
                 ui.horizontal(|ui| {
                     ui.add_space(8.);
                     logo(ui);
@@ -1227,6 +1252,9 @@ impl eframe::App for App {
         }
         self.material.sync(ctx);
         self.sidebar(ctx);
+        if self.tools.exclusive() {
+            self.tab = tools::TAB;
+        }
         let c = palette(ctx);
         let title = [
             tr("Отправить", "Send"),
@@ -1234,6 +1262,7 @@ impl eframe::App for App {
             tr("Сопряжение", "Pairing"),
             tr("Настройки", "Settings"),
             "Drive",
+            tr("Инструменты", "Tools"),
         ][self.tab];
         #[cfg(windows)]
         chrome::header(
@@ -1279,7 +1308,7 @@ impl eframe::App for App {
                 if self.tab == 3 {
                     #[cfg(windows)]
                     card(ui).show(ui,|ui|{self.startup.settings(ui);self.quick_drop.settings(ui);});
-                    if cfg!(windows) { self.drive_settings(ui); }
+                    if cfg!(windows) { self.tools_settings(ui); self.drive_settings(ui); }
                     self.appearance.settings(ui);
                     self.material.settings(ui);
                     card(ui).show(ui, |ui| {
@@ -1309,6 +1338,7 @@ impl eframe::App for App {
                     }
                     2 => self.setup.pairing(ui),
                     drive::TAB => { self.drive_screen(ui); None }
+                    tools::TAB => { self.tools_screen(ui); None }
                     _ => self.setup.network(ui, self.drive.enabled),
                 };
                 if let Some(cmd) = cmd {

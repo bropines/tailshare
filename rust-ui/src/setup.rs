@@ -30,11 +30,15 @@ pub struct Setup {
     saved_eco: bool,
     compression: bool,
     saved_compression: bool,
+    quic_available: bool,
+    quic: bool,
+    prehash: bool,
+    saved_transport: (bool, bool),
     cache: Cache,
     saved_cache: Cache,
 }
 
-fn qr_texture(ctx: &egui::Context, encoded: &str) -> Option<egui::TextureHandle> {
+pub(super) fn qr_texture(ctx: &egui::Context, encoded: &str) -> Option<egui::TextureHandle> {
     // Only the backend's own fixed-size PNG goes through the renderer.
     if encoded.len() > 256 * 1024 {
         return None;
@@ -110,6 +114,10 @@ impl Setup {
                 self.saved_eco = self.eco;
                 self.compression = event["compression"] == true;
                 self.saved_compression = self.compression;
+                self.quic_available = self.tailscale() && event["quicAvailable"] != false;
+                self.quic = self.quic_available && event["quic"] == true;
+                self.prehash = event["prehash"] == true;
+                self.saved_transport = (self.quic, self.prehash);
                 self.cache = Cache {
                     ram: event["ram"].as_u64().unwrap_or_default(),
                     disk: event["disk"].as_u64().unwrap_or_default(),
@@ -360,6 +368,10 @@ impl Setup {
         ]
     }
 
+    fn tailscale(&self) -> bool {
+        self.ip.is_empty() || self.ip.starts_with("auto:")
+    }
+
     fn settings(&self) -> Option<Value> {
         let units = self.units();
         let parse = |i: usize| {
@@ -377,9 +389,11 @@ impl Setup {
         {
             return None;
         }
-        Some(
-            json!({"cmd":"settings","quota":quota,"rate":rate,"streams":streams,"eco":self.eco,"compression":self.compression, "ram": self.cache.ram, "disk": self.cache.disk, "prefetch": self.cache.prefetch}),
-        )
+        let mut settings = json!({"cmd":"settings","quota":quota,"rate":rate,"streams":streams,"eco":self.eco,"compression":self.compression,"quic":self.quic && self.tailscale(),"prehash":self.prehash, "ram": self.cache.ram, "disk": self.cache.disk, "prefetch": self.cache.prefetch});
+        if !self.quic_available {
+            settings.as_object_mut()?.remove("quic");
+        }
+        Some(settings)
     }
 
     pub fn disk_enabled(&self) -> bool {
@@ -494,6 +508,10 @@ impl Setup {
                         }
                     });
                 ui.add_enabled_ui(!self.eco,|ui|{ui.checkbox(&mut self.compression,tr("Сжатие блоков на обоих устройствах","Block compression (enable on both devices)"));});
+                if self.quic_available {
+                    ui.checkbox(&mut self.quic, tr("QUIC для Tailscale", "QUIC for Tailscale"));
+                }
+                ui.checkbox(&mut self.prehash, tr("Вычислять SHA-256 до отправки файла", "Calculate SHA-256 before sending a file"));
                 ui.checkbox(&mut self.eco, tr("Энергосбережение", "Eco mode"));
                 ui.colored_label(style::palette(ui.ctx()).muted, tr(
                     "До двух потоков, без дополнительного сжатия.",
@@ -525,7 +543,7 @@ impl Setup {
                 }
                 let [quota, rate, streams] = self.saved;
                 let changed = settings.as_ref().is_some_and(|s| {
-                    s["quota"] != quota || s["rate"] != rate || s["streams"] != streams || self.eco != self.saved_eco || self.compression != self.saved_compression || self.cache != self.saved_cache
+                    s["quota"] != quota || s["rate"] != rate || s["streams"] != streams || self.eco != self.saved_eco || self.compression != self.saved_compression || self.cache != self.saved_cache || self.saved_transport != (self.quic, self.prehash)
                 });
                 if ui
                     .add_enabled_ui(changed, |ui| style::primary(ui, tr("Сохранить лимиты","Save limits")))
@@ -645,6 +663,39 @@ mod tests {
     }
 
     #[test]
+    fn transport_options_are_profile_specific() {
+        let ctx = egui::Context::default();
+        let mut form = ready(&ctx);
+        for (ip, eligible) in [
+            ("", true),
+            ("auto:192.168.1.1", true),
+            ("192.168.1.1", false),
+        ] {
+            form.update(&ctx,&json!({"type":"ready","self":"this","quota":8388608,"ip":ip,"quic":true,"prehash":true}));
+            assert_eq!(form.quic_available, eligible);
+            assert_eq!(
+                form.settings().unwrap()["quic"].as_bool(),
+                eligible.then_some(true)
+            );
+            assert_eq!(form.settings().unwrap()["prehash"], true);
+        }
+    }
+
+    #[test]
+    fn quic_capability_is_optional() {
+        let ctx = egui::Context::default();
+        let mut form = ready(&ctx);
+        for available in [false, true] {
+            form.update(&ctx,&json!({"type":"ready","self":"this","quota":8388608,"ip":"","quic":true,"quicAvailable":available}));
+            assert_eq!(form.quic_available, available);
+            assert_eq!(
+                form.settings().unwrap()["quic"].as_bool(),
+                available.then_some(true)
+            );
+        }
+    }
+
+    #[test]
     fn drive_cache_defaults_and_roundtrip() {
         let ctx = egui::Context::default();
         let mut form = ready(&ctx);
@@ -671,7 +722,7 @@ mod tests {
         let mut form = ready(&ctx);
         assert_eq!(
             form.settings().unwrap(),
-            json!({"cmd":"settings","quota":8388609,"rate":65537,"streams":12,"eco":false,"compression":false,"ram":0,"disk":0,"prefetch":false})
+            json!({"cmd":"settings","quota":8388609,"rate":65537,"streams":12,"eco":false,"compression":false,"quic":false,"prehash":false,"ram":0,"disk":0,"prefetch":false})
         );
         form.update(
             &ctx,
@@ -681,7 +732,7 @@ mod tests {
         form.limits = ["8388608", "1073741824", "32"].map(str::to_string);
         assert_eq!(
             form.settings().unwrap(),
-            json!({"cmd":"settings","quota":8u64<<40,"rate":1u64<<40,"streams":32,"eco":false,"compression":false,"ram":0,"disk":0,"prefetch":false})
+            json!({"cmd":"settings","quota":8u64<<40,"rate":1u64<<40,"streams":32,"eco":false,"compression":false,"quic":false,"prehash":false,"ram":0,"disk":0,"prefetch":false})
         );
         for limits in [
             ["0", "0", "0"],

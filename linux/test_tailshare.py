@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tailshare_i18n import LANGUAGE
-from tailshare import Adw, Bridge, Gdk, Gio, GLib, Window, file_hint, link_scheme, title_of, progress_text
+from tailshare import Adw, Bridge, Gdk, Gio, GLib, Gtk, Window, file_hint, link_scheme, title_of, progress_text
 
 FP = "01" * 32
 PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -56,6 +56,197 @@ class AppTest(unittest.TestCase):
     def tearDown(self):
         self.w.close()
         self.pipe.close.assert_called_once()
+
+    def open_tool(self):
+        tool = dict(id="sync-exchange", group="Sync", groupRu="Синхронизация",
+                    title="Exchange", ru="Обмен", help="Help", helpRu="Справка",
+                    confirm=True, exclusive=True, fields=[
+                        dict(key="peer", type="peer", label="Recipient"),
+                        dict(key="folder", type="folder", label="Folder"),
+                        dict(key="n", type="number", label="Number", default="12"),
+                        dict(key="check", type="bool", label="Check", default="true"),
+                        dict(key="ip", type="ip", label="Address", optional=True),
+                        dict(key="name", type="text", label="Name", optional=True)])
+        self.w.event(dict(READY, tools=[tool, dict(id="other", title="Other", group="Sync", groupRu="Синхронизация")]))
+        self.w.event(dict(PEERS, peers=[dict(PEERS["peers"][0], online=False), PEERS["peers"][1]]))
+        self.w.open_tools.emit("activated")
+        self.pipe.post.reset_mock()
+        return self.w.tools
+
+    def test_tools_review(self):
+        t = self.open_tool()
+        self.assertEqual(t.help.get_label(), expected("Help", "Справка"))
+        self.assertEqual(t.devices, [("nOne", FP)])
+        self.assertTrue(t.warning.get_visible())
+        t.peer.set_selected(1)
+        t.inputs[1][1].set_text("/tmp/test")
+        with patch.object(self.w, "confirm") as ask:
+            self.w.pending["request"] = {}
+            t.submit()
+            self.w.pending.clear()
+            for ip in ("127.0.0.1", "8.8.8.8"):
+                t.inputs[4][1].set_text(ip)
+                t.submit()
+            t.inputs[4][1].set_text("10.0.0.1")
+            t.inputs[2][1].set_text("1.2")
+            t.submit()
+            ask.assert_not_called()
+            t.inputs[2][1].set_text("12")
+            t.submit()
+            self.pipe.post.assert_not_called()
+            self.assertIn("/tmp/test", ask.call_args.kwargs["preview"])
+            self.w.event(dict(PEERS, peers=[dict(PEERS["peers"][0], fp="ab"*32)]))
+            ask.call_args.args[3]()
+            self.pipe.post.assert_not_called()
+            self.assertEqual(t.peer.get_selected(), 0)
+            t.peer.set_selected(1)
+            t.submit()
+            ask.call_args.args[3]()
+            self.pipe.post.assert_called_once_with("tool", lang=LANGUAGE, value="sync-exchange", fp="ab"*32, accepted=True,
+                options=dict(peer="nOne", folder="/tmp/test", n="12", check="true", ip="10.0.0.1", name=""))
+        self.w.event(dict(type="tool", id=t.running, action="error", value="<error>"))
+        self.assertFalse(t.running)
+        t.dialog.force_close()
+
+    def test_relay_receive_review_and_language(self):
+        fields = [dict(key=k, type=t, label=k, ru=k, default="1024" if k == "limit" else "")
+                  for k, t in (("url", "text"), ("token", "file"), ("identity", "file"), ("id", "text"),
+                               ("sha256", "text"), ("folder", "folder"), ("name", "text"), ("limit", "number"))]
+        tool = dict(id="relay-receive", group="Offline relay", groupRu="Ретранслятор",
+                    title="Receive encrypted file", ru="Получить с сервера", confirm=True, fields=fields)
+        self.w.event(dict(READY, tools=[tool]))
+        self.w.open_tools.emit("activated")
+        t = self.w.tools
+        spin()
+        self.assertEqual(len(t.inputs), 8)
+        options = dict(url="https://relay.example", token="/tmp/token", identity="/tmp/recipient.key",
+                       id="ef"*16, sha256="ab"*32, folder="/tmp/inbox", name="файл.txt", limit="1024")
+        for field, widget in t.inputs:
+            if field["key"] != "limit":
+                widget.set_text(options[field["key"]])
+        self.pipe.post.reset_mock()
+        with patch.object(self.w, "confirm") as ask:
+            t.run.emit("clicked")
+            self.pipe.post.assert_not_called()
+            for value in options.values():
+                self.assertIn(value, ask.call_args.kwargs["preview"])
+            ask.call_args.args[3]()
+            self.pipe.post.assert_called_once_with("tool", lang=LANGUAGE, value="relay-receive",
+                                                   fp="", accepted=True, options=options)
+        self.w.event(dict(type="tool", id=t.running, action="done"))
+        t.dialog.force_close()
+
+    def test_tools_confirmation_can_cancel(self):
+        t = self.open_tool()
+        t.peer.set_selected(1)
+        t.inputs[1][1].set_text("/tmp/файл")
+        t.run.emit("clicked")
+        spin()
+        review = self.w.get_visible_dialog()
+        self.assertIsInstance(review, Adw.AlertDialog)
+        self.assertEqual(review.get_default_response(), "no")
+        review.close()
+        spin()
+        self.pipe.post.assert_not_called()
+        t.dialog.force_close()
+
+    def test_tools_output(self):
+        t = self.open_tool()
+        t.selector.set_selected(1)
+        self.pipe.post.assert_not_called()
+        t.run.emit("clicked")
+        self.pipe.post.assert_called_once_with("tool", lang=LANGUAGE, value="other", fp="", accepted=True, options={})
+        self.assertFalse(t.dialog.get_can_close())
+        self.w.event(dict(type="tool", action="started", id="other"))
+        self.w.event(dict(type="tool", action="output", id="other", value="х"*80000))
+        buf = t.output.get_buffer()
+        self.assertEqual(buf.get_char_count(), t.OUTPUT_LIMIT)
+        t.stop.emit("clicked")
+        self.pipe.post.assert_called_with("tool-cancel")
+        self.w.event(dict(type="tool", action="done", id="other"))
+        self.assertTrue(t.dialog.get_can_close())
+        self.w.event(READY)
+        self.assertIsNone(self.w.tools)
+        self.assertFalse(buf.get_char_count())
+
+    def test_tools_incoming_requests(self):
+        def buttons(widget):
+            if isinstance(widget, Gtk.Button):
+                yield widget
+            child = widget.get_first_child()
+            while child is not None:
+                yield from buttons(child)
+                child = child.get_next_sibling()
+
+        guest = dict(id="guest", title="Guest", group="Nearby", fields=[])
+        self.w.event(dict(READY, tools=[guest]))
+        self.w.open_tools.emit("activated")
+        t = self.w.tools
+        t.run.emit("clicked")
+        self.w.event(dict(type="tool", id="guest", action="output", qr=PIXEL, value="https://guest/#secret"))
+        self.pipe.post.reset_mock()
+        for cmd, kind in (("accept", "file"), ("reject", "link")):
+            self.w.event(dict(type="offer", id=kind, kind=kind, peer="nOne", total=10))
+            spin()
+            self.assertTrue(t.requests.get_mapped())
+            self.pipe.post.assert_not_called()
+            control = next(b for b in buttons(t.requests)
+                           if (b.has_css_class("suggested-action") if cmd == "accept"
+                               else b.get_icon_name() == "window-close-symbolic"))
+            self.assertTrue(control.is_sensitive())
+            control.emit("clicked")
+            self.pipe.post.assert_called_once_with(cmd, id=kind)
+            self.pipe.post.reset_mock()
+            self.w.event(dict(type="cancelled", id=kind))
+            self.assertFalse(t.requests.get_visible())
+            self.assertEqual(t.running, "guest")
+            self.assertIsNotNone(t.guest_qr.get_paintable())
+        self.w.event(dict(type="tool", id="guest", action="done"))
+        t.dialog.force_close()
+
+    def test_guest_credentials_expire(self):
+        guest = dict(id="guest", title="Guest", group="Nearby", fields=[])
+        self.w.event(dict(READY, tools=[guest]))
+        self.w.open_tools.emit("activated")
+        t = self.w.tools
+        buf = t.output.get_buffer()
+        for ending in ("done", "error", "cancel", "switch"):
+            t.run.emit("clicked")
+            self.w.event(dict(type="tool", id="guest", action="output", qr=PIXEL, value=""))
+            self.assertTrue(t.guest_qr.get_visible())
+            self.assertIsNotNone(t.guest_qr.get_paintable())
+            self.w.event(dict(type="tool", id="guest", action="output", value="https://guest/#secret"))
+            self.assertGreater(buf.get_char_count(), 0)
+            if ending == "cancel":
+                t.stop.emit("clicked")
+                self.w.event(dict(type="tool", id="guest", action="output", qr=PIXEL, value="late"))
+                self.assertFalse(buf.get_char_count())
+                ending = "done"
+            if ending == "switch":
+                self.w.event(READY)
+            else:
+                self.w.event(dict(type="tool", id="guest", action=ending, value=""))
+            self.assertFalse(t.guest_qr.get_visible())
+            self.assertIsNone(t.guest_qr.get_paintable())
+            self.assertFalse(buf.get_char_count())
+
+    def test_transport(self):
+        w = self.w
+        w.quic.set_active(True)
+        w.prehash.set_active(True)
+        self.assertTrue(w.apply.get_sensitive())
+        with patch.object(w, "confirm", side_effect=lambda title, details, yes, fn: fn()):
+            w.apply_limits()
+        self.assertTrue(self.pipe.post.call_args.kwargs["quic"])
+        self.assertTrue(self.pipe.post.call_args.kwargs["prehash"])
+        w.event(dict(READY, quic=True, prehash=True, ip="auto:192.168.0.1"))
+        self.assertTrue(w.quic.get_sensitive())
+        self.assertFalse(w.apply.get_sensitive())
+        w.event(dict(READY, quicAvailable=False))
+        self.assertFalse(w.quic.get_sensitive())
+        w.event(dict(READY, ip="192.168.0.1"))
+        self.assertFalse(w.quic.get_sensitive())
+        self.assertFalse(w.quic.get_active())
 
     def enable_drive(self):
         drive = self.w.drive
@@ -193,7 +384,7 @@ class AppTest(unittest.TestCase):
         with patch.object(self.w, "confirm", side_effect=lambda title, details, yes, fn: fn()):
             self.w.apply_limits()
             self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=0,
-                                              eco=False, compression=False, ram=512, disk=65536, prefetch=True)
+                                              eco=False, compression=False, quic=False, prehash=False, ram=512, disk=65536, prefetch=True)
             self.w.event(dict(READY, ram=512, disk=65536, prefetch=True))
             self.assertFalse(self.w.apply.get_sensitive())
             d.pins.emit("clicked")
@@ -692,7 +883,7 @@ class AppTest(unittest.TestCase):
             self.w.quota.set_value(1 << 20)
             self.w.rate.set_value(1234)
             self.w.apply_limits()
-            self.pipe.post.assert_called_with("settings", quota=1 << 40, rate=1234 << 10, streams=0, eco=False, compression=False, ram=0, disk=0, prefetch=False)
+            self.pipe.post.assert_called_with("settings", quota=1 << 40, rate=1234 << 10, streams=0, eco=False, compression=False, quic=False, prehash=False, ram=0, disk=0, prefetch=False)
 
     def test_streams_and_low_power(self):
         w = self.w
@@ -704,12 +895,12 @@ class AppTest(unittest.TestCase):
             w.eco.set_active(False)
             self.assertTrue(w.apply.get_sensitive())
             w.apply_limits()
-            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=32, eco=False, compression=False, ram=0, disk=0, prefetch=False)
+            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=32, eco=False, compression=False, quic=False, prehash=False, ram=0, disk=0, prefetch=False)
             w.eco.set_active(True)
             w.streams.set_value(0)
             self.assertTrue(w.apply.get_sensitive())
             w.apply_limits()
-            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=0, eco=True, compression=False, ram=0, disk=0, prefetch=False)
+            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=0, eco=True, compression=False, quic=False, prehash=False, ram=0, disk=0, prefetch=False)
 
     def test_clipboard_manual(self):
         # No real clipboard reads in the test. Only use an isolated fake sink.

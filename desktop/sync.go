@@ -20,12 +20,15 @@ import (
 )
 
 func runSync(ctx context.Context, args []string) error {
+	return syncCLI(ctx, &local.Client{}, args, os.Stdout, os.Stderr)
+}
+func syncCLI(ctx context.Context, api localAPI, args []string, out, diag io.Writer) error {
 	if len(args) == 0 {
 		return errUsage
 	}
-	api := &local.Client{}
+
 	if args[0] == "exchange" || args[0] == "history" || args[0] == "restore" {
-		return syncCommand(ctx, api, args, os.Stdout)
+		return syncCommand(ctx, api, args, out, diag)
 	}
 	if args[0] == "inbox" {
 		// Reuse the one-shot receiver, including its inbox lock, receipt and exclusive export.
@@ -42,7 +45,7 @@ func runSync(ctx context.Context, args []string) error {
 		if *output != "" {
 			opts = append(opts, "--output", *output)
 		}
-		return oneShot(ctx, api, "receive", opts, os.Stdin, os.Stdout, os.Stderr)
+		return oneShot(ctx, api, "receive", opts, nil, out, diag)
 	}
 	fs := flag.NewFlagSet("sync push", flag.ContinueOnError)
 	var conditions syncConditions
@@ -83,7 +86,7 @@ func runSync(ctx context.Context, args []string) error {
 	}
 	key := sha256.Sum256([]byte(*id + "\x00" + pin + "\x00" + j.value))
 	state := filepath.Join(dir, fmt.Sprintf("sync-%x.json", key))
-	return syncPushProtected(ctx, j, state, filepath.Dir(dir), *full, *dry, os.Stdout, func(items []tailshare.Item) error {
+	return syncPushProtected(ctx, j, state, filepath.Dir(dir), *full, *dry, out, func(items []tailshare.Item) error {
 		cert, err := tailshare.LoadIdentity(filepath.Join(dir, "identity.pem"))
 		if err != nil {
 			return err
@@ -294,5 +297,5 @@ func syncPushProtected(ctx context.Context, j job, state, protected string, full
 			}
 		}
 	}
-	return json.NewEncoder(out).Encode(result)
+	return operationResult(out, result)
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,12 +23,12 @@ import (
 type fakeAPI struct {
 	s    *ipnstate.Status
 	who  *tailcfg.Node
-	last string
+	last atomic.Value
 }
 
 func (a *fakeAPI) Status(context.Context) (*ipnstate.Status, error) { return a.s, nil }
 func (a *fakeAPI) WhoIsProto(_ context.Context, proto, addr string) (*apitype.WhoIsResponse, error) {
-	a.last = proto + " " + addr
+	a.last.Store(proto + " " + addr)
 	return &apitype.WhoIsResponse{Node: a.who}, nil
 }
 
@@ -63,8 +64,8 @@ func TestWhoIs(t *testing.T) {
 	n, api := testNetwork(t)
 	ctx := context.Background()
 	c := inbound{from: "100.64.0.11:54321"}
-	if id, err := n.identify(ctx, c); err != nil || id != "phone" || api.last != "tcp 100.64.0.11:54321" {
-		t.Fatalf("id=%q err=%v query=%s", id, err, api.last)
+	if id, err := n.identify(ctx, c); err != nil || id != "phone" || api.last.Load() != "tcp 100.64.0.11:54321" {
+		t.Fatalf("id=%q err=%v query=%s", id, err, api.last.Load())
 	}
 	if _, err := n.identify(ctx, inbound{from: "100.64.0.12:54321"}); err == nil {
 		t.Fatal("mismatched address accepted")

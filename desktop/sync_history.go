@@ -59,7 +59,7 @@ func syncHistory(dir, version string, out io.Writer) (syncVersion, error) {
 		if version != "" {
 			return v, nil
 		}
-		if err := json.NewEncoder(out).Encode(v); err != nil {
+		if err := operationResult(out, v); err != nil {
 			return v, err
 		}
 	}

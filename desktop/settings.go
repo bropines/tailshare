@@ -11,6 +11,8 @@ import (
 )
 
 type settings struct {
+	QUIC        bool              `json:"quic,omitempty"`
+	Prehash     bool              `json:"prehash,omitempty"`
 	RAM         int64             `json:"ram,omitempty"`
 	Disk        int64             `json:"disk,omitempty"`
 	Prefetch    bool              `json:"prefetch,omitempty"`

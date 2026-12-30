@@ -43,3 +43,19 @@ func drainQUIC(parent context.Context, l net.Listener) {
 	defer cancel()
 	_ = tq.Drain(ctx, l)
 }
+
+func listenPinnedQUIC(l net.Listener, cfg tailshare.Config, pins *pinStore) (net.Listener, error) {
+	return tq.Listen(l.Addr().String(), cfg.Certificate, func(fp string) bool {
+		if !validPin(fp) {
+			return false
+		}
+		pins.mu.RLock()
+		defer pins.mu.RUnlock()
+		for _, known := range pins.pins {
+			if known == fp {
+				return true
+			}
+		}
+		return false
+	}, l)
+}

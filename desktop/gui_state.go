@@ -21,6 +21,7 @@ import (
 // Each session owns a single trust store and engine. Manual network changes
 // tear down the old session, including its pending decisions and transfers.
 type guiSession struct {
+	quicDegraded            bool
 	inboxLock               *os.File
 	prefs                   settings
 	dir                     string
@@ -131,6 +132,7 @@ func startListedSession(ctx context.Context, api localAPI, ip string, listed map
 	cfg.MaxStreams = s.prefs.Streams
 	cfg.LowPower = s.prefs.Eco
 	cfg.Compression = s.prefs.Compression
+	cfg.DisableFastFiles = s.prefs.Prehash
 	cfg.ReceiveDir = s.inbox
 	cfg.Pin = s.pins.get
 	cfg.Event = func(e tailshare.Event) {
@@ -148,6 +150,24 @@ func startListedSession(ctx context.Context, api localAPI, ip string, listed map
 		}
 		s.ip = ip
 	}
+	if s.prefs.QUIC && s.local == nil && quicAvailable {
+		pool := enableQUIC(s.network, &cfg)
+		old := s.stop
+		s.stop = func() { old(); pool.Close() }
+		tcp := listen
+		listen = func(proto, addr string) (net.Listener, error) {
+			l, err := tcp(proto, addr)
+			if err != nil {
+				return nil, err
+			}
+			wrapped, err := listenPinnedQUIC(l, cfg, s.pins)
+			if err != nil {
+				s.quicDegraded = true
+				return l, nil
+			}
+			return wrapped, nil
+		}
+	}
 	if addr, ok := strings.CutPrefix(ip, "auto:"); ok {
 		approved := s.prefs.AutoNetwork
 		if addr != "" {
@@ -162,7 +182,7 @@ func startListedSession(ctx context.Context, api localAPI, ip string, listed map
 		} else if approved == "" {
 			return nil, errors.New("no trusted network")
 		}
-		m := &autoMode{s: s, selected: addr, networkID: approved, changed: make(chan struct{}, 1)}
+		m := &autoMode{transport: cfg.Dial, s: s, selected: addr, networkID: approved, changed: make(chan struct{}, 1)}
 		s.auto = m
 		cfg.Dial, cfg.Identify, cfg.ValidateReuse = m.dial, m.identify, m.reuse
 		cfg.OnRoute = m.record

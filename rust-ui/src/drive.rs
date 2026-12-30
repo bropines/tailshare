@@ -68,7 +68,7 @@ impl Drive {
             ..Default::default()
         };
     }
-    fn idle(&self) -> bool {
+    pub(super) fn idle(&self) -> bool {
         self.pending.is_none() && self.share.is_none() && self.mount.is_none()
     }
 

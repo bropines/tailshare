@@ -5,6 +5,11 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +20,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/bropines/tailshare/relay/client"
 )
 
 func check(t *testing.T, err error) {
@@ -24,7 +30,7 @@ func check(t *testing.T, err error) {
 	}
 }
 
-func setup(t *testing.T) (*spool, client, client) {
+func setup(t *testing.T) (*spool, client.Client, client.Client) {
 	t.Helper()
 	s := &spool{dir: filepath.Join(t.TempDir(), "store"), quota: 1 << 20, ttl: time.Hour, deposit: strings.Repeat("a", 64), download: strings.Repeat("b", 64)}
 	lock, err := s.start()
@@ -32,11 +38,12 @@ func setup(t *testing.T) (*spool, client, client) {
 	t.Cleanup(func() { lock.Close() })
 	srv := httptest.NewTLSServer(s)
 	t.Cleanup(srv.Close)
-	c, err := newClient(srv.URL, s.deposit)
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	c, err := client.New(srv.URL, s.deposit, roots)
 	check(t, err)
-	c.http.Transport = srv.Client().Transport
-	d := c
-	d.token = s.download
+	d, err := client.New(srv.URL, s.download, roots)
+	check(t, err)
 	return s, c, d
 }
 
@@ -47,7 +54,7 @@ func TestTransfer(t *testing.T) {
 	input := filepath.Join(t.TempDir(), "private")
 	data := bytes.Repeat([]byte("private file"), 16000)
 	check(t, os.WriteFile(input, data, 0600))
-	id, err := c.send(input, key.Recipient().String())
+	id, digest, err := c.SendWithDigest(t.Context(), input, key.Recipient().String())
 	check(t, err)
 	stored := filepath.Join(s.dir, id)
 	cipher, err := os.ReadFile(stored)
@@ -58,14 +65,54 @@ func TestTransfer(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "received")
 	limit := int64(len(data))
-	check(t, d.receive(id, key.String(), out, limit))
+	if digest != fmt.Sprintf("%x", sha256.Sum256(data)) {
+		t.Fatal("incorrect plaintext digest")
+	}
+	for _, invalid := range []string{"", strings.Repeat("a", 63), strings.Repeat("z", 64), strings.Repeat("0", 64)} {
+		err = d.ReceiveVerified(t.Context(), id, key.String(), out, limit, invalid, func(string) error { t.Fatal("marked before SHA-256 verification"); return nil })
+		if err == nil || !strings.Contains(err.Error(), "SHA-256") {
+			t.Fatalf("expected digest error, got %v", err)
+		}
+		files, err := os.ReadDir(dir)
+		check(t, err)
+		if len(files) != 0 {
+			t.Fatal("verification failure left plaintext")
+		}
+	}
+	blocked := errors.New("mark failed")
+	err = d.Receive(t.Context(), id, key.String(), out, limit, func(tmp string) error {
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Fatal("published before marking")
+		}
+		b, err := os.ReadFile(tmp)
+		check(t, err)
+		if !bytes.Equal(b, data) {
+			t.Fatal("mark ran before complete download")
+		}
+		return blocked
+	})
+	if !errors.Is(err, blocked) {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	check(t, err)
+	if len(entries) != 0 {
+		t.Fatal("mark failure left plaintext")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err = d.Receive(ctx, id, key.String(), out, limit, func(string) error { cancel(); return nil })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	check(t, d.ReceiveVerified(t.Context(), id, key.String(), out, limit, strings.ToUpper(digest), nil))
 	actual, err := os.ReadFile(out)
 	check(t, err)
 	if !bytes.Equal(data, actual) {
 		t.Fatal("bad content")
 	}
 	check(t, os.WriteFile(out, []byte("existing"), 0600))
-	if d.receive(id, key.String(), out, limit) == nil {
+	if d.Receive(t.Context(), id, key.String(), out, limit, nil) == nil {
 		t.Fatal("overwrite")
 	}
 	actual, err = os.ReadFile(out)
@@ -74,13 +121,13 @@ func TestTransfer(t *testing.T) {
 		t.Fatal("modified destination")
 	}
 	check(t, os.Remove(out))
-	if d.receive(id, key.String(), out, limit-1) == nil {
+	if d.Receive(t.Context(), id, key.String(), out, limit-1, nil) == nil {
 		t.Fatal("plaintext limit ignored")
 	}
 	cipher[len(cipher)-1] ^= 1
 	for _, bad := range [][]byte{cipher, cipher[:len(cipher)-32]} {
 		check(t, os.WriteFile(stored, bad, 0600))
-		if d.receive(id, key.String(), out, limit) == nil {
+		if d.Receive(t.Context(), id, key.String(), out, limit, nil) == nil {
 			t.Fatal("accepted corrupt object")
 		}
 		entries, err := os.ReadDir(dir)
@@ -91,7 +138,7 @@ func TestTransfer(t *testing.T) {
 	}
 	old := time.Now().Add(-2 * time.Hour)
 	check(t, os.Chtimes(stored, old, old))
-	if _, err := d.request("GET", "/"+id, nil, 200); err == nil {
+	if err := d.Receive(t.Context(), id, key.String(), out, limit, nil); err == nil {
 		t.Fatal("served expired object")
 	}
 	s.cleanup()
@@ -101,13 +148,13 @@ func TestTransfer(t *testing.T) {
 }
 
 func TestPolicy(t *testing.T) {
-	s, c, d := setup(t)
+	s, _, _ := setup(t)
 	if lock, err := s.start(); err == nil {
 		lock.Close()
 		t.Fatal("second server")
 	}
 	for _, base := range []string{"http://127.0.0.1", "https://u@host", "https://host?token=secret", "https://host/path"} {
-		if _, err := newClient(base, ""); err == nil {
+		if _, err := client.New(base, "", nil); err == nil {
 			t.Fatal(base)
 		}
 	}
@@ -115,12 +162,12 @@ func TestPolicy(t *testing.T) {
 		method, path, token string
 		status              int
 	}{
-		{"POST", "/objects", d.token, 401}, {"POST", "/objects", "", 401},
-		{"GET", "/objects/" + strings.Repeat("a", 32), c.token, 401},
-		{"GET", "/objects/../file", d.token, 404},
-		{"GET", "/objects/%2e%2e%2ffile", d.token, 400},
-		{"POST", "/objects?token=bad", c.token, 400},
-		{"POST", "/objects", c.token, 413},
+		{"POST", "/objects", s.download, 401}, {"POST", "/objects", "", 401},
+		{"GET", "/objects/" + strings.Repeat("a", 32), s.deposit, 401},
+		{"GET", "/objects/../file", s.download, 404},
+		{"GET", "/objects/%2e%2e%2ffile", s.download, 400},
+		{"POST", "/objects?token=bad", s.deposit, 400},
+		{"POST", "/objects", s.deposit, 413},
 	} {
 		r := httptest.NewRequest(test.method, test.path, strings.NewReader(strings.Repeat("x", 1<<20+1)))
 		r.ContentLength = -1
@@ -137,14 +184,15 @@ func TestPolicy(t *testing.T) {
 		t.Fatal("failed upload retained")
 	}
 	path := filepath.Join(t.TempDir(), "secret")
-	check(t, generate(path, false))
-	_, err = token(path)
+	_, err = client.Generate(path, false)
+	check(t, err)
+	_, err = client.Token(path)
 	check(t, err)
 	check(t, os.Chmod(path, 0644))
-	if _, err := token(path); err == nil {
+	if _, err := client.Token(path); err == nil {
 		t.Fatal("public secret file")
 	}
-	if generate(path, false) == nil {
+	if _, err := client.Generate(path, false); err == nil {
 		t.Fatal("overwrote token")
 	}
 }
@@ -158,10 +206,13 @@ func TestNoRedirect(t *testing.T) {
 		http.Redirect(w, r, "/redirect", 302)
 	}))
 	defer srv.Close()
-	c, err := newClient(srv.URL, "secret")
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	c, err := client.New(srv.URL, "secret", roots)
 	check(t, err)
-	c.http.Transport = srv.Client().Transport
-	if _, err = c.request("GET", "", nil, 200); err == nil {
+	key, err := age.GenerateX25519Identity()
+	check(t, err)
+	if _, err = c.Send(t.Context(), os.Args[0], key.Recipient().String()); err == nil {
 		t.Fatal("accepted redirect")
 	}
 }
@@ -221,12 +272,12 @@ func (w heldDownload) Write(b []byte) (int, error) {
 }
 
 func TestDownloadLimit(t *testing.T) {
-	s, _, d := setup(t)
+	s, _, _ := setup(t)
 	id := strings.Repeat("c", 32)
 	check(t, os.WriteFile(filepath.Join(s.dir, id), []byte("data"), 0600))
 	get := func(w http.ResponseWriter) {
 		req := httptest.NewRequest("GET", "/objects/"+id, nil)
-		req.Header.Set("Authorization", "Bearer "+d.token)
+		req.Header.Set("Authorization", "Bearer "+s.download)
 		s.ServeHTTP(w, req)
 	}
 	started := make(chan struct{}, maxDownloads)

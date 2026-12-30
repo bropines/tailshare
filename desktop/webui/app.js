@@ -18,8 +18,23 @@ const messages = {
   review: ['Review and send', 'Проверить и отправить'],
   inbox: ['Incoming', 'Входящие'],
   received: ['Received', 'Получено'],
-  privacy: ['Keep this address private. Anyone with the full link can use this session to exchange messages and preview shared files.',
-            'Не публикуйте этот адрес. Любой, у кого есть полная ссылка, может обмениваться сообщениями и просматривать общие файлы.'],
+  privacy: ['Keep this address private. Anyone with the full link can use this session to exchange messages, preview shared files and run diagnostics.',
+            'Не публикуйте этот адрес. Любой, у кого есть полная ссылка, может обмениваться сообщениями, просматривать общие файлы и запускать диагностику.'],
+  tools: ['Connection and diagnostics', 'Соединение и диагностика'],
+  probeHint: ['Choose a trusted device online above to check its identity without sending a file.', 'Выберите выше доверенное устройство в сети, чтобы проверить его ключ без отправки файла.'],
+  tryQuic: ['Try QUIC first, then TCP if needed', 'Попробовать QUIC с переходом на TCP при необходимости'],
+  probe: ['Check connection', 'Проверить соединение'],
+  summary: ['Show settings and queue totals', 'Показать настройки и размер очереди'],
+  nativeOnly: ['Use the desktop app for files, sync, clipboard, sharing, rules and changes to the queue or settings. These actions require local access or change permissions.', 'Для работы с файлами, синхронизацией, буфером обмена и общим доступом, изменения правил, очереди и настроек откройте приложение. Эти действия требуют локального доступа или меняют права.'],
+  verified: ['Device identity verified', 'Ключ устройства подтверждён'],
+  prehash: ['Hash before sending', 'Хеширование до отправки'],
+  compression: ['Compression', 'Сжатие'],
+  eco: ['Low power mode', 'Энергосбережение'],
+  on: ['On', 'Вкл.'],
+  off: ['Off', 'Выкл.'],
+  queueJobs: ['Queued jobs', 'Задания в очереди'],
+  queueGroups: ['Groups', 'Группы'],
+  unknownQueue: ['Queue totals unavailable', 'Сведения об очереди недоступны'],
   drive: ['Browse shared files in Drive', 'Просмотр общих файлов в Drive'],
   driveHint: ['Choose an online trusted device above. Text previews show the first 64 KiB of UTF-8 files.', 'Выберите выше доверенное устройство в сети. Для текста в UTF-8 доступны первые 64 КиБ.'],
   list: ['Load file list', 'Загрузить список файлов'],
@@ -59,7 +74,7 @@ const messages = {
   delivered: ['Delivered', 'Доставлено'],
   sending: ['Sending…', 'Отправка…']
 };
-let drive = null;
+let drive = null, diagnostic = null, connected = false;
 let language, notice = 'starting';
 const tr = key => messages[key][language === 'ru' ? 1 : 0];
 function localize() {
@@ -100,7 +115,7 @@ async function request(data) {
     body:JSON.stringify(data)
   });
   if (!response.ok) throw new Error(response.status === 403 ? 'expired' : 'invalid');
-  if (data.Cmd === 'state' || data.Cmd.startsWith('drive-')) return response.json();
+  if (data.Cmd === 'state' || data.Cmd.startsWith('drive-') || data.Cmd.startsWith('web-')) return response.json();
 }
 function render(s) {
   el('node').textContent = s.Self || tr('sharing');
@@ -116,6 +131,13 @@ function render(s) {
   }
   el('peer').value = selected;
   el('empty').hidden = peers.length > 0;
+  connected = !!s.Self;
+  el('quic').disabled = !s.QUICAvailable;
+  if (!s.QUICAvailable) el('quic').checked = false;
+  const p = selectedPeer();
+  if (!connected || (diagnostic && (diagnostic.self !== s.Self ||
+      (diagnostic.ID && (p?.ID !== diagnostic.ID || p?.FP !== diagnostic.FP))))) diagnostic = null;
+  drawDiagnostics();
   if (drive && !samePeer()) clearDrive();
   update();
   drawDrive();
@@ -225,7 +247,46 @@ function loadDrive(item,image) {
   drawDrive();
   action(data, drive);
 }
+function drawDiagnostics() {
+  el('diagnostics').hidden = !el('tools').checked;
+  const result = el('result');
+  result.replaceChildren();
+  if (!diagnostic) return;
+  if (diagnostic.pending) return text(result,'p',tr('loading'));
+  const d = diagnostic.result;
+  if (!d?.OK) return text(result,'p',tr('failed'));
+  if (diagnostic.ID) return text(result,'p',tr('verified')+' · '+diagnostic.ID);
+  const s = d.Summary;
+  const table = text(result,'dl','');
+  function row(name, value) {
+    text(table,'dt',name);
+    text(table,'dd',value);
+  }
+  for (const key of ['QUIC','Prehash','Compression','Eco']) {
+    row(key==='QUIC' ? key : tr(key.toLowerCase()),tr(s[key]?'on':'off'));
+  }
+  if (s.QueueKnown) {
+    row(tr('queueJobs'),s.Jobs);
+    row(tr('queueGroups'),s.Groups);
+  } else text(result,'p',tr('unknownQueue'));
+}
+function diagnose(probe) {
+  if (busy || document.hidden || !connected || !el('tools').checked || diagnostic?.pending) return;
+  const data = {Cmd:probe?'web-probe':'web-status',Confirm:true};
+  if (probe) {
+    const p = selectedPeer();
+    if (!p || !confirm(tr('probe')+'?\n'+p.ID+' · '+p.Name+'\nSHA-256 '+p.FP)) return;
+    data.ID = p.ID;
+    data.FP = p.FP;
+    data.Value = el('quic').checked ? 'quic' : 'tcp';
+  }
+  diagnostic = {pending:true,self:el('node').textContent,ID:data.ID,FP:data.FP};
+  drawDiagnostics();
+  action(data,diagnostic);
+}
 function update() {
+  el('summary').disabled = busy || !connected || !!diagnostic?.pending;
+  el('probe').disabled = el('summary').disabled || !selectedPeer();
   el('list').disabled = busy || !selectedPeer() || !!drive?.pending;
   el('send').disabled = busy || !el('peer').value || !el('value').value;
 }
@@ -235,6 +296,10 @@ function redact(message) {
   busy=false;
   last='';
   peers=[];
+  connected=false;
+  diagnostic=null;
+  el('tools').checked=el('quic').checked=false;
+  drawDiagnostics();
   el('drive').checked=false;
   clearDrive();
   for (const id of ['peer','offers','received']) el(id).replaceChildren();
@@ -273,7 +338,11 @@ async function action(data, target) {
 el('value').oninput = update;
 el('filter').oninput = drawFiles;
 el('list').onclick = () => loadDrive();
-el('drive').onchange = el('peer').onchange = () => {clearDrive();update();};
+el('drive').onchange = () => {clearDrive();update();};
+el('tools').onchange = () => {diagnostic=null;drawDiagnostics();update();};
+el('probe').onclick = () => diagnose(true);
+el('summary').onclick = () => diagnose(false);
+el('peer').onchange = () => {diagnostic=null;drawDiagnostics();clearDrive();update();};
 el('send').onclick = () => {
   const peer = peers.find(p=>p.ID===el('peer').value);
   if (!peer || busy) return;
@@ -287,7 +356,10 @@ async function refresh() {
   const mine=++epoch;
   try {
     const target = drive?.pending ? drive : null;
-    const state=await request(target ? {Cmd:'state',Request:target.request,ID:target.ID,FP:target.FP} : {Cmd:'state'});
+    const check = diagnostic?.pending ? diagnostic : null;
+    const poll = target ? {Cmd:'state',Request:target.request,ID:target.ID,FP:target.FP} : {Cmd:'state'};
+    if (check) poll.Diagnostic = check.request;
+    const state=await request(poll);
     if (mine!==epoch || document.hidden) return;
     if (target && drive===target && state.Drive?.Action) {
       drive.pending=false;
@@ -297,6 +369,12 @@ async function refresh() {
       if (state.Drive.Action==='preview') drive.value=state.Drive.Value || '';
       last='';
     }
+    if (check && diagnostic===check && state.Diagnostic?.Done) {
+      diagnostic.pending=false;
+      diagnostic.result=state.Diagnostic;
+      last='';
+    }
+    delete state.Diagnostic;
     delete state.Drive;
     const next=JSON.stringify(state);
     if (next!==last) {last=next;render(state);}
