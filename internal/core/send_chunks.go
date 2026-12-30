@@ -34,7 +34,7 @@ type paced struct {
 	ctx    context.Context
 	engine *Engine
 	input  io.Reader
-	local  *time.Duration
+	timing *blockTiming
 }
 
 func (p paced) Read(b []byte) (int, error) {
@@ -46,11 +46,20 @@ func (p paced) Read(b []byte) (int, error) {
 	if rate > 0 {
 		b = b[:min(int64(len(b)), max(1, rate/32))]
 	}
-	if p.local != nil {
-		start := time.Now()
-		defer func() { *p.local += time.Since(start) }()
+	var start time.Time
+	if p.timing != nil {
+		start = time.Now()
 	}
 	n, err := p.input.Read(b)
+	if p.timing != nil {
+		d := time.Since(start)
+		p.timing.local += d
+		if p.timing.disk {
+			p.timing.read += d
+		} else {
+			p.timing.copy += d
+		}
+	}
 	if n > 0 && rate > 0 {
 		g.mu.Lock()
 		now := time.Now()
@@ -64,8 +73,14 @@ func (p paced) Read(b []byte) (int, error) {
 		if delay <= 0 {
 			return n, err
 		}
-		if e := pause(p.ctx, delay); e != nil {
-			return 0, e
+		errPause := pause(p.ctx, delay)
+		if p.timing != nil {
+			wait := time.Since(now)
+			p.timing.pace += wait
+			p.timing.local += wait
+		}
+		if errPause != nil {
+			return 0, errPause
 		}
 	}
 	return n, err
@@ -151,30 +166,63 @@ func (r *blockReader) Read(b []byte) (int, error) {
 // blockTiming measures only the last attempt. Time waiting for a slot and
 // retry backoff never enter a controller sample.
 type blockTiming struct {
-	prepare, local, exchange time.Duration
-	payload                  int64
-	reused                   bool
-	retries                  int
+	prepare, local, exchange   time.Duration
+	queue, read, hash, serial  time.Duration
+	pace, encode, copy         time.Duration
+	write, ack, retryCost      time.Duration
+	disk, encoded, minimumUnit bool
+	busy                       int
+	payload                    int64
+	reused                     bool
+	retries                    int
 }
 
 func (c *streamController) observe(epoch int, n int64, t blockTiming) {
+	// A cache hit or a tiny compressed payload tells us nothing about
+	// sustained bulk capacity. Never train on backoff or a busy peer.
+	if t.reused || t.retries > 0 || t.busy > 0 || t.pace > 0 {
+		return
+	}
+	if t.payload > 0 || t.encoded {
+		n = t.payload
+	}
+	// A 256 KiB block can be an entire negotiated bulk unit on resume.
+	if !c.tiny && (n < smallFile || n == smallFile && !t.minimumUnit) {
+		return
+	}
 	remote := t.exchange - t.local
 	// A source-bound block is not evidence that the path could use more
 	// connections, or that it stalled. Tiny batches amortize fixed costs.
-	if !c.tiny && t.prepare+t.local >= remote {
+	if !c.tiny && (t.prepare+t.local >= remote || t.queue >= remote) {
+		// In a probe, return to the last useful window if work is
+		// already queued locally. This is not a transport failure.
+		if c.previous != 0 && epoch == c.epoch {
+			c.reset(c.previous, 3)
+		}
 		return
 	}
-	c.ack(epoch, n, remote)
+	c.ackPrepared(epoch, n, remote, t.serial)
 }
 
 func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src source, failed func()) (blockTiming, error) {
 	var timing blockTiming
+	first := time.Now()
 	attempt := func(req *message) error {
-		release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, src.inline != "" || src.info.Size() <= smallFile)
+		queued := time.Now()
+		small := src.inline != "" || src.info.Size() <= smallFile
+		release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, small)
 		if err != nil {
 			return err
 		}
 		defer release()
+		// Independent tiny windows and different peers still share the
+		// host's thermal ceiling. Return this slot before every retry.
+		if r := e.cfg.Resources; r != nil {
+			if err := r.acquireUpload(ctx, e.ctx, small); err != nil {
+				return err
+			}
+			defer r.releaseUpload()
+		}
 		start := time.Now()
 		var input io.ReadSeeker
 		sum := src.inlineHash
@@ -216,9 +264,16 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 			input = io.NewSectionReader(f, b.offset, b.n)
 		}
 		route := fmt.Sprintf("%s%s/%d/%d/%s", chunks, id, b.index, b.offset, sum)
-		timing = blockTiming{prepare: time.Since(start), retries: timing.retries}
+		timing = blockTiming{prepare: time.Since(start), retries: timing.retries, busy: timing.busy,
+			queue: start.Sub(queued), disk: src.buffer == nil && src.inline == ""}
+		if timing.busy+timing.retries > 0 {
+			timing.retryCost = queued.Sub(first)
+		}
+		if e.cfg.Diagnostics {
+			req.timing = &timing
+		}
 		reader := &blockReader{input: input, left: b.n}
-		p := paced{ctx, e, reader, &timing.local}
+		p := paced{ctx, e, reader, &timing}
 		start = time.Now()
 		if src.probe {
 			req.Total, req.payload = 0, strings.NewReader("")
@@ -232,10 +287,11 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 			req.reused = false
 		}
 		req.Total, req.payload = b.n, p
-		if src.codec {
+		if src.codec && e.cfg.Resources.compressionAllowed() {
 			before := time.Now()
-			coding, payload, release, err := encodeChunk(input, b.n, sum)
-			timing.local += time.Since(before)
+			coding, payload, release, err := encodeBlock(input, b.n, sum, e.cfg.Resources)
+			timing.encode = time.Since(before)
+			timing.local += timing.encode
 			if release != nil {
 				defer release()
 			}
@@ -243,6 +299,7 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 				return ErrFile
 			}
 			if coding != "" {
+				timing.encoded = true
 				route += "/" + coding
 				req.Total, req.payload = int64(len(payload)), bytes.NewReader(payload)
 			}
@@ -266,7 +323,10 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 			err = attempt(&message{fresh: true})
 		}
 		switch err {
-		case nil, ErrBusy, ErrFile, ErrClosed, ErrRejected, ErrUntrusted, ErrProtocol, ErrExpired:
+		case ErrBusy:
+			timing.busy++
+			return err
+		case nil, ErrFile, ErrClosed, ErrRejected, ErrUntrusted, ErrProtocol, ErrExpired:
 			return err
 		}
 		// A rejected PUT may close TCP before the sender finishes writing.
@@ -320,8 +380,11 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 	ev := (&offer{peer: peer, meta: m, localID: m.ID}).event("progress")
 	ev.Outgoing = true
 	ev.Tag, _ = parent.Value(tagKey{}).(string)
+	ev.BlockBytes = m.unit()
 	ev.Done = m.Offset
 	sample := speedSample{start: time.Now(), base: m.Offset}
+	var diag TransferDiagnostics
+	var waiting time.Time
 	type response struct {
 		epoch   int
 		failure bool
@@ -343,27 +406,34 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 				off = 0
 				continue
 			}
-			epoch, wait := flow.reserve()
+			epoch, wait := flow.reserveCapped(e.dispatchLimit(deferred != nil, m.unit()))
 			if wait != nil {
+				if e.cfg.Diagnostics && waiting.IsZero() {
+					waiting = time.Now()
+				}
 				ready = wait
 				break
 			}
-			b := block{i, off, min(chunkSize, list[i].Total-off)}
+			if !waiting.IsZero() {
+				diag.WindowWait += time.Since(waiting)
+				waiting = time.Time{}
+			}
+			b := block{i, off, min(m.unit(), list[i].Total-off)}
 			off += b.n
 			src := sources[b.index]
 			var release func()
-			var preparation time.Duration
+			var preparation blockTiming
 			if deferred != nil {
 				start := time.Now()
 				var err error
-				src, release, err = deferred.read(ctx, e, b)
+				src, release, err = deferred.readMeasured(ctx, e, b, &preparation)
 				if err != nil {
 					flow.complete(epoch, 0, blockTiming{}, false)
 					result = err
 					cancel()
 					break
 				}
-				preparation = time.Since(start)
+				preparation.serial = max(0, time.Since(start)-preparation.queue)
 			}
 			src.codec = m.codec
 			src.sparse = m.sparse
@@ -377,7 +447,12 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 				if release != nil {
 					release()
 				}
-				timing.prepare += preparation
+				timing.minimumUnit = m.unit() == smallFile
+				timing.prepare += preparation.serial
+				timing.serial = preparation.serial
+				timing.queue += preparation.queue
+				timing.read += preparation.read
+				timing.hash += preparation.hash
 				results <- response{epoch: epoch, n: b.n, timing: timing, err: err}
 			}()
 		}
@@ -421,7 +496,15 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 		if r.timing.reused {
 			ev.ReusedBytes += r.n
 		}
+		if e.cfg.Diagnostics {
+			diag.record(r.timing)
+		}
 		if sample.update(&ev) {
+			if e.cfg.Diagnostics {
+				snapshot := diag
+				snapshot.Elapsed = sample.last.Sub(sample.start)
+				ev.Diagnostics = &snapshot
+			}
 			e.mu.Lock()
 			if e.ctx.Err() == nil {
 				e.cfg.Event(ev)
@@ -450,6 +533,20 @@ func (e *Engine) stopUpload(parent context.Context, peer, id string) {
 	short, done := context.WithTimeout(context.WithoutCancel(parent), 2*time.Second)
 	defer done()
 	_ = e.exchange(short, peer, "POST", abort+id, nil, "cancelled")
+}
+
+// A fast send keeps one immutable buffer per request until the ACK.
+// Do not fill the dispatch queue with work that cannot hold a buffer.
+func (e *Engine) dispatchLimit(fast bool, unit int64) int {
+	r := e.cfg.Resources
+	if r == nil {
+		return StreamLimit
+	}
+	s := r.Stats()
+	if fast {
+		return min(s.StreamLimit, int(s.BufferLimit/unit))
+	}
+	return s.StreamLimit
 }
 
 // P4 peers accept four requests and omit streams. A configured rate cap

@@ -68,7 +68,19 @@ func TestPowerCycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(dir, "receiver")
+	var resources *n.ResourceBudget
+	if os.Getenv("TAILSHARE_TEST_BUDGET") == "1" {
+		resources, err = n.NewResourceBudget(n.ResourceLimits{BufferBytes: 8 << 20, MaxHashWorkers: 1, Profile: n.PowerEco})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	for run := 0; run < 2; run++ {
+		if resources != nil && run == 1 {
+			if err := resources.SetProfile(n.PowerPerformance); err != nil {
+				t.Fatal(err)
+			}
+		}
 		lb, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -77,12 +89,12 @@ func TestPowerCycle(t *testing.T) {
 			c, err := (&net.Dialer{}).DialContext(ctx, "tcp", lb.Addr().String())
 			return countedConn{c, &wire}, err
 		}
-		x, err := n.New(n.Config{MaxFileSize: 16 << 30, MaxInboxBytes: 16 << 30, MaxStreams: 4, Certificate: a, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(b) }, Event: func(e n.Event) {}})
+		x, err := n.New(n.Config{MaxFileSize: 16 << 30, MaxInboxBytes: 16 << 30, MaxStreams: 4, Resources: resources, AdaptiveBlocks: resources != nil, Diagnostics: resources != nil, Certificate: a, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(b) }, Event: func(e n.Event) {}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		events := make(chan n.Event, 1024)
-		y, err := n.New(n.Config{MaxFileSize: 16 << 30, MaxInboxBytes: 16 << 30, Certificate: b, ReceiveDir: dest, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(a) }, Event: func(e n.Event) { events <- e }})
+		y, err := n.New(n.Config{MaxFileSize: 16 << 30, MaxInboxBytes: 16 << 30, Resources: resources, Certificate: b, ReceiveDir: dest, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(a) }, Event: func(e n.Event) { events <- e }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,6 +118,9 @@ func TestPowerCycle(t *testing.T) {
 		for {
 			select {
 			case ev := <-events:
+				if resources != nil && ev.Type == "progress" && ev.BlockBytes != 1<<20 {
+					t.Fatal("geometry changed", ev.BlockBytes)
+				}
 				if ev.Type == "progress" && ev.Done >= 4096<<20 && run == 0 {
 					pause()
 				}
@@ -116,6 +131,9 @@ func TestPowerCycle(t *testing.T) {
 					p, err := n.ListPartials(dest)
 					if err != nil || len(p) != 1 || p[0].Done < 4096<<20 {
 						t.Fatal(p, err)
+					}
+					if resources != nil && ev.Total == 0 {
+						t.Fatal("missing total")
 					}
 					t.Log("saved", p[0].Done, "wire", wire.Load())
 					break wait

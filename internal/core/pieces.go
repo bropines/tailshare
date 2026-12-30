@@ -17,6 +17,7 @@ type Partial struct {
 	Done, Total     int64
 }
 type pieceMap struct {
+	BlockSize int64 `json:",omitempty"`
 	Partial
 	Bits []byte
 }
@@ -24,11 +25,12 @@ type pieceMap struct {
 func (p *pieceMap) has(i int) bool {
 	return i >= 0 && i/8 < len(p.Bits) && p.Bits[i/8]&(1<<uint(i%8)) != 0
 }
-func (p *pieceMap) mark(i int) { p.Bits[i/8] |= 1 << uint(i%8) }
-func pieceCount(list []entry) int {
+func (p *pieceMap) mark(i int)    { p.Bits[i/8] |= 1 << uint(i%8) }
+func pieceCount(list []entry) int { return piecesFor(list, chunkSize) }
+func piecesFor(list []entry, unit int64) int {
 	count := 0
 	for _, en := range list {
-		count += int((en.Total + chunkSize - 1) / chunkSize)
+		count += int((en.Total + unit - 1) / unit)
 	}
 	return count
 }
@@ -120,11 +122,26 @@ func (e *Engine) setupPieces(o *offer, s *reception) error {
 	if !s.batch {
 		list = []entry{{Total: m.Total, SHA256: m.SHA256}}
 	}
-	bits := make([]byte, (pieceCount(list)+7)/8)
-	p := pieceMap{Partial: Partial{Key: pieceKey(s.part), Name: m.Name, Kind: m.Kind, Total: m.Total}, Bits: bits}
 	prev, err := readMap(s.part)
-	if err == nil && prev.Total == m.Total && prev.Kind == m.Kind && len(prev.Bits) == len(bits) {
-		s.available = prev.Bits
+	unit := m.unit()
+	if m.blockBytes != 0 && err == nil && prev.Total == m.Total && prev.Kind == m.Kind {
+		unit = chunkSize
+		if validBlockSize(prev.BlockSize, m.Total) {
+			unit = prev.BlockSize
+		}
+	}
+	bits := make([]byte, (piecesFor(list, unit)+7)/8)
+	p := pieceMap{Partial: Partial{Key: pieceKey(s.part), Name: m.Name, Kind: m.Kind, Total: m.Total}, Bits: bits}
+	if unit != chunkSize {
+		p.BlockSize = unit
+	}
+	if err == nil && prev.Total == m.Total && prev.Kind == m.Kind {
+		if prev.BlockSize == p.BlockSize && len(prev.Bits) == len(bits) {
+			s.available = prev.Bits
+		} else if !s.batch && m.ResumeKey != "" && unit == chunkSize {
+			// A legacy sender cannot negotiate the saved smaller unit.
+			s.available = coarseCandidates(prev)
+		}
 	}
 	if s.batch {
 		if err := os.Mkdir(s.part, 0700); err != nil {
@@ -170,7 +187,7 @@ func (e *Engine) setupPieces(o *offer, s *reception) error {
 					return err
 				}
 			}
-			t.status = make([]byte, (en.Total+chunkSize-1)/chunkSize)
+			t.status = make([]byte, (en.Total+unit-1)/unit)
 		}
 		ordinal += len(t.status)
 		s.targets = append(s.targets, t)
@@ -182,11 +199,12 @@ func (e *Engine) setupPieces(o *offer, s *reception) error {
 		for _, t := range s.targets {
 			for k := range t.status {
 				if p.has(t.ordinal + k) {
-					p.Done += min(chunkSize, t.total-int64(k)*chunkSize)
+					p.Done += min(unit, t.total-int64(k)*unit)
 				}
 			}
 		}
 	}
+	s.ev.BlockBytes = unit
 	s.pieces = &p
 	s.last = time.Now()
 	s.sample = speedSample{start: s.last}

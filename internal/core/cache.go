@@ -36,7 +36,9 @@ type SmartReader struct {
 	mu                           sync.Mutex
 	wg                           sync.WaitGroup
 	once                         sync.Once
-	ram, disk                    cacheLRU
+	ram                          *ramTier
+	disk                         cacheLRU
+	resources                    *ResourceBudget
 	dir                          string
 	pool                         *cachePool
 	unique                       int64
@@ -50,7 +52,11 @@ func (r *RemoteDrive) SmartReader(ctx context.Context, cfg CacheConfig) (*SmartR
 	if cfg.RAMBytes < 0 || cfg.DiskBytes < 0 {
 		return nil, ErrFile
 	}
-	c := &SmartReader{drive: r, ram: newLRU(cfg.RAMBytes), disk: newLRU(cfg.DiskBytes), pending: make(map[cacheKey]*cacheFlight), prefetch: cfg.Prefetch, last: -1}
+	var resources *ResourceBudget
+	if r.e != nil {
+		resources = r.e.cfg.Resources
+	}
+	c := &SmartReader{drive: r, resources: resources, ram: newRAM(cfg.RAMBytes, resources), disk: newLRU(cfg.DiskBytes), pending: make(map[cacheKey]*cacheFlight), prefetch: cfg.Prefetch, last: -1}
 	c.ctx, c.cancel = context.WithCancel(ctx)
 	if err := c.status(ctx); err != nil {
 		c.cancel()
@@ -120,7 +126,7 @@ func (c *SmartReader) start(i int) *cacheFlight {
 		}
 		f.data = c.loadDisk(k)
 		if f.data == nil {
-			if hit := c.ram.touch(k); hit != nil {
+			if hit := c.ram.lookup(k); hit != nil {
 				f.data = hit.data
 			} else if c.drive.e == nil {
 				f.err = ErrFile
@@ -139,9 +145,8 @@ func (c *SmartReader) start(i int) *cacheFlight {
 			}
 		}
 		delete(c.pending, k)
-		if f.err == nil && ctx.Err() == nil && int64(k.size) <= c.ram.limit {
-			c.ram.reserve(int64(k.size), "")
-			c.ram.add(k, f.data)
+		if f.err == nil && ctx.Err() == nil {
+			c.ram.retain(k, f.data)
 		}
 	}()
 	return f
@@ -162,7 +167,7 @@ func (c *SmartReader) readBlock(ctx context.Context, i int, pin bool, reused *bo
 		return nil, err
 	}
 	if !pin {
-		if hit := c.ram.touch(k); hit != nil {
+		if hit := c.ram.lookup(k); hit != nil {
 			if reused != nil {
 				*reused = true
 				c.disk.touch(k)
@@ -223,8 +228,17 @@ func (c *SmartReader) ahead(i int) {
 	if !c.prefetch || prev < 0 || prev+1 != i || i+1 >= len(c.drive.parts) || c.speculative != nil || c.ctx.Err() != nil {
 		return
 	}
+	if c.drive.e != nil && c.drive.e.cfg.LowPower {
+		return
+	}
+	if c.resources != nil {
+		s := c.resources.Stats()
+		if s.Profile == PowerEco || s.Thermal >= ThermalWarm {
+			return
+		}
+	}
 	k := keyOf(c.drive.parts[i+1])
-	if c.pending[k] != nil || c.ram.entries[k] != nil || c.disk.entries[k] != nil || int64(k.size+c.drive.parts[i].size) > max(c.ram.limit, c.disk.limit) {
+	if c.pending[k] != nil || c.ram.lookup(k) != nil || c.disk.entries[k] != nil || int64(k.size+c.drive.parts[i].size) > max(c.ram.capacity(), c.disk.limit) {
 		return
 	}
 	f := c.start(i + 1)
@@ -366,7 +380,7 @@ func (c *SmartReader) Clear() error {
 	if c.ctx.Err() != nil {
 		return ErrClosed
 	}
-	c.ram = newLRU(c.ram.limit)
+	c.ram.clear()
 	c.last = -1
 	if c.dir == "" {
 		return nil
@@ -386,7 +400,7 @@ func (c *SmartReader) Close() error {
 	c.once.Do(func() {
 		c.mu.Lock()
 		c.cancel()
-		c.ram = newLRU(0)
+		c.ram.clear()
 		c.mu.Unlock()
 		c.wg.Wait()
 		c.releaseDisk()

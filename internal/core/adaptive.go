@@ -14,15 +14,17 @@ type streamController struct {
 	lanes, limit int
 	tiny         bool
 
-	epoch int
-	count int
-	bytes int64
-	busy  time.Duration
+	epoch  int
+	count  int
+	bytes  int64
+	busy   time.Duration
+	serial time.Duration // ordered reads + hashing cannot overlap one another
 
 	// Before doubling, remember the last useful window for rollback.
 	previous int
 	baseline float64
 	hold     int
+	slow     int // complete high-latency windows since the last probe
 }
 
 func newStreamController(limit int, list []entry) streamController {
@@ -40,8 +42,8 @@ func newStreamController(limit int, list []entry) streamController {
 func (c *streamController) reset(lanes, hold int) {
 	c.epoch++
 	c.lanes = max(1, min(c.limit, lanes))
-	c.count, c.bytes, c.busy = 0, 0, 0
-	c.hold = hold
+	c.count, c.bytes, c.busy, c.serial = 0, 0, 0, 0
+	c.hold, c.slow = hold, 0
 	c.previous, c.baseline = 0, 0
 }
 
@@ -55,10 +57,17 @@ func (c *streamController) failure(epoch int) {
 }
 
 func (c *streamController) ack(epoch int, n int64, elapsed time.Duration) {
+	c.ackPrepared(epoch, n, elapsed, 0)
+}
+
+func (c *streamController) ackPrepared(epoch int, n int64, elapsed, serial time.Duration) {
 	if epoch != c.epoch || c.limit == 1 {
 		return
 	}
-	if elapsed >= 5*time.Second {
+	// Retreat on a cold stall. Once a path has a measured baseline,
+	// compare useful throughput instead. An absolute cutoff forever
+	// pins slow but scalable links to one lane.
+	if elapsed >= 5*time.Second && c.lanes > 1 && c.baseline == 0 {
 		c.failure(epoch)
 		return
 	}
@@ -68,12 +77,13 @@ func (c *streamController) ack(epoch int, n int64, elapsed time.Duration) {
 		c.lanes = min(c.lanes+1, c.limit)
 		return
 	}
-	if !c.tiny && n <= smallFile {
+	if !c.tiny && n < smallFile {
 		return
 	}
 	c.count++
 	c.bytes += n
 	c.busy += max(time.Microsecond, elapsed)
+	c.serial += serial
 	if c.count < c.lanes {
 		return
 	}
@@ -81,7 +91,14 @@ func (c *streamController) ack(epoch int, n int64, elapsed time.Duration) {
 	// can approach zero when several requests finish in the same tick.
 	rate := float64(c.bytes) * float64(c.lanes) / c.busy.Seconds()
 	mean := c.busy / time.Duration(c.count)
-	c.count, c.bytes, c.busy = 0, 0, 0
+	// At this window, can the ordered reader feed the path? Its samples
+	// are per flow. For multiple concurrent producers the caller skips
+	// this bound. A faster path alone cannot exceed the source rate.
+	sourceLimited := c.serial >= mean
+	if sourceLimited {
+		rate = min(rate, float64(c.bytes)/c.serial.Seconds())
+	}
+	c.count, c.bytes, c.busy, c.serial = 0, 0, 0, 0
 
 	if c.previous != 0 {
 		// A capped step (e.g. 16 -> 17) cannot gain 12% even under ideal
@@ -92,7 +109,7 @@ func (c *streamController) ack(epoch int, n int64, elapsed time.Duration) {
 			return
 		}
 	}
-	if c.previous == 0 && c.baseline > 0 && rate < c.baseline*.65 {
+	if !sourceLimited && c.previous == 0 && c.baseline > 0 && rate < c.baseline*.65 {
 		c.failure(epoch)
 		return
 	}
@@ -101,11 +118,23 @@ func (c *streamController) ack(epoch int, n int64, elapsed time.Duration) {
 		c.hold--
 		return
 	}
-	if c.lanes == c.limit || mean >= 2*time.Second {
+	if sourceLimited || c.lanes == c.limit {
+		c.slow = 0
 		return
 	}
+	next := c.lanes * 2
+	if mean >= 2*time.Second {
+		// Avoid doubling queued bytes on high-latency paths. A single
+		// extra lane is kept only if the next window justifies it.
+		c.slow++
+		if c.slow < 5 {
+			return
+		}
+		next = c.lanes + 1
+	}
+	c.slow = 0
 	c.previous = c.lanes
-	c.lanes = min(c.limit, c.lanes*2)
+	c.lanes = min(c.limit, next)
 	c.epoch++
 }
 
@@ -119,6 +148,7 @@ type streamWindows struct {
 
 type peerWindow struct {
 	streamController
+	ceiling               int // negotiated cap, independent of temporary thermal limits
 	users, active, warmup int
 	waiting               list.List // one FIFO entry per send loop, not per block
 }
@@ -139,16 +169,17 @@ func (s *streamWindows) join(peer string, limit int, list []entry) *streamFlow {
 	// A tiny batch keeps its own latency policy and can bypass a saturated
 	// bulk window. Both still acquire the engine's priority upload slots.
 	if c.tiny {
-		w = &peerWindow{streamController: c}
+		w = &peerWindow{streamController: c, ceiling: c.limit}
 	} else if w == nil {
 		if s.peers == nil {
 			s.peers = make(map[string]*peerWindow)
 		}
-		w = &peerWindow{streamController: c, warmup: c.lanes}
+		w = &peerWindow{streamController: c, ceiling: c.limit, warmup: c.lanes}
 		s.peers[peer] = w
-	} else if c.limit < w.limit {
+	} else if c.limit < w.ceiling {
 		// Keep the most conservative advertised cap for this group.
-		w.limit = c.limit
+		w.ceiling = c.limit
+		w.limit = min(w.limit, w.ceiling)
 		w.reset(w.lanes, 0)
 		w.warmup = w.lanes
 	}
@@ -168,9 +199,20 @@ func (w *peerWindow) wake() {
 // A blocked send loop must keep processing its own completions. A wakeup
 // is a hint to recheck capacity, not a reservation that can leak on cancel.
 func (f *streamFlow) reserve() (int, <-chan struct{}) {
+	return f.reserveCapped(StreamLimit)
+}
+
+func (f *streamFlow) reserveCapped(cap int) (int, <-chan struct{}) {
 	f.set.mu.Lock()
 	defer f.set.mu.Unlock()
 	w := f.w
+	// Do not cancel a running block on a thermal hint. Lowering the
+	// window drains it, lifting the limit allows future probes again.
+	w.limit = max(1, min(w.ceiling, cap))
+	if w.lanes > w.limit {
+		w.reset(w.limit, 0)
+		w.warmup = 0
+	}
 	if w.active >= w.lanes || w.waiting.Front() != f.entry {
 		if f.entry == nil {
 			f.entry = w.waiting.PushBack(f.ready)
@@ -233,6 +275,9 @@ func (f *streamFlow) complete(epoch int, n int64, t blockTiming, success bool) i
 			w.warmup--
 		} else {
 			before := w.lanes
+			if w.users > 1 {
+				t.serial = 0
+			}
 			w.observe(epoch, n, t)
 			if w.lanes > before && !w.tiny {
 				w.warmup = w.lanes

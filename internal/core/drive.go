@@ -365,9 +365,17 @@ func (r *RemoteDrive) ReadAtContext(ctx context.Context, b []byte, off int64) (i
 
 // CachedReader shares verified immutable extents between overlapping reads.
 // The cache lives only for this reader and retains at most two extents.
-func (r *RemoteDrive) CachedReader() *DriveReader { return &DriveReader{drive: r} }
+func (r *RemoteDrive) CachedReader() *DriveReader {
+	c := &DriveReader{drive: r}
+	if r.e != nil && r.e.cfg.Resources != nil && r.e.cfg.Resources.limits.DriveRAMBytes > 0 {
+		c.ram = newRAM(2*maxExtent, r.e.cfg.Resources)
+		c.ram.maxEntries = 2
+	}
+	return c
+}
 
 type DriveReader struct {
+	ram   *ramTier
 	drive *RemoteDrive
 	mu    sync.Mutex
 	slots [2]struct {
@@ -389,6 +397,17 @@ func (c *DriveReader) readBlock(ctx context.Context, i int) ([]byte, error) {
 	}
 	if !c.drive.canRead() {
 		return nil, ErrRejected
+	}
+	if c.ram != nil {
+		k := keyOf(c.drive.parts[i])
+		if hit := c.ram.lookup(k); hit != nil {
+			return hit.data, nil
+		}
+		b, err := c.drive.block(ctx, i)
+		if err == nil {
+			c.ram.retain(k, b)
+		}
+		return b, err
 	}
 	c.mu.Lock()
 	slot := &c.slots[i%2]
@@ -449,7 +468,7 @@ func (r *RemoteDrive) fetch(ctx context.Context, w io.Writer, basis *os.File, ca
 		if r.e.ctx.Err() != nil {
 			return 0, ErrClosed
 		}
-		window = min(4, r.e.cfg.MaxStreams)
+		window = min(4, r.e.cfg.MaxStreams, r.e.cfg.Resources.streamLimit())
 		if !r.canRead() {
 			return 0, ErrRejected
 		}

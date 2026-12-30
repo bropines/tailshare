@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"sync"
 )
@@ -58,6 +59,30 @@ func repetitive(sample []byte) bool {
 }
 
 func encodeChunk(input io.ReadSeeker, n int64, sum string) (string, []byte, func(), error) {
+	return encodeBlock(input, n, sum, nil)
+}
+
+// Stop compressing as soon as the minimum savings become impossible,
+// without growing a bytes.Buffer beyond the reserved payload.
+var errCodecFull = errors.New("compressed block exceeds savings threshold")
+
+type codecBuffer struct {
+	data []byte
+	used int
+}
+
+func (b *codecBuffer) Write(p []byte) (int, error) {
+	if len(p) > len(b.data)-b.used {
+		return 0, errCodecFull
+	}
+	b.used += copy(b.data[b.used:], p)
+	return len(p), nil
+}
+
+func encodeBlock(input io.ReadSeeker, n int64, sum string, r *ResourceBudget) (string, []byte, func(), error) {
+	if !r.compressionAllowed() {
+		return "", nil, nil, nil
+	}
 	if n == chunkSize && sum == fullZeroDigest() {
 		return "zero", nil, nil, nil
 	}
@@ -75,26 +100,66 @@ func encodeChunk(input io.ReadSeeker, n int64, sum string) (string, []byte, func
 	if n < sampleSize || !repetitive(part) {
 		return "", nil, nil, nil
 	}
+	// A repeated header alone says little about an archive, image or disk
+	// block. Sample the interior before reserving a compressor. Always reset
+	// the reader; sampling never substitutes for the full block digest.
+	if n >= 8*sampleSize {
+		if _, err := input.Seek((n-sampleSize)/2, io.SeekStart); err != nil {
+			return "", nil, nil, err
+		}
+		if _, err := io.ReadFull(input, part); err != nil {
+			return "", nil, nil, err
+		}
+		if _, err := input.Seek(0, io.SeekStart); err != nil {
+			return "", nil, nil, err
+		}
+		if !repetitive(part) {
+			return "", nil, nil, nil
+		}
+	}
 	select {
 	case encoders <- struct{}{}:
 	default:
 		return "", nil, nil, nil
 	}
 	var out bytes.Buffer
-	release := func() { clear(out.Bytes()); <-encoders }
-	w, _ := flate.NewWriter(&out, flate.BestSpeed)
+	dst := io.Writer(&out)
+	var fixed codecBuffer
+	var reserved []byte
+	if r != nil {
+		reserved = r.tryEncode(n)
+		if reserved == nil {
+			<-encoders
+			return "", nil, nil, nil
+		}
+
+		fixed.data = reserved[:n-n/8]
+		dst = &fixed
+	}
+	release := func() {
+		if r != nil {
+			r.put(reserved)
+		} else {
+			clear(out.Bytes())
+		}
+		<-encoders
+	}
+	w, _ := flate.NewWriter(dst, flate.BestSpeed)
 	_, err := io.CopyN(w, input, n)
 	if closeErr := w.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil {
+	if err != nil && err != errCodecFull {
 		release()
 		return "", nil, nil, err
 	}
-	if int64(out.Len()) > n-n/8 {
+	if err == errCodecFull || int64(out.Len()) > n-n/8 {
 		release()
 		_, err = input.Seek(0, io.SeekStart)
 		return "", nil, nil, err
+	}
+	if r != nil {
+		return "deflate", fixed.data[:fixed.used], release, nil
 	}
 	return "deflate", out.Bytes(), release, nil
 }

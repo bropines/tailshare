@@ -101,3 +101,38 @@ func ClearDriveCache(dir string) error        { return core.ClearDriveCache(dir)
 func PinnedEntries(ctx context.Context, dir string) ([]DriveEntry, error) {
 	return core.PinnedEntries(ctx, dir)
 }
+
+// Optional SDK facilities. See docs/sdk-integration.md.
+type (
+	Capabilities        = core.Capabilities
+	StorageInfo         = core.StorageInfo
+	Outbox              = core.Outbox
+	Job                 = core.Job
+	ResourceBudget      = core.ResourceBudget
+	ResourceLimits      = core.ResourceLimits
+	ResourceStats       = core.ResourceStats
+	PowerProfile        = core.PowerProfile
+	ThermalLevel        = core.ThermalLevel
+	TransferDiagnostics = core.TransferDiagnostics
+)
+
+const (
+	PowerAuto        = core.PowerAuto
+	PowerPerformance = core.PowerPerformance
+	PowerBalanced    = core.PowerBalanced
+	PowerEco         = core.PowerEco
+	ThermalNormal    = core.ThermalNormal
+	ThermalWarm      = core.ThermalWarm
+	ThermalHot       = core.ThermalHot
+	ThermalCritical  = core.ThermalCritical
+)
+
+func NewResourceBudget(limits ResourceLimits) (*ResourceBudget, error) {
+	return core.NewResourceBudget(limits)
+}
+
+// ErrorCode categorizes errors without including host paths or peer names.
+func ErrorCode(err error) string { return core.ErrorCode(err) }
+
+type BatchEntry = core.BatchEntry
+type Preview = core.Preview

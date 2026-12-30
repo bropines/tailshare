@@ -16,6 +16,16 @@ const Port = 28116
 const StreamLimit = 32
 
 type Config struct {
+	// NotifyDecision emits accepted and rejected for local consent decisions.
+	NotifyDecision bool
+	// AdaptiveBlocks opts into smaller Fast Send blocks for slow or power-limited uploads.
+	AdaptiveBlocks bool
+	// Diagnostics attaches local cumulative timings to outgoing chunk progress.
+	// Off by default. Timings are never sent to the peer.
+	Diagnostics bool
+	// Resources optionally shares a budget across engines. Nil preserves
+	// the original limits and uses the process-wide sync.Pool.
+	Resources *ResourceBudget
 	// Authorize optionally restricts transfers in addition to pins and consent.
 	// False denies access. Called repeatedly and concurrently without
 	// holding engine locks. Return promptly, including for every file block.
@@ -26,6 +36,17 @@ type Config struct {
 	Certificate tls.Certificate
 	// ReceiveDir must be a private absolute directory. Empty disables incoming files.
 	ReceiveDir string
+	// ReceiptDir opts into durable delivery receipts for chunked files and
+	// batches. Use a dedicated private absolute directory outside ReceiveDir.
+	// Keep it stable for this profile. Empty keeps only short-lived RAM receipts.
+	ReceiptDir string
+	// BatchHashWorkers opts into hashing events and 1–4 pre-offer workers.
+	// Item.Open must support concurrent opens. Zero keeps serial preparation
+	// without new events. LowPower always uses at most one worker.
+	BatchHashWorkers int
+	// ParallelSync overlaps the file flush with the mandatory full SHA-256
+	// reread after the final block of a large single file. Ignored in eco mode.
+	ParallelSync bool
 	// DisableFastFiles forces the legacy pre-hash offer for outgoing single files.
 	DisableFastFiles bool
 	// LowPower limits concurrency and skips optional compression in both directions.
@@ -75,6 +96,9 @@ type Config struct {
 }
 
 type Event struct {
+	BlockBytes int64 `json:",omitempty"`
+	// Diagnostics is a new immutable snapshot per progress event when requested.
+	Diagnostics *TransferDiagnostics `json:",omitempty"`
 	// Verified chunk diagnostics for both directions. PayloadBytes excludes retries, TLS and headers.
 	PayloadBytes, ReusedBytes int64
 	Window, Retries           int

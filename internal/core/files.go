@@ -276,6 +276,27 @@ func (e *Engine) fileHash(ctx context.Context, r io.Reader) (string, error) {
 }
 
 func (e *Engine) hashReader(ctx context.Context, r io.Reader, dst io.Writer) error {
+	// Share the hash worker in block-sized quanta so a long final verification
+	// cannot starve the next send or ignore a thermal change.
+	budget := e.cfg.Resources
+	if budget == nil {
+		return e.hashPart(ctx, r, dst)
+	}
+	part := io.LimitedReader{R: r}
+	for {
+		if err := budget.hash(ctx, e.ctx); err != nil {
+			return err
+		}
+		part.N = chunkSize
+		err := e.hashPart(ctx, &part, dst)
+		budget.releaseHash()
+		if err != nil || part.N != 0 {
+			return err
+		}
+	}
+}
+
+func (e *Engine) hashPart(ctx context.Context, r io.Reader, dst io.Writer) error {
 	buf := buffers.Get().(*[128 << 10]byte)
 	defer releaseBuffer(buf)
 	for {
@@ -339,6 +360,17 @@ func (s *source) hashFile(ctx context.Context, e *Engine) (string, error) {
 }
 
 func (s source) blockHash(ctx context.Context, e *Engine, f *os.File, b block) (string, error) {
+	// The batch manifest already hashes an entire one-block file.
+	// Recheck resume candidates against the current source, even on a hit.
+	if s.batchHash != "" && !s.probe && b.offset == 0 && b.n == s.info.Size() {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if e.ctx.Err() != nil {
+			return "", ErrClosed
+		}
+		return s.batchHash, nil
+	}
 	i := b.offset / chunkSize
 	if s.file == f && b.offset >= 0 && b.offset%chunkSize == 0 && i < int64(len(s.hashes)) &&
 		b.n == min(chunkSize, s.info.Size()-b.offset) {
@@ -420,6 +452,13 @@ func (e *Engine) sendOpenFile(ctx context.Context, peer string, f *os.File, name
 	if err != nil {
 		return err
 	}
+	queued, fromQueue := ctx.Value(queuedKey{}).(queuedSend)
+	if fromQueue {
+		if queued.job.Pin != ctx.Value(expectedPin{}) || queued.job.Peer != peer {
+			return ErrUntrusted
+		}
+		id = queued.job.Operation
+	}
 	m := message{ID: id, Name: name, Kind: kind, MIME: media, Total: info.Size()}
 	src := source{file: f, info: info}
 	m.Chunks = true
@@ -453,6 +492,12 @@ func (e *Engine) sendOpenFile(ctx context.Context, peer string, f *os.File, name
 		m.SHA256, err = src.hashFile(ctx, e)
 		if err != nil {
 			return err
+		}
+		if fromQueue {
+			if m.SHA256 != queued.job.SHA256 {
+				return ErrFile
+			}
+			*queued.offered = true
 		}
 		if err = e.exchange(ctx, peer, "POST", offers, &m, "accepted"); err != nil {
 			return err

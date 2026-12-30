@@ -21,9 +21,10 @@ func keyOf(p extent) cacheKey   { return cacheKey{p.hash, p.size} }
 func (k cacheKey) name() string { return hex.EncodeToString(k.hash[:]) + ".blk" }
 
 type cacheEntry struct {
-	key  cacheKey
-	data []byte // nil in the disk LRU
-	held bool   // present at the start of an export and still needed
+	shared *list.Element // optional RAM-only global eviction link
+	key    cacheKey
+	data   []byte // nil in the disk LRU
+	held   bool   // present at the start of an export and still needed
 }
 type cacheLRU struct {
 	limit, used int64

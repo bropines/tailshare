@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -69,6 +70,9 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.Event == nil || cfg.Pin == nil || cfg.Identify == nil || cfg.Dial == nil || Fingerprint(cfg.Certificate) == "" || cfg.Certificate.PrivateKey == nil {
 		return nil, errors.New("incomplete tailshare configuration")
 	}
+	if cfg.BatchHashWorkers < 0 || cfg.BatchHashWorkers > 4 {
+		return nil, errors.New("BatchHashWorkers must be between 0 and 4")
+	}
 	if cfg.MaxStreams == 0 {
 		cfg.MaxStreams = StreamLimit
 	}
@@ -85,6 +89,9 @@ func New(cfg Config) (*Engine, error) {
 		return nil, errors.New("invalid offer lifetime")
 	}
 	if err := prepareStorage(&cfg); err != nil {
+		return nil, err
+	}
+	if err := prepareReceipts(&cfg); err != nil {
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
@@ -118,7 +125,7 @@ func validLink(s string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "tg" || u.Scheme == "spotify" || u.Scheme == "discord" || u.Scheme == "steam" || u.Scheme == "zoommtg") && u.Hostname() != "" && u.User == nil
 }
 
-func (e *Engine) decide(id string, accept bool) error {
+func (e *Engine) decide(id string, accept bool, indices []int, basis *os.File) error {
 	var cancelled *offer
 	e.mu.Lock()
 	defer func() {
@@ -130,6 +137,19 @@ func (e *Engine) decide(id string, accept bool) error {
 	for wireID, o := range e.pending {
 		if o.localID != id || o.accepted || e.ctx.Err() != nil {
 			continue
+		}
+		if basis != nil && (!o.meta.sparse || o.meta.Kind == "batch" || o.meta.Total == 0) {
+			return ErrOffer
+		}
+		var subset message
+		if indices != nil {
+			var err error
+			subset, err = selected(o.meta, indices)
+			if err != nil {
+				return err
+			}
+			original := o.meta.access(o.peer, o.pin, false)
+			subset.original = &original
 		}
 		allowed := !accept || e.checkLocked(o)
 		if e.pending[wireID] != o || o.accepted || e.ctx.Err() != nil {
@@ -146,22 +166,31 @@ func (e *Engine) decide(id string, accept bool) error {
 			return ErrRejected
 		}
 		if accept {
+			if indices != nil {
+				o.meta = subset
+			}
 			o.accepted = true
+			if e.cfg.NotifyDecision {
+				e.cfg.Event(o.event("accepted"))
+			}
 			if o.meta.Chunks {
-				e.startReception(o)
+				e.startReception(o, basis)
 			} else {
 				o.timer = time.AfterFunc(2*ioTimeout, func() { e.expire(wireID, o, "expired") })
 			}
 		} else {
 			delete(e.pending, wireID)
+			if e.cfg.NotifyDecision {
+				e.cfg.Event(o.event("rejected"))
+			}
 		}
 		o.decision <- accept
 		return nil
 	}
 	return ErrOffer
 }
-func (e *Engine) Accept(id string) error { return e.decide(id, true) }
-func (e *Engine) Reject(id string) error { return e.decide(id, false) }
+func (e *Engine) Accept(id string) error { return e.decide(id, true, nil, nil) }
+func (e *Engine) Reject(id string) error { return e.decide(id, false, nil, nil) }
 
 func (e *Engine) expire(id string, o *offer, kind string) {
 	e.mu.Lock()
@@ -238,6 +267,11 @@ func (e *Engine) proposeMessage(peer string, m message) (*offer, error) {
 	}
 	if !e.allowed(m.access(peer, pin, false)) {
 		return nil, ErrRejected
+	}
+	if m.Chunks && e.cfg.ReceiptDir != "" {
+		if _, delivered, err := e.lookupReceipt(peer, pin, id); err != nil || delivered {
+			return nil, ErrBusy
+		}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -11,11 +11,18 @@ import (
 // larger one so its ReadFrom calls do fewer source reads and TLS writes.
 // Small requests and paced sends retain the original flush granularity.
 const bulkBuffer = 64 << 10
+const ecoBuffer = 32 << 10
 
 var requestBuffers = sync.Pool{New: func() any { return bufio.NewWriterSize(io.Discard, bulkBuffer) }}
 
+var ecoRequestBuffers = sync.Pool{New: func() any { return bufio.NewWriterSize(io.Discard, ecoBuffer) }}
+
 func writeBlockRequest(dst io.Writer, req *http.Request) error {
-	w := requestBuffers.Get().(*bufio.Writer)
+	return writeBufferedRequest(dst, req, &requestBuffers)
+}
+
+func writeBufferedRequest(dst io.Writer, req *http.Request, pool *sync.Pool) error {
+	w := pool.Get().(*bufio.Writer)
 	w.Reset(dst)
 	err := req.Write(w)
 	if err == nil {
@@ -25,7 +32,7 @@ func writeBlockRequest(dst io.Writer, req *http.Request) error {
 	w.Reset(io.Discard)
 	buf := w.AvailableBuffer()
 	clear(buf[:cap(buf)])
-	requestBuffers.Put(w)
+	pool.Put(w)
 	return err
 }
 

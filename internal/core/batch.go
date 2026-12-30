@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"fmt"
-	"io"
 	"mime"
 	"os"
 	"path"
@@ -102,6 +101,7 @@ func validateBatch(list []entry, limit int64) (int64, error) {
 type source struct {
 	probe, sparse, codec bool
 	inline, inlineHash   string
+	batchHash            string // complete one-block digest for opt-in prepared batches
 	buffer               []byte // one immutable block, only for deferred-digest files
 	item                 Item
 	info                 os.FileInfo
@@ -158,6 +158,12 @@ func (e *Engine) sendBatch(ctx context.Context, peer string, items []Item, parts
 	sources := make([]source, len(items))
 	list := make([]entry, len(items))
 	for i, x := range items {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if e.ctx.Err() != nil {
+			return ErrClosed
+		}
 		if len(x.Name) > 1024 {
 			return ErrFile
 		}
@@ -185,20 +191,6 @@ func (e *Engine) sendBatch(ctx context.Context, peer string, items []Item, parts
 		if s.item.Dir {
 			continue
 		}
-		f, closeFile, err := s.open()
-		if err != nil {
-			return err
-		}
-		if !s.unchanged(f) {
-			closeFile()
-			return ErrFile
-		}
-		sum, err := e.fileHash(ctx, io.NewSectionReader(f, 0, s.info.Size()))
-		closeFile()
-		if err != nil {
-			return err
-		}
-		list[i].SHA256 = sum
 		list[i].Total = s.info.Size()
 		typ := s.item.MIME
 		if typ == "" {
@@ -209,6 +201,13 @@ func (e *Engine) sendBatch(ctx context.Context, peer string, items []Item, parts
 			typ = "application/octet-stream"
 		}
 		list[i].MIME = typ
+	}
+	id, err := newID()
+	if err != nil {
+		return err
+	}
+	if err := e.hashBatch(ctx, peer, id, sources, list); err != nil {
+		return err
 	}
 	if len(parts) > 0 {
 		inline := make([]source, len(parts), len(parts)+len(items))
@@ -223,17 +222,29 @@ func (e *Engine) sendBatch(ctx context.Context, peer string, items []Item, parts
 	if err != nil {
 		return err
 	}
-	id, err := newID()
-	if err != nil {
-		return err
-	}
 	m := message{ID: id, Kind: "batch", Name: fmt.Sprintf("%d items", len(list)), Total: total, Entries: list, Chunks: true}
+	names, selectable := ctx.Value(selectableKey{}).(*[]string)
+	m.selectable = selectable
 	ctx = e.withUpload(ctx, peer, m)
 	if err = e.exchange(ctx, peer, "POST", batchOffers, &m, "accepted"); err != nil {
 		return err
 	}
 	if !m.Chunks || m.Offset != 0 {
 		return ErrProtocol
+	}
+	if selectable {
+		if len(m.selection) > 0 {
+			filtered := make([]source, 0, len(m.Entries))
+			for i, src := range sources {
+				if chosen(m.selection, i) {
+					filtered = append(filtered, src)
+				}
+			}
+			sources, list = filtered, m.Entries
+		}
+		for _, en := range list {
+			*names = append(*names, en.Name)
+		}
 	}
 	return e.sendChunks(ctx, peer, m, sources, list)
 }

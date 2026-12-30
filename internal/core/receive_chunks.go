@@ -24,6 +24,8 @@ type target struct {
 	status     []byte // 0 missing, 1 writing, 2 verified
 }
 type reception struct {
+	basis         *os.File
+	basisHints    []bool
 	sparse, codec bool
 	pieces        *pieceMap
 	available     []byte
@@ -53,9 +55,9 @@ func (s *reception) wake() {
 	default:
 	}
 }
-func (e *Engine) startReception(o *offer) {
+func (e *Engine) startReception(o *offer, basis *os.File) {
 	ctx, cancel := context.WithCancel(e.ctx)
-	s := &reception{codec: o.meta.codec, reuse: o.meta.Reuse, ctx: ctx, ready: make(chan struct{}), batch: o.meta.Kind == "batch", signal: make(chan struct{}, 1), ev: o.event("progress")}
+	s := &reception{basis: basis, codec: o.meta.codec, reuse: o.meta.Reuse, ctx: ctx, ready: make(chan struct{}), batch: o.meta.Kind == "batch", signal: make(chan struct{}, 1), ev: o.event("progress")}
 	o.session = s
 	o.abort = cancel
 	go e.runReception(o, s, checkpoint)
@@ -131,7 +133,9 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 		s.part = e.partPath(o)
 	}
 	owned := false
-	if _, busy := writing.LoadOrStore(s.part, true); busy {
+	if s.basis != nil && sameBasis(s.basis, s.part) {
+		s.initErr = ErrFile
+	} else if _, busy := writing.LoadOrStore(s.part, true); busy {
 		s.initErr = ErrBusy
 	} else {
 		owned = true
@@ -145,6 +149,9 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 		} else {
 			defer e.release(s.part)
 			s.initErr = e.setup(o, s)
+			if s.initErr == nil {
+				s.hintBasis()
+			}
 			if s.batch && !s.sparse {
 				defer os.RemoveAll(s.part)
 			}
@@ -189,7 +196,17 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 			_ = os.Truncate(s.part, min(n, o.meta.Total))
 		}
 	}
-	allowed := success && e.admits(o)
+	dst := filepath.Join(e.cfg.ReceiveDir, o.localID+".bin")
+	var journal string
+	var published, promoted bool
+	var journalErr error
+	if success && e.cfg.ReceiptDir != "" {
+		journal, journalErr = e.stageReceipt(o, s.final, dst)
+		if journalErr == nil {
+			defer func() { e.finishReceipt(journal, published, promoted) }()
+		}
+	}
+	allowed := success && journalErr == nil && e.admits(o)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if s.pieces != nil && (o.discard || (!success && s.commit && s.ctx.Err() == nil)) {
@@ -204,12 +221,17 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 		return
 	}
 	delete(e.pending, id)
-	dst := filepath.Join(e.cfg.ReceiveDir, o.localID+".bin")
 	state := "failed"
 	ev := o.event(state)
 	if o.cancelled {
 		ev.Type = "cancelled"
 	} else if allowed && s.ctx.Err() == nil && o.pin == e.cfg.Pin(o.peer) && os.Rename(s.part, dst) == nil {
+		published = true
+		if journal != "" {
+			// Publish the receipt before the host may move the payload.
+			// Recovery also understands an unpromoted journal.
+			promoted = os.Rename(journal+".pending", journal) == nil
+		}
 		if s.pieces != nil {
 			_ = os.Remove(s.part + ".map")
 		}
@@ -284,17 +306,7 @@ func (e *Engine) verify(s *reception) bool {
 			}
 			continue
 		}
-		f, err := os.OpenFile(t.path, os.O_RDWR, 0)
-		if err != nil {
-			return false
-		}
-		sum, err := e.fileHash(s.ctx, f)
-		synced := f.Sync()
-		closed := f.Close()
-		if e.cfg.MarkFile != nil && e.cfg.MarkFile(t.path) != nil {
-			return false
-		}
-		if err != nil || sum != t.hash || synced != nil || closed != nil {
+		if !e.verifyTarget(s.ctx, t, !s.batch) {
 			return false
 		}
 	}
@@ -318,7 +330,7 @@ func (e *Engine) session(peer, id string) *reception {
 
 // Wait for the receipt on the committing connection. For large files,
 // a bounded long poll keeps both HTTP deadlines and trust checks active.
-func (e *Engine) endSession(peer, id string, cancel bool) string {
+func (e *Engine) endSession(peer, pin, id string, cancel bool) string {
 	var final string
 	if !cancel {
 		if key, sum, ok := strings.Cut(id, "/"); ok {
@@ -328,8 +340,11 @@ func (e *Engine) endSession(peer, id string, cancel bool) string {
 			id, final = key, sum
 		}
 	}
-	state, done := e.requestCommit(peer, id, cancel, final)
+	state, done := e.requestPinnedCommit(peer, pin, id, cancel, final)
 	if done == nil {
+		if !cancel && state == "failed" && e.cfg.ReceiptDir != "" && e.deliveryState(peer, pin, id, &final) == "confirmed" {
+			return "delivered"
+		}
 		return state
 	}
 	timer := time.NewTimer(5 * time.Second)
@@ -338,7 +353,7 @@ func (e *Engine) endSession(peer, id string, cancel bool) string {
 	case <-done:
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if r, ok := e.completed[id]; ok && r.peer == peer && r.pin == e.cfg.Pin(peer) && r.final == final && r.until.After(time.Now()) {
+		if r, ok := e.completed[id]; ok && r.peer == peer && r.pin == pin && pin == e.cfg.Pin(peer) && r.final == final && r.until.After(time.Now()) {
 			return r.state
 		}
 		return "failed"
@@ -347,13 +362,23 @@ func (e *Engine) endSession(peer, id string, cancel bool) string {
 	}
 }
 func (e *Engine) requestCommit(peer, id string, cancel bool, final string) (string, <-chan struct{}) {
+	return e.requestPinnedCommit(peer, e.cfg.Pin(peer), id, cancel, final)
+}
+
+func (e *Engine) requestPinnedCommit(peer, pin, id string, cancel bool, final string) (string, <-chan struct{}) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if pin == "" || pin != e.cfg.Pin(peer) || e.ctx.Err() != nil {
+		return "failed", nil
+	}
 	s := e.session(peer, id)
 	if s == nil {
-		if r, ok := e.completed[id]; ok && r.peer == peer && r.pin == e.cfg.Pin(peer) && r.final == final && time.Now().Before(r.until) {
+		if r, ok := e.completed[id]; ok && r.peer == peer && r.pin == pin && pin == e.cfg.Pin(peer) && r.final == final && time.Now().Before(r.until) {
 			return r.state, nil
 		}
+		return "failed", nil
+	}
+	if e.pending[id].pin != pin {
 		return "failed", nil
 	}
 	if cancel {
@@ -421,23 +446,23 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 		return "failed"
 	}
 	s := e.session(peer, args[0])
-	if s == nil || (*bound != nil && s != *bound) || s.closed || s.commit || idx >= len(s.targets) || off < s.base || (off-s.base)%chunkSize != 0 {
+	if s == nil || (*bound != nil && s != *bound) || s.closed || s.commit || idx >= len(s.targets) || off < s.base || (off-s.base)%s.unit() != 0 {
 		e.mu.Unlock()
 		return "failed"
 	}
 	*bound = s
 	t := s.targets[idx]
-	k := (off - s.base) / chunkSize
+	k := (off - s.base) / s.unit()
 	probe := coding == "" && n == 0 && s.pieces != nil
 	wireSize := n
 	if probe || coding != "" {
-		n = min(chunkSize, t.total-off)
+		n = min(s.unit(), t.total-off)
 	}
 	if coding != "" && (!s.codec || !validEncoding(coding, wireSize, n)) {
 		e.mu.Unlock()
 		return "invalid"
 	}
-	if k >= int64(len(t.status)) || n <= 0 || n != min(chunkSize, t.total-off) {
+	if k >= int64(len(t.status)) || n <= 0 || n != min(s.unit(), t.total-off) {
 		e.mu.Unlock()
 		return "invalid"
 	}
@@ -449,6 +474,10 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	if !duplicate {
 		t.status[k] = 1
 	}
+	basisProbe := probe && !duplicate && len(s.basisHints) > 0 && s.basisHints[k]
+	if basisProbe {
+		s.basisHints[k] = false
+	}
 	s.active++
 	e.receiving++
 	e.mu.Unlock()
@@ -457,12 +486,12 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	h := sha256.New()
 	var dst io.Writer = h
 	var f *os.File
-	if probe {
+	if probe && !basisProbe {
 		f, err = os.Open(t.path)
 		if err == nil {
 			r = io.NewSectionReader(f, off, n)
 		}
-	} else if !duplicate {
+	} else if !probe && !duplicate {
 		f, err = os.OpenFile(t.path, os.O_WRONLY, 0)
 		if err == nil {
 			dst = io.MultiWriter(h, io.NewOffsetWriter(f, off))
@@ -470,20 +499,16 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	}
 	var written int64
 	if err == nil {
-		if probe {
+		if basisProbe {
+			if e.copyBasis(s.ctx, s.basis, t.path, off, n, args[3]) {
+				written = n
+			} else {
+				err = ErrFile
+			}
+		} else if probe {
 			written, err = io.CopyN(dst, r, n)
 		} else if coding == "zero" {
-			// Different workers own disjoint ranges. Never truncate another
-			// worker's later write or skip stale bytes in a resumed file.
-			if f != nil {
-				if st, statErr := f.Stat(); statErr == nil && st.Size() <= off {
-					_, err = f.WriteAt([]byte{0}, off+n-1)
-					dst = h
-				}
-			}
-			if err == nil {
-				written, err = copyBlock(dst, zeroReader{}, n)
-			}
+			written, err = storeZeroBlock(f, off, n, args[3])
 		} else if coding == "deflate" {
 			written, err = inflateChunk(dst, idleReader{r, c}, wireSize, n)
 		} else {
@@ -495,13 +520,14 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 			}
 		}
 	}
+	validHash := basisProbe || coding == "zero" || hex.EncodeToString(h.Sum(nil)) == args[3]
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s.active--
 	e.receiving--
 	s.last = time.Now()
 	s.wake()
-	if e.session(peer, args[0]) != s || err != nil || written != n || hex.EncodeToString(h.Sum(nil)) != args[3] || s.ctx.Err() != nil {
+	if e.session(peer, args[0]) != s || err != nil || written != n || !validHash || s.ctx.Err() != nil {
 		if !duplicate {
 			t.status[k] = 0
 		}

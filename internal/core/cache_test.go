@@ -16,10 +16,17 @@ import (
 
 func cacheDrive(t *testing.T, b []byte, gate <-chan struct{}) *RemoteDrive {
 	t.Helper()
+	return cacheDriveBudget(t, b, gate, nil, false)
+}
+
+func cacheDriveBudget(t *testing.T, b []byte, gate <-chan struct{}, budget *ResourceBudget, eco bool) *RemoteDrive {
+	t.Helper()
 	ctx := context.Background()
 	var d *Drive
 	a, _ := pairConfigured(t, 0, -1, [2]int{}, func(i int, c *Config) {
 		if i == 0 {
+			c.Resources = budget
+			c.LowPower = eco
 			dial := c.Dial
 			var count atomic.Int32
 			c.Dial = func(ctx context.Context, p string) (net.Conn, error) {

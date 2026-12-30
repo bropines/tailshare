@@ -25,6 +25,9 @@ func (e *Engine) allowed(a AccessRequest) bool {
 }
 
 func (m message) access(peer, pin string, outgoing bool) AccessRequest {
+	if m.original != nil {
+		return *m.original
+	}
 	size := m.Total
 	if m.Kind == "text" || m.Kind == "link" {
 		size = int64(m.Size)
@@ -77,14 +80,15 @@ func (r *RemoteDrive) canRead() bool {
 }
 
 // checkLocked drops e.mu across the host callback. The caller must recheck
-// ownership and state after return. Offer metadata is immutable.
+// ownership and state after return. Snapshot the original policy before a concurrent subset decision.
 func (e *Engine) checkLocked(o *offer) bool {
 	if e.cfg.Authorize == nil {
 		return true
 	}
+	request := o.meta.access(o.peer, o.pin, false)
 	e.mu.Unlock()
 	defer e.mu.Lock()
-	return e.admits(o) && e.cfg.Pin(o.peer) == o.pin
+	return e.allowed(request) && e.cfg.Pin(o.peer) == o.pin
 }
 
 // payloadAllowedLocked runs before admitting a PUT. A racing close, expiry or
