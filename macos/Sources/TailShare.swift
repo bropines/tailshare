@@ -324,6 +324,23 @@ struct SendPane: View {
                 }
                 composer
             }
+            if !model.resumable.isEmpty {
+                Section(L("Resume sending", "Продолжить отправку")) {
+                    ForEach(model.resumable) { job in
+                        HStack {
+                            Text(job.name).lineLimit(1)
+                            Spacer()
+                            Button(L("Dismiss", "Убрать")) { model.send(Command("dismiss", id: job.id)) }
+                            Button(L("Resume…", "Продолжить…")) {
+                                if model.confirm(L("Send again?", "Повторить отправку?"),
+                                    job.name + "\n" + (job.peer ?? ""), L("Send", "Отправить")) {
+                                    model.send(Command("resume", id: job.id))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if !model.inbox.outgoing.isEmpty {
                 Section(L("Sending", "Отправляются")) {
                     ForEach(model.inbox.outgoing) { item in
@@ -331,7 +348,7 @@ struct SendPane: View {
                             HStack {
                                 Text(item.label).lineLimit(1)
                                 Spacer()
-                                Button(L("Cancel", "Прервать")) { model.send(Command("cancel", id: item.id, outgoing: true)) }
+                                TransferControls(model: model, item: item, outgoing: true)
                             }
                             TransferProgress(item: item, outgoing: true)
                             if item.done != nil {
@@ -546,11 +563,50 @@ struct NetworkPane: View {
     }
 }
 
+struct TransferControls: View {
+    @ObservedObject var model: Model
+    let item: Transfer
+    let outgoing: Bool
+    var body: some View {
+        HStack {
+            if ["batch", "file", "image"].contains(item.kind) {
+                Button(L("Pause", "Пауза")) { model.send(Command("pause", id: item.id, outgoing: outgoing)) }
+                Button(L("Cancel…", "Отменить…")) {
+                    if model.confirm(L("Cancel and discard?", "Отменить и удалить загруженную часть?"),
+                                     L("Remote removal requires a connection and Partial v2.", "Удаление на другом устройстве требует подключения и Partial v2."),
+                                     L("Discard", "Удалить")) {
+                        model.send(Command("discard", id: item.id, outgoing: outgoing, accepted: true))
+                    }
+                }
+            } else {
+                Button(L("Cancel", "Прервать")) { model.send(Command("cancel", id: item.id, outgoing: outgoing)) }
+            }
+        }
+    }
+}
+
 struct InboxPane: View {
     @ObservedObject var model: Model
     var body: some View {
         Form {
-            if model.inbox.pending.isEmpty && model.inbox.history.isEmpty {
+            if !model.partials.isEmpty {
+                Section(L("Partial downloads", "Незавершённые загрузки")) {
+                    Text(L("Send the same selection again to resume.", "Для докачки повторите отправку тех же файлов."))
+                    ForEach(model.partials) { part in
+                        HStack {
+                            Text(part.name).lineLimit(1)
+                            Text(byteLabel(part.done ?? 0) + " / " + byteLabel(part.total ?? 0)).foregroundStyle(.secondary)
+                            Spacer()
+                            Button(L("Delete…", "Удалить…")) {
+                                if model.confirm(L("Delete partial download?", "Удалить загруженную часть?"), part.name, L("Delete", "Удалить")) {
+                                    model.send(Command("discard-partial", id: part.id, accepted: true))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if model.partials.isEmpty && model.inbox.pending.isEmpty && model.inbox.history.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "tray").font(.system(size: 36)).foregroundStyle(.secondary)
                     Text(L("Your inbox is empty", "Входящих пока нет")).font(.title3.bold())
@@ -565,7 +621,7 @@ struct InboxPane: View {
                             metadata(item)
                             if item.accepted {
                                 TransferProgress(item: item, outgoing: false)
-                                Button(L("Cancel", "Прервать")) { model.send(Command("cancel", id: item.id)) }
+                                TransferControls(model: model, item: item, outgoing: false)
                             } else {
                                 HStack {
                                     Button(L("Decline", "Отклонить"), role: .destructive) {

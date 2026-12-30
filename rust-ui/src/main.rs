@@ -202,6 +202,8 @@ struct App {
     serial: u64,
     confirm: Option<Decision>,
     active: Vec<Value>,
+    partials: Vec<Value>,
+    resumable: Vec<Value>,
     history: VecDeque<Value>,
     exit: bool,
     #[cfg(windows)]
@@ -245,6 +247,8 @@ impl App {
             serial: 0,
             confirm: None,
             active: vec![],
+            partials: vec![],
+            resumable: vec![],
             history: VecDeque::new(),
             exit: false,
             hidden: false,
@@ -277,6 +281,8 @@ impl App {
         self.confirm = None;
         self.pending = None;
         self.active.clear();
+        self.partials.clear();
+        self.resumable.clear();
         self.history.clear();
     }
     fn reveal(&mut self, ctx: &Context) {
@@ -355,10 +361,13 @@ impl App {
                     "Tailscale + LAN".into()
                 };
             }
+            "partials" => self.partials = v["items"].as_array().cloned().unwrap_or_default(),
+            "resumable" => self.resumable = v["items"].as_array().cloned().unwrap_or_default(),
             "web" => self.web = yes(&v, "running"),
             "shell" => self.shell_request(ctx, &v),
             "ready" => {
                 self.me = s(&v, "self").into();
+                self.send(json!({"cmd":"partials"}));
                 self.network = if s(&v, "ip") == "auto:" {
                     "Tailscale".into()
                 } else if s(&v, "ip").starts_with("auto:") {
@@ -422,6 +431,9 @@ impl App {
             }
             "received" | "finished" | "cancelled" | "failed" | "expired" => {
                 self.active.retain(|a| a["id"] != v["id"]);
+                if !yes(&v, "outgoing") && matches!(s(&v, "kind"), "file" | "image" | "batch") {
+                    self.send(json!({"cmd":"partials"}));
+                }
                 if s(&v, "type") == "received" {
                     self.history.push_front(v);
                     self.history.truncate(16);
@@ -902,7 +914,66 @@ impl App {
         } else {
             self.active.clone()
         };
+        if !inbox {
+            for job in self.resumable.clone() {
+                let id = s(&job, "id");
+                ui.push_id(id, |ui| {
+                    card(ui).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(s(&job, "name"));
+                            ui.label(s(&job, "peer"));
+                            if ui.button(tr("Продолжить…", "Resume…")).clicked() {
+                                self.ask(tr("Повторить отправку?", "Send again?"),
+                                    format!("{}\n{}\n{}",s(&job,"name"), s(&job,"peer"), tr("Получатель снова подтвердит приём. Содержимое папок будет перечитано.", "The recipient must accept again. Folders will be scanned again.")),
+                                    json!({"cmd":"resume","id":id}),false);
+                            }
+                            if ui.button(tr("Убрать", "Dismiss")).clicked() {
+                                self.send(json!({"cmd":"dismiss","id":id}));
+                            }
+                        });
+                    });
+                });
+            }
+        }
         if inbox {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(tr("Незавершённые загрузки", "Partial downloads"));
+                if ui.button(tr("Обновить", "Refresh")).clicked() {
+                    self.send(json!({"cmd":"partials"}));
+                }
+            });
+            if !self.partials.is_empty() {
+                ui.label(tr(
+                    "Для докачки повторите отправку с исходного устройства.",
+                    "Send the same selection again from the original device to resume.",
+                ));
+            }
+            for item in self.partials.clone() {
+                let key = s(&item, "id");
+                ui.push_id(key, |ui| {
+                    card(ui).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(s(&item, "name"));
+                            ui.label(format!(
+                                "{} / {}",
+                                amount(item["done"].as_u64().unwrap_or(0)),
+                                amount(item["total"].as_u64().unwrap_or(0))
+                            ));
+                            if ui.button(tr("Удалить…", "Delete…")).clicked() {
+                                self.ask(
+                                    tr("Удалить загруженную часть?", "Delete partial download?"),
+                                    s(&item, "name").to_owned(),
+                                    json!({"cmd":"discard-partial","id":key,"accepted":true}),
+                                    false,
+                                );
+                            }
+                        });
+                    });
+                });
+            }
+            ui.add_space(12.);
             ui.horizontal(|ui| {
                 ui.label(tr("Недавно полученные", "Recently received"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1011,7 +1082,16 @@ impl App {
                                 ui.label(local_format!("{} из {}  ·  {}/с","{} of {}  ·  {}/s",amount(done),amount(n),amount(speed)));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center),|ui|{
-                                if ui.button(tr("Остановить","Stop")).clicked() {
+                                if matches!(s(&v,"kind"),"file"|"image"|"batch") {
+                                    if ui.button(tr("Отменить…","Cancel…")).clicked() {
+                                        self.ask(tr("Отменить передачу?", "Cancel transfer?"),
+                                            tr("Удаление загруженной части на другом устройстве требует подключения и поддержки Partial v2.", "Removing a partial on another device requires a connection and Partial v2 support.").into(),
+                                            json!({"cmd":"discard","accepted":true,"id":id,"outgoing":outgoing}),false);
+                                    }
+                                    if ui.button(tr("Пауза","Pause")).clicked() {
+                                        self.send(json!({"cmd":"pause","id":id,"outgoing":outgoing}));
+                                    }
+                                } else if ui.button(tr("Остановить","Stop")).clicked() {
                                     self.send(json!({"cmd":"cancel","id":id,"outgoing":outgoing}));
                                 }
                             });

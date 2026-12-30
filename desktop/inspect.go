@@ -28,7 +28,12 @@ func inspectProfile(ctx context.Context, api localAPI, command string, args []st
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	ip := fs.String("lan", "", "")
-	var qr string
+	var qr, key string
+	var clearIdle bool
+	if command == "partials" {
+		fs.StringVar(&key, "discard", "", "")
+		fs.BoolVar(&clearIdle, "clear", false, "")
+	}
 	if command == "whoami" {
 		fs.StringVar(&qr, "qr", "", "")
 	}
@@ -41,7 +46,7 @@ func inspectProfile(ctx context.Context, api localAPI, command string, args []st
 			blank = true
 		}
 	})
-	if blank {
+	if blank || clearIdle && key != "" {
 		return errUsage
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -81,6 +86,27 @@ func inspectProfile(ctx context.Context, api localAPI, command string, args []st
 		return err
 	}
 	enc := json.NewEncoder(out)
+	if command == "partials" {
+		inbox := filepath.Join(dir, "inbox")
+		if clearIdle {
+			n, err := tailshare.ClearPartials(inbox)
+			if err != nil {
+				return err
+			}
+			return enc.Encode(uiMsg{"type": "cleared", "bytes": n})
+		}
+		if key != "" {
+			if err := tailshare.DiscardPartial(inbox, key); err != nil {
+				return err
+			}
+			return enc.Encode(uiMsg{"type": "discarded", "key": key})
+		}
+		rows, err := tailshare.ListPartials(inbox)
+		if err != nil {
+			return err
+		}
+		return enc.Encode(uiMsg{"type": "partials", "partials": append([]tailshare.Partial{}, rows...)})
+	}
 	if command == "whoami" {
 		cert, err := tailshare.LoadIdentity(filepath.Join(dir, "identity.pem"))
 		if err != nil {

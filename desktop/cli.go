@@ -26,7 +26,7 @@ func isCLICommand(name string) bool {
 		return shellIntegration != nil
 	}
 	switch name {
-	case "send", "receive", "probe", "peers", "whoami", "listen", "web", "stdio", "lan", "lan-addresses":
+	case "partials", "send", "receive", "probe", "peers", "whoami", "listen", "web", "stdio", "lan", "lan-addresses":
 		return true
 	}
 	return false
@@ -41,6 +41,7 @@ const programHelp = `Usage:
   tailshare share -- ABSOLUTE_PATH...             Windows GUI review, no auto-send
   tailshare whoami [--lan PRIVATE_IP] [--qr NEW.png]
   tailshare peers [--lan PRIVATE_IP]
+  tailshare partials [--lan PRIVATE_IP] [--discard KEY | --clear]
   tailshare send --peer ID [options] text TEXT | link URL | file PATH...
   tailshare send --peer ID [options] text - | link - | file -
   tailshare send --peer ID [options] bundle PARTS.json|- [PATH...]

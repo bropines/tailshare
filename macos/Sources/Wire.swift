@@ -16,7 +16,14 @@ struct Peer: Decodable, Identifiable {
     var usable: Bool { trusted && (fp?.count == 64) }
 }
 
+struct ResumeItem: Decodable, Identifiable {
+    let id, name: String
+    let done, total: Int64?
+    let peer: String?
+}
+
 struct Message: Decodable {
+    var items: [ResumeItem]? = nil
     let type: String
     var ips, auto: [String]?
     var route: String?
@@ -28,7 +35,7 @@ struct Message: Decodable {
     var request: UUID?
 
     enum CodingKeys: String, CodingKey {
-        case type, ips, auto, route, peers, id, peer, kind, value, name, fp, ip, qr, message, messageEn, total, done, outgoing, count, speed, eta, quota, rate
+        case items, type, ips, auto, route, peers, id, peer, kind, value, name, fp, ip, qr, message, messageEn, total, done, outgoing, count, speed, eta, quota, rate
         case request
         case node = "self"
     }
@@ -131,6 +138,7 @@ struct DraftPart: Encodable, Equatable {
 
 struct Command: Encodable {
     let cmd: String
+    var accepted: Bool?
     var id, fp, ip, value: String?
     var request: UUID?
     var paths: [String]?
@@ -138,7 +146,8 @@ struct Command: Encodable {
     var quota, rate: Int64?
     var outgoing: Bool?
     init(_ cmd: String, id: String? = nil, fp: String? = nil, ip: String? = nil, value: String? = nil,
-         paths: [String]? = nil, parts: [DraftPart]? = nil, quota: Int64? = nil, rate: Int64? = nil, outgoing: Bool? = nil) {
+         paths: [String]? = nil, parts: [DraftPart]? = nil, quota: Int64? = nil, rate: Int64? = nil, outgoing: Bool? = nil, accepted: Bool? = nil) {
+        self.accepted = accepted
         self.cmd = cmd
         self.id = id
         self.fp = fp

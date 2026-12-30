@@ -20,10 +20,13 @@ type scheduler struct {
 }
 type outgoing struct {
 	job
-	ctx      context.Context
-	cancel   context.CancelFunc
-	tag      string
-	progress tailshare.Event
+	ctx       context.Context
+	cancel    context.CancelFunc
+	discard   context.CancelFunc
+	discarded bool
+	paused    bool
+	tag       string
+	progress  tailshare.Event
 }
 
 func (j job) priority() int {
@@ -71,7 +74,8 @@ func (q *scheduler) next(ctx context.Context) *outgoing {
 	} else {
 		ctx, cancel = context.WithCancel(ctx)
 	}
-	a := &outgoing{job: j, ctx: ctx, cancel: cancel, tag: tag}
+	ctx, discard := tailshare.WithDiscardOnCancel(ctx)
+	a := &outgoing{job: j, ctx: ctx, cancel: cancel, discard: discard, tag: tag}
 	q.running = append(q.running, a)
 	return a
 }

@@ -48,6 +48,8 @@ final class Model: ObservableObject {
     @Published var fingerprint = ""
     @Published var pairCode = ""
     @Published var inbox = Inbox()
+    @Published var partials: [ResumeItem] = []
+    @Published var resumable: [ResumeItem] = []
     @Published var finderSelection: FinderSelection?
     @Published var sharedDraft: SharedDraft?
     @Published var sharedIDs = [UUID]()
@@ -167,6 +169,8 @@ final class Model: ObservableObject {
         refreshShared()
         session = UUID()
         inbox = Inbox()
+        partials = []
+        resumable = []
         node = ""
         fp = ""
         qr = nil
@@ -222,6 +226,9 @@ final class Model: ObservableObject {
             }
             refreshShared()
         }
+        if event.outgoing != true && ["received", "cancelled", "failed"].contains(event.type) {
+            send(Command("partials"))
+        }
         switch event.type {
         case "interfaces":
             ips = event.ips ?? []
@@ -239,8 +246,11 @@ final class Model: ObservableObject {
             inbox.update(event)
             failed = !(event.message ?? "").isEmpty
             note = failed ? event.notice : Notice("Delivered", "Доставлено")
+        case "partials": partials = event.items ?? []
+        case "resumable": resumable = event.items ?? []
         case "ready":
             clearSession()
+            send(Command("partials"))
             node = event.node ?? ""
             fp = event.fp ?? ""
             route = event.ip ?? ""

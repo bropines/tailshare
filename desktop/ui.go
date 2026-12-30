@@ -247,6 +247,27 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		write(uiMsg{"type": "ready", "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
 		return peers()
 	}
+	partials := func() error {
+		items, err := tailshare.ListPartials(s.inbox)
+		if err != nil {
+			return err
+		}
+		rows := []uiMsg{}
+		for _, p := range items {
+			rows = append(rows, uiMsg{"id": p.Key, "name": p.Name, "done": p.Done, "total": p.Total})
+		}
+		write(uiMsg{"type": "partials", "items": rows})
+		return nil
+	}
+	retries := func() {
+		rows := []uiMsg{}
+		for _, f := range q.failures {
+			if f.retry != nil {
+				rows = append(rows, uiMsg{"id": f.tag, "name": f.label, "peer": f.peer})
+			}
+		}
+		write(uiMsg{"type": "resumable", "items": rows})
+	}
 	dispatch := func(c uiCommand) error {
 		if c.Cmd == "clipboard-image" {
 			defer write(uiMsg{"type": "clipboard-imported", "value": c.Value})
@@ -381,14 +402,52 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				return nil
 			}
 			return tailshare.ErrOffer
-		case "cancel":
+		case "partials":
+			return partials()
+		case "discard-partial":
+			if !c.Accepted || c.ID == "" {
+				return errUsage
+			}
+			if err := tailshare.DiscardPartial(s.inbox, c.ID); err != nil {
+				return err
+			}
+			return partials()
+		case "resume", "dismiss":
+			if c.ID == "" {
+				return errUsage
+			}
+			if c.Cmd == "resume" {
+				if err := q.retryFailure(c.ID, s.pins); err != nil {
+					return err
+				}
+			} else {
+				q.dismissFailure(c.ID)
+			}
+			retries()
+			return nil
+		case "discard", "pause", "cancel":
+			if c.Cmd != "cancel" && c.ID == "" {
+				return errUsage
+			}
+			if c.Cmd == "discard" && !c.Accepted {
+				return errUsage
+			}
 			if c.Outgoing && c.ID != "" {
 				if a := q.get(c.ID); a != nil {
-					a.cancel()
+					if c.Cmd == "discard" {
+						a.discarded = true
+						a.discard()
+					} else {
+						a.paused = c.Cmd == "pause"
+						a.cancel()
+					}
 				}
 				return nil
 			}
 			if c.ID != "" {
+				if c.Cmd == "discard" {
+					return s.engine.CancelAndDiscard(c.ID)
+				}
 				return s.engine.Cancel(c.ID)
 			}
 			for _, pending := range q.pending {
@@ -583,6 +642,10 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			}
 			if u.completed != nil {
 				q.finishJob(u.completed)
+				if a := u.completed; u.err != nil && !a.discarded && a.priority() > 0 && a.remove == nil && len(a.inline) == 0 {
+					q.recordFailure(a, u.err)
+					retries()
+				}
 				message := ""
 				if u.err != nil {
 					message = u.err.Error()
@@ -591,7 +654,9 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				if u.err == nil {
 					status("Доставлено")
 				}
-				report(u.err)
+				if !u.completed.paused && !u.completed.discarded {
+					report(u.err)
+				}
 				continue
 			}
 			if u.warning {

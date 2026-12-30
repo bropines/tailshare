@@ -98,7 +98,7 @@ func main() {
 	case len(os.Args) == 3 && (os.Args[2] == "--help" || os.Args[2] == "-h") && isCLICommand(os.Args[1]):
 		fmt.Println(programHelp)
 		return
-	case len(os.Args) > 1 && (os.Args[1] == "peers" || os.Args[1] == "whoami"):
+	case len(os.Args) > 1 && (os.Args[1] == "partials" || os.Args[1] == "peers" || os.Args[1] == "whoami"):
 		err = inspectProfile(ctx, &local.Client{}, os.Args[1], os.Args[2:], os.Stdout)
 	case len(os.Args) > 1 && (os.Args[1] == "send" || os.Args[1] == "receive" || os.Args[1] == "probe"):
 		err = oneShot(ctx, &local.Client{}, os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr)

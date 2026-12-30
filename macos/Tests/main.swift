@@ -333,3 +333,8 @@ func testSubmissions() throws {
 }
 try testSubmissions()
 print("PASS: submission correlation, retry, private staging and cleanup")
+
+let pausedFile = decode(#"{"type":"partials","items":[{"id":"test","name":"video.mov","done":4294967296,"total":10737418240}]}"#)
+precondition(pausedFile.items?.first?.done == 4294967296)
+let discardRequest = try! Command("discard-partial", id: "test", accepted: true).line()
+precondition(String(decoding: discardRequest, as: UTF8.self).contains(#""accepted":true"#))
