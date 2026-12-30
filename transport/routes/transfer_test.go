@@ -112,6 +112,7 @@ func TestMultipathTransfer(t *testing.T) {
 type stalledSocket struct {
 	net.Conn
 	stalled chan struct{}
+	resumed chan struct{}
 	closed  chan struct{}
 	written int
 }
@@ -120,6 +121,7 @@ func (c *stalledSocket) Write(p []byte) (int, error) {
 	if c.written >= 512<<10 {
 		close(c.stalled)
 		<-c.closed
+		close(c.resumed)
 		return 0, net.ErrClosed
 	}
 	n, err := c.Conn.Write(p)
@@ -137,6 +139,8 @@ func transfer(t *testing.T, revoke, handoff bool) {
 	defer cancel()
 	m, listener := setupPaths(t, ctx, revoke || handoff)
 	stalled := make(chan struct{})
+	resumed := make(chan struct{})
+	switched := make(chan struct{}, 1)
 	certA, err := ts.LoadIdentity(filepath.Join(t.TempDir(), "sender"))
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +157,7 @@ func transfer(t *testing.T, revoke, handoff bool) {
 			Dial: func(ctx context.Context, id string) (net.Conn, error) {
 				raw, err := (&net.Dialer{}).DialContext(ctx, "tcp4", l.Addr().String())
 				if handoff && i == 0 && err == nil {
-					return &stalledSocket{Conn: raw, stalled: stalled, closed: make(chan struct{})}, nil
+					return &stalledSocket{Conn: raw, stalled: stalled, resumed: resumed, closed: make(chan struct{})}, nil
 				}
 				return raw, err
 			},
@@ -215,6 +219,16 @@ func transfer(t *testing.T, revoke, handoff bool) {
 				routes[0].Add(1)
 			case "secondary":
 				routes[1].Add(1)
+				if handoff {
+					select {
+					case <-resumed:
+						select {
+						case switched <- struct{}{}:
+						default:
+						}
+					default:
+					}
+				}
 			default:
 				t.Error("unmapped route")
 			}
@@ -266,13 +280,19 @@ func transfer(t *testing.T, revoke, handoff bool) {
 		if err := s.SetNetwork("primary", Network{}); err != nil {
 			t.Fatal(err)
 		}
+		// Bound time to unblock the revoked write and start another
+		// request on the surviving route. File I/O, host hooks and final
+		// verification have the independent whole-transfer deadline.
 		select {
-		case err = <-finished:
+		case <-switched:
 		case <-time.After(3 * time.Second):
-			t.Fatal("no failover")
+			t.Fatalf("no secondary request after stalled write released: %+v", s.Stats())
 		}
-	} else {
-		err = <-finished
+	}
+	select {
+	case err = <-finished:
+	case <-ctx.Done():
+		t.Fatalf("transfer incomplete: %v, routes %+v", ctx.Err(), s.Stats())
 	}
 	t.Logf("raw bytes %d/%d, reuse validations %d/%d, retries %d, routes %+v", m.bytes[0].Load(), m.bytes[1].Load(), validations[0].Load(), validations[1].Load(), final.Retries, s.Stats())
 	for i, p := range s.Stats() {
