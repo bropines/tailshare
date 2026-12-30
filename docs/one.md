@@ -19,7 +19,7 @@ These changes are under test. The latest published installer does not include th
 | [Quick Drop](quickdrop.md) | Windows appearance settings | Drop panel with recipient review |
 | [Browser extension](../browser/README.md) | Separate installation and explicit click | Chrome, Edge and Firefox |
 
-CLI progress uses stderr. The optional JSON fields payload, reused, retries and window count acknowledged chunk body bytes, bytes confirmed from Partial v2, network retries and the current sender window. These are diagnostics, excluding TLS, headers and failed payloads. Counters do not measure throughput at the NIC.
+CLI progress uses stderr. During a resume the speed estimate counts only newly transferred logical bytes. Bytes verified from disk still advance progress. The optional JSON fields payload, reused, retries and window count acknowledged chunk body bytes, bytes confirmed from Partial v2, network retries and the current sender window. These are diagnostics, excluding TLS, headers and failed payloads. Counters do not measure throughput at the NIC.
 
 ## Что включается автоматически
 

@@ -525,6 +525,11 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 			}
 		}
 		s.ev.Done += n
+		if probe {
+			s.ev.ReusedBytes += n
+		} else {
+			s.ev.PayloadBytes += wireSize
+		}
 		inboxBudget.Lock()
 		inboxBudget.written[s.part] = s.ev.Done
 		inboxBudget.Unlock()

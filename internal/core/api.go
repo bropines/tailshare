@@ -75,12 +75,13 @@ type Config struct {
 }
 
 type Event struct {
-	// Outgoing acknowledged chunk diagnostics. PayloadBytes excludes retries, TLS and headers.
-	PayloadBytes, ReusedBytes  int64
-	Window, Retries            int
-	WiFi                       *WiFi `json:"-"`
-	Count                      int
-	Tag                        string
+	// Verified chunk diagnostics for both directions. PayloadBytes excludes retries, TLS and headers.
+	PayloadBytes, ReusedBytes int64
+	Window, Retries           int
+	WiFi                      *WiFi `json:"-"`
+	Count                     int
+	Tag                       string
+	// Speed counts new logical bytes only, excluding resumed and reused ranges.
 	BytesPerSecond, ETASeconds int64
 	Size                       int    // link/text bytes (preserved for v1)
 	Kind                       string // link, text, file, image, batch, stream, wifi

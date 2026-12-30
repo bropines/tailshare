@@ -82,7 +82,9 @@ func (s *speedSample) update(ev *Event) bool {
 		return false
 	}
 	s.last = now
-	ev.BytesPerSecond = int64(float64(ev.Done-s.base) / max(.001, now.Sub(s.start).Seconds()))
+	// Rechecking bytes already on disk advances progress without transferring them.
+	ev.ETASeconds = 0
+	ev.BytesPerSecond = int64(float64(max(0, ev.Done-s.base-ev.ReusedBytes)) / max(.001, now.Sub(s.start).Seconds()))
 	if ev.BytesPerSecond > 0 {
 		ev.ETASeconds = (ev.Total - ev.Done + ev.BytesPerSecond - 1) / ev.BytesPerSecond
 	}

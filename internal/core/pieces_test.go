@@ -27,7 +27,15 @@ func TestPartialV2Resume(t *testing.T) {
 	for _, mode := range []string{"fast", "prehash", "tree"} {
 		t.Run(mode, func(t *testing.T) {
 			var wire atomic.Int64
+			var final [2]atomic.Pointer[Event]
 			a, b := pairConfigured(t, 0, -1, [2]int{}, func(i int, c *Config) {
+				emit := c.Event
+				c.Event = func(ev Event) {
+					if ev.Type == "progress" && ev.Total > 0 && ev.Done == ev.Total {
+						final[i].Store(&ev)
+					}
+					emit(ev)
+				}
 				if i == 1 {
 					c.MaxInboxBytes = 3 * chunkSize
 				}
@@ -108,6 +116,12 @@ func TestPartialV2Resume(t *testing.T) {
 			}
 			if result, err := os.ReadFile(got.Path); err != nil || !bytes.Equal(data, result) {
 				t.Fatal("bad result", err)
+			}
+			for i := range final {
+				last := final[i].Load()
+				if last == nil || last.ReusedBytes != chunkSize || last.PayloadBytes != 2*chunkSize {
+					t.Fatalf("side %d metrics: %+v", i, last)
+				}
 			}
 			if n := wire.Load(); n < 2*chunkSize || n > 2*chunkSize+1<<20 {
 				t.Fatal("expected only two payloads", n)
@@ -263,5 +277,18 @@ func TestSnapshotStableHint(t *testing.T) {
 		if err := <-result; err != ErrRejected {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSpeedSkipsReusedChunks(t *testing.T) {
+	sample := speedSample{start: time.Now().Add(-time.Second)}
+	ev := Event{Done: 2 * chunkSize, Total: 2 * chunkSize, ReusedBytes: 2 * chunkSize, ETASeconds: 17}
+	if !sample.update(&ev) || ev.BytesPerSecond != 0 || ev.ETASeconds != 0 {
+		t.Fatal(ev)
+	}
+	ev.Done += chunkSize
+	ev.Total = ev.Done
+	if !sample.update(&ev) || ev.BytesPerSecond <= 0 || ev.BytesPerSecond > chunkSize {
+		t.Fatal(ev)
 	}
 }
