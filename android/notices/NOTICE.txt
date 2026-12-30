@@ -1,0 +1,15 @@
+TailShare for Android
+Copyright 2026 TailShare contributors
+AGPL-3.0-only. Source code and build scripts https://github.com/bropines/tailshare/tree/main/android
+
+TailShare SDK and ACL, BSD-3-Clause, see BSD-3-Clause.txt.
+Go runtime and standard library, Go authors, see go.txt.
+Go mobile bindings, Go authors, see mobile.txt.
+
+Apache License 2.0, see Apache-2.0.txt
+- AndroidX, including Jetpack Compose and Material, Android Open Source Project
+- Kotlin and Kotlin coroutines, JetBrains and contributors
+- ZXing core, ZXing authors
+- JetBrains annotations, JetBrains
+- Guava ListenableFuture, Google and contributors
+- JSpecify annotations, JSpecify authors

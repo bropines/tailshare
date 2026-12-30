@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: BSD-3-Clause
+# SPDX-License-Identifier: AGPL-3.0-only
 """Run in a logged-in macOS test session. With --manual, verify demo.txt
 shows hello in Finder Quick Look when SSH lacks network volume access.
 The HTTP checks run in either mode.

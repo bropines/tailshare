@@ -90,7 +90,10 @@ impl Status {
         let text = |key| event[key].as_str().filter(|v| !v.is_empty());
         Self::new(
             text("messageRu").unwrap_or_else(|| russian_error(raw)),
-            text("messageEn").unwrap_or(raw),
+            text("messageEn").unwrap_or(match raw {
+                "expired" => "Transfer request is no longer active",
+                _ => raw,
+            }),
         )
     }
     pub fn text(&self) -> &str {
@@ -105,7 +108,7 @@ fn russian_error(message: &str) -> &str {
         "unknown or inactive offer" => "Запрос передачи больше не активен",
         "invalid link" => "Некорректная ссылка",
         "rejected" => "Получатель отклонил запрос",
-        "expired" => "Время ожидания истекло",
+        "expired" => "Запрос передачи больше не активен",
         "busy" => "Получатель занят",
         "unexpected protocol response" => "Неожиданный ответ устройства",
         "invalid or changed file" => "Файл недоступен или изменился",
@@ -217,6 +220,13 @@ mod tests {
             assert_eq!(l.is_russian(0), other);
             assert_eq!(Language::decode(l as u32), l);
         }
+    }
+    #[test]
+    fn receiver_pause_is_not_a_timeout() {
+        let inactive = Status::event(&serde_json::json!({"message":"expired"}));
+        let timeout = Status::event(&serde_json::json!({"message":"context deadline exceeded"}));
+        assert_ne!(inactive.ru, timeout.ru);
+        assert!(inactive.en.contains("no longer active"));
     }
     #[test]
     fn status_keeps_both_messages_and_protocol_data() {

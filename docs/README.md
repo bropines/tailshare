@@ -1,5 +1,5 @@
 # Документация TailShare
-[Установка](install.md) · [Подготовка релиза](release.md)
+[Установка](install.md) · [Подготовка релиза](release.md) · [Дополнительные функции](one.md) · [ACL](acl.md) · [Отдельный Android-клиент](../android/README.md)
 
 [Лицензии](../LICENSING.ru.md) · [Зависимости](../THIRD_PARTY.md) · [Конфиденциальность](../PRIVACY.md) · [Безопасность](../SECURITY.md) · [Поддержка](../SUPPORT.md)
 

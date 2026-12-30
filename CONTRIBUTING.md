@@ -53,3 +53,14 @@ TAILSHARE_TEST_LARGE=1 go -C desktop test -v -count=1 -run TestLargeDesktopRecov
 [Правила общения](CODE_OF_CONDUCT.md) · [Безопасность](SECURITY.md)
 
 Contributions are submitted under the license of the affected component. Retain upstream notices and identify any imported material, changes and dates. Check the [component grant](LICENSE) before moving code between the clients and the SDK.
+
+## Дополнительные проверки 1.0
+
+В первом тесте нужны 22 ГиБ свободного места для исходного и полученного файлов. После паузы на границе 4 ГиБ тест создаёт оба движка заново, измеряет трафик повторной отправки и проверяет SHA-256. Во втором тесте Drive перезапускает клиент при ограниченном объёме дискового кеша.
+
+```sh
+TAILSHARE_TEST_10G=1 go test -timeout 8m -v -count=1 ./tests
+TAILSHARE_DRIVE_LARGE=1 go -C desktop test -count=1 -run '^TestDriveRecovery$' -v .
+```
+
+[Тест проекции Проводника](tests/windows-cloud/run.ps1) требует Windows, NTFS и сборки в WSL. [Тест Finder](tests/mac-drive/finder.py) требует сеанса macOS с графическим интерфейсом. Для отдельного клиента Android см. [сборку APK](android/README.md).
