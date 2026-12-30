@@ -26,6 +26,8 @@ var (
 type DriveWriteOffer struct {
 	PeerID, Pin, Share, Name, Previous string
 	Size                               int64
+	// Discard requests removal of an idle partial only, never the committed file.
+	Discard bool
 }
 
 // DriveWriteGrant authorizes one peer for a dedicated private directory.
@@ -35,15 +37,17 @@ type DriveWriteOffer struct {
 // Approve is required for every write, must honor ctx and must not call Close.
 type DriveWriteGrant struct {
 	PeerID, Pin, Share, Dir string
-	Quota                   int64
-	TTL                     time.Duration
-	Approve                 func(context.Context, DriveWriteOffer) bool
+	// ResumeDir enables Partial v2 in a separate private, single-process directory.
+	ResumeDir string
+	Quota     int64
+	TTL       time.Duration
+	Approve   func(context.Context, DriveWriteOffer) bool
 }
 type writeGrant struct {
 	DriveWriteGrant
-	ctx    context.Context
-	cancel context.CancelFunc
-	info   os.FileInfo
+	ctx              context.Context
+	cancel           context.CancelFunc
+	info, resumeInfo os.FileInfo
 }
 
 var writingDirs sync.Map
@@ -86,6 +90,20 @@ func (e *Engine) GrantDriveWrites(ctx context.Context, g DriveWriteGrant) error 
 	if err != nil || !info.IsDir() || driveOverlaps(dir, e.cfg.ReceiveDir) || driveOverlaps(dir, e.cfg.ReceiptDir) {
 		return ErrFile
 	}
+	var resumeInfo os.FileInfo
+	if g.ResumeDir != "" {
+		if !filepath.IsAbs(g.ResumeDir) || privateDir(g.ResumeDir) != nil {
+			return ErrFile
+		}
+		g.ResumeDir, err = filepath.EvalSymlinks(g.ResumeDir)
+		if err != nil || driveOverlaps(g.ResumeDir, dir) || driveOverlaps(g.ResumeDir, e.cfg.ReceiveDir) || driveOverlaps(g.ResumeDir, e.cfg.ReceiptDir) {
+			return ErrFile
+		}
+		resumeInfo, err = os.Lstat(g.ResumeDir)
+		if err != nil || !resumeInfo.IsDir() {
+			return ErrFile
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.ctx.Err() != nil || ctx.Err() != nil {
@@ -93,7 +111,7 @@ func (e *Engine) GrantDriveWrites(ctx context.Context, g DriveWriteGrant) error 
 	}
 	e.stopDriveWritesLocked()
 	lifetime, cancel := context.WithTimeout(ctx, g.TTL)
-	grant := &writeGrant{g, lifetime, cancel, info}
+	grant := &writeGrant{g, lifetime, cancel, info, resumeInfo}
 	e.writeGrant = grant
 	context.AfterFunc(lifetime, func() {
 		e.mu.Lock()

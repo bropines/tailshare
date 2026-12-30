@@ -195,7 +195,7 @@ func TestDriveWriteCorruptAndRevokedBeforeCommit(t *testing.T) {
 	defer c.Close()
 	defer other.Close()
 	go func() { buf := make([]byte, 1024); other.Read(buf) }()
-	o := DriveWriteOffer{"peer", g.Pin, "Docs", "x", digest(old), 3}
+	o := DriveWriteOffer{"peer", g.Pin, "Docs", "x", digest(old), 3, false}
 	if _, err = b.stageDriveWrite(c, strings.NewReader("abc"+digest(old)), b.writeGrant, root, o); !errors.Is(err, ErrFile) {
 		t.Fatal(err)
 	}
@@ -253,7 +253,20 @@ func TestDriveWriteRecoveryAndSeparation(t *testing.T) {
 }
 
 func TestDriveWriteLostAck(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { driveLostAck(t, false) })
+	t.Run("resumable", func(t *testing.T) { driveLostAck(t, true) })
+}
+
+func driveLostAck(t *testing.T, resume bool) {
 	a, b, g := driveWriterPair(t, allowDriveWrite)
+	send := a.WriteDrive
+	if resume {
+		g.ResumeDir = t.TempDir()
+		if err := os.Chmod(g.ResumeDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		send = a.WriteDriveResumable
+	}
 	var latest atomic.Pointer[net.Conn]
 	dial := a.cfg.Dial
 	a.cfg.Dial = func(ctx context.Context, peer string) (net.Conn, error) {
@@ -270,7 +283,7 @@ func TestDriveWriteLostAck(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := []byte("commit without ACK")
-	sum, err := a.WriteDrive(ctx, "peer", "Docs", "x", "", driveFixture(t, data))
+	sum, err := send(ctx, "peer", "Docs", "x", "", driveFixture(t, data))
 	if sum != digest(data) || !errors.Is(err, ErrDriveUncertain) {
 		t.Fatal(sum, err)
 	}
@@ -283,6 +296,12 @@ func TestDriveWriteLostAck(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal("commit absent", err)
 		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if resume {
+		b.Close()
+		if entries, err := os.ReadDir(g.ResumeDir); err != nil || len(entries) != 0 {
+			t.Fatal(entries, err)
 		}
 	}
 }

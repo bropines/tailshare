@@ -149,7 +149,13 @@ func (e *Engine) handle(c net.Conn) {
 	var negotiated, reuse bool
 	var streams int
 	switch {
-	case req.Method == "PUT" && req.RequestURI == driveWritePath:
+	case req.Method == "POST" && req.RequestURI == syncPath && req.ContentLength == 0:
+		if br.Buffered() == 0 && req.Header.Get("Upgrade") == syncUpgrade {
+			e.serveSync(conn, peer, digest(conn.ConnectionState().PeerCertificates[0].Raw))
+		}
+		return
+	case req.Method == "POST" && (req.RequestURI == driveResumePath || req.RequestURI == driveDiscardPath) && req.ContentLength == 0 && br.Buffered() == 0,
+		req.Method == "PUT" && req.RequestURI == driveWritePath:
 		e.receiveDriveWrite(conn, peer, digest(conn.ConnectionState().PeerCertificates[0].Raw), req, lim)
 		return
 	case req.Method == "GET" && strings.HasPrefix(req.RequestURI, drivePath) && req.ContentLength == 0:

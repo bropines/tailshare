@@ -2,7 +2,7 @@
 
 ## Unreleased · SDK
 
-Optional conditional Drive writes with separate ACLs, timestamped catalogs and profile cache quotas, daemon sync plans with IPC controls, and a separate LocalSend HTTPS adapter. [Test matrix](docs/sdk-one-test-plan.ru.md).
+Optional conditional Drive writes with separate ACLs and Partial v2 resume, timestamped catalogs and profile cache quotas, two-way daemon sync plans with conflict preservation and IPC controls, and a separate LocalSend HTTPS adapter. [Test matrix](docs/sdk-one-test-plan.ru.md).
 
 ## 1.0.0-beta.1 · 2026-12-30
 

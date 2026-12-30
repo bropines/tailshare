@@ -70,3 +70,26 @@ func TestDriveWriteACL(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncACL(t *testing.T) {
+	p, err := Parse([]byte(`{"version":1,"default":"ask","devices":{"a":{"maxBytes":5,"sync":{"notes":"both"}},"b":{"send":["file"],"receive":["file"]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		id, name string
+		size     int64
+		want     bool
+	}{{"a", "notes", 0, true}, {"a", "notes", 5, true}, {"a", "notes", 6, false}, {"a", "notes", -1, false}, {"a", "Notes", 0, false}, {"b", "notes", 0, false}, {"c", "notes", 0, false}} {
+		for _, out := range []bool{false, true} {
+			if got := p.Allow(tailshare.AccessRequest{Kind: "sync", PeerID: x.id, Pin: strings.Repeat("a", 64), Name: x.name, Size: x.size, Outgoing: out}); got != x.want {
+				t.Fatal(x, out)
+			}
+		}
+	}
+	for _, raw := range []string{`{"*":"both"}`, `{"x/y":"both"}`, `{"notes":"send"}`, `{"notes":"both","notes":"both"}`} {
+		if _, err := Parse([]byte(`{"version":1,"default":"deny","devices":{"p":{"sync":` + raw + `}}}`)); err == nil {
+			t.Fatal(raw)
+		}
+	}
+}

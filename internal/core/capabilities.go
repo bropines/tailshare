@@ -15,7 +15,7 @@ import (
 // Capabilities describes a pinned endpoint, not an authorization decision.
 // Known=false means a legacy peer answered without feature headers.
 type Capabilities struct {
-	DriveWrite                                                     bool
+	DriveWrite, DriveResume                                        bool
 	SelectiveBatch, DeliveryQuery, DurableReceipts                 bool
 	Known, Files, FastFiles, PartialV2, Compression, Streams, WiFi bool
 	MaxStreams                                                     int
@@ -35,7 +35,11 @@ func (e *Engine) capabilityHeaders() string {
 	flags := []string{"v1", "delivery"}
 	e.mu.Lock()
 	writable := e.writeGrant != nil && e.writeGrant.ctx.Err() == nil
+	resume := writable && e.writeGrant.ResumeDir != ""
 	e.mu.Unlock()
+	if resume {
+		flags = append(flags, "drive-resume2")
+	}
 	if writable {
 		flags = append(flags, "drive-write1")
 	}
@@ -65,6 +69,8 @@ func parseCapabilities(h http.Header) (Capabilities, error) {
 		switch strings.TrimSpace(s) {
 		case "v1":
 			c.Known = true
+		case "drive-resume2":
+			c.DriveResume = true
 		case "drive-write1":
 			c.DriveWrite = true
 		case "select":

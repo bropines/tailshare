@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -24,7 +25,8 @@ type SyncConfig struct {
 }
 
 // SyncPlan is trusted host configuration. The default action sends changed
-// files to the peer's inbox as a single consent-gated batch. Exchange instead
+// files to the peer's inbox as a single consent-gated batch. TwoWay opts into
+// the built-in exchange between two services with matching plan IDs. Exchange instead
 // runs a trusted host implementation, e.g. a two-way merge. That implementation
 // owns its checkpoints, byte limits and remote verification. Change ID whenever
 // the approved scope changes. Never accept a path or callback from IPC.
@@ -36,6 +38,7 @@ type SyncPlan struct {
 	// Interval the plan runs only at Start or upon explicit notifications.
 	Start             time.Time
 	Interval, Timeout time.Duration
+	TwoWay            *TwoWaySync
 	Exchange          func(ctx context.Context, engine *ts.Engine, plan SyncPlan) error
 }
 
@@ -47,10 +50,14 @@ type syncScheduler struct {
 type syncTask struct {
 	plan   SyncPlan
 	root   os.FileInfo
+	actual string
 	path   string
 	record syncRecord
 	stop   context.CancelFunc
 	again  bool
+	// Dial collision arbitration. Only populated until a connection wins.
+	invite chan net.Conn
+	done   chan struct{}
 }
 
 func (s *Service) initSync() error {
@@ -65,6 +72,7 @@ func (s *Service) initSync() error {
 		return err
 	}
 	s.cfg.Sync = &cfg
+	duplex := false
 	for _, p := range cfg.Plans {
 		if p.Timeout == 0 {
 			p.Timeout = 30 * time.Minute
@@ -72,6 +80,14 @@ func (s *Service) initSync() error {
 		if !aliasPattern.MatchString(p.ID) || len(p.ID) > 55 || !s.allowed(p.Peer) || !validPin(p.Pin) || !filepath.IsAbs(p.Directory) ||
 			p.MaxBytes < 1 || p.MaxBytes > 1<<40 || p.Interval != 0 && p.Interval < time.Second || p.Timeout < time.Second || p.Timeout > 24*time.Hour {
 			return ts.ErrProtocol
+		}
+		if p.TwoWay != nil {
+			if p.Exchange != nil || p.TwoWay.Confirm == nil || s.cfg.Engine.Authorize == nil || p.Pin == ts.Fingerprint(s.cfg.Engine.Certificate) {
+				return ts.ErrProtocol
+			}
+			duplex = true
+			cp := *p.TwoWay
+			p.TwoWay = &cp
 		}
 		p.Directory = filepath.Clean(p.Directory)
 		for _, t := range s.sync.tasks {
@@ -87,6 +103,9 @@ func (s *Service) initSync() error {
 		if err = s.syncStatus(t); err != nil {
 			return err
 		}
+	}
+	if duplex {
+		return core.SetSyncHandler(s.engine, s.receiveSync)
 	}
 	return nil
 }
@@ -111,12 +130,17 @@ func (s *Service) ResumeSync(id string) error { return s.changeSync(s.ctx, "", i
 // attempt. Confirm possible duplicate delivery with the user first.
 func (s *Service) RetrySync(id string) error { return s.changeSync(s.ctx, "", id, "sync_retry") }
 
+// ArmSync lets an approved two-way peer initiate the next round after
+// review or pause without requiring simultaneous retries on both machines.
+// The interval timer restarts after the first successful exchange.
+func (s *Service) ArmSync(id string) error { return s.changeSync(s.ctx, "", id, "sync_arm") }
+
 func (s *Service) syncHandlers(host map[string]ipc.Handler) {
 	cfg := s.cfg.Sync
 	if cfg == nil || cfg.Control == nil {
 		return
 	}
-	for _, action := range []string{"sync_run", "sync_pause", "sync_resume", "sync_retry"} {
+	for _, action := range []string{"sync_run", "sync_pause", "sync_resume", "sync_retry", "sync_arm"} {
 		host[action] = func(ctx context.Context, peer, handle string) (ipc.Result, error) {
 			if ClientFingerprint(ctx) == "" || len(handle) <= 5 || handle[:5] != "sync-" || !cfg.Control(ctx, action, handle, peer) {
 				return ipc.Result{}, ts.ErrRejected
@@ -171,6 +195,11 @@ func (s *Service) changeSync(ctx context.Context, peer, id, action string) error
 				return nil
 			}
 			r.State, r.Next = "pending", time.Now().UTC().Add(250*time.Millisecond)
+		case "sync_arm":
+			if t.plan.TwoWay == nil || t.stop != nil || r.State != "paused" && r.State != "review" {
+				return ts.ErrBusy
+			}
+			r.State, r.Next = "idle", time.Time{}
 		case "sync_resume", "sync_retry":
 			if t.stop != nil || action == "sync_resume" && r.State != "paused" || action == "sync_retry" && r.State != "review" {
 				return ts.ErrBusy
@@ -210,24 +239,38 @@ func (s *Service) scheduleSync() time.Time {
 	if candidate == nil || next.After(time.Now()) {
 		return next
 	}
-	t := candidate
+	ctx, ok := s.startSyncLocked(candidate, true)
+	if ok {
+		s.workers.Add(1)
+		go func() { defer s.workers.Done(); s.runSync(ctx, candidate, nil) }()
+	}
+	return time.Time{}
+}
+
+func (s *Service) startSyncLocked(t *syncTask, dial bool) (context.Context, bool) {
 	r := t.record
 	r.State, r.Next, r.Code = "running", time.Time{}, ""
 	if s.saveSync(t, r) != nil {
 		s.signal()
-		return time.Time{}
+		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, t.plan.Timeout)
 	t.stop = cancel
 	s.sync.active = t
-	s.workers.Add(1)
-	go s.runSync(ctx, t, r.Files)
-	return time.Time{}
+	if dial && t.plan.TwoWay != nil {
+		t.invite = make(chan net.Conn, 1)
+		t.done = make(chan struct{})
+	}
+	return ctx, true
 }
 
 func (s *Service) syncAllowed(ctx context.Context, p SyncPlan) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if p.TwoWay != nil {
+		cp := *p.TwoWay
+		p.TwoWay = &cp
 	}
 	if !s.cfg.Sync.Allow(ctx, p) {
 		return ts.ErrRejected
@@ -235,11 +278,25 @@ func (s *Service) syncAllowed(ctx context.Context, p SyncPlan) error {
 	if s.cfg.Engine.Pin(p.Peer) != p.Pin {
 		return ts.ErrUntrusted
 	}
+	if p.TwoWay != nil {
+		totals, _ := ctx.Value(treeTotalsKey{}).(treeTotals)
+		for _, out := range []bool{false, true} {
+			size := totals.receive
+			if out {
+				size = totals.send
+			}
+			if !s.cfg.Engine.Authorize(ts.AccessRequest{Kind: "sync", Size: size, PeerID: p.Peer, Pin: p.Pin, Name: p.ID, Outgoing: out}) {
+				return ts.ErrRejected
+			}
+		}
+	}
 	return ctx.Err()
 }
 
-func (s *Service) runSync(ctx context.Context, t *syncTask, previous map[string]string) {
-	defer s.workers.Done()
+func (s *Service) runSync(ctx context.Context, t *syncTask, incoming net.Conn) {
+	s.sync.mu.Lock()
+	previous := t.record.Files
+	s.sync.mu.Unlock()
 	p := t.plan
 	ctx = core.WithTarget(ctx, p.Peer, p.Pin)
 	err := s.syncAllowed(ctx, p)
@@ -249,6 +306,8 @@ func (s *Service) runSync(ctx context.Context, t *syncTask, previous map[string]
 		switch {
 		case e != nil || !os.SameFile(st, t.root):
 			err = ts.ErrFile
+		case p.TwoWay != nil:
+			checkpoint, err = s.exchangeTrees(ctx, t, previous, incoming)
 		case p.Exchange != nil:
 			err = p.Exchange(ctx, s.engine, p)
 		default:
@@ -263,6 +322,11 @@ func (s *Service) runSync(ctx context.Context, t *syncTask, previous map[string]
 	defer s.signal()
 	t.stop()
 	t.stop = nil
+	if t.done != nil {
+		close(t.done)
+		t.done = nil
+	}
+	t.invite = nil
 	s.sync.active = nil
 	again := t.again
 	t.again = false

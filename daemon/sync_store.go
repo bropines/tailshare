@@ -48,6 +48,11 @@ func (s *Service) loadSync(p SyncPlan) (*syncTask, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, other := range s.sync.tasks {
+		if (p.TwoWay != nil || other.plan.TwoWay != nil) && (syncOverlap(actual, other.actual) || os.SameFile(root, other.root)) {
+			return nil, ts.ErrProtocol
+		}
+	}
 	for _, priv := range []string{s.cfg.OutboxDir, s.cfg.Engine.ReceiveDir, s.cfg.Engine.ReceiptDir} {
 		if priv == "" {
 			continue
@@ -59,13 +64,17 @@ func (s *Service) loadSync(p SyncPlan) (*syncTask, error) {
 	}
 	// No untrusted strings become filenames. A new approved scope may not
 	// inherit events or checkpoints from the previous peer/profile.
-	scope, err := json.Marshal([]any{ts.Fingerprint(s.cfg.Engine.Certificate), p.ID, p.Peer, p.Pin, actual, p.Exchange != nil, p.MaxBytes, p.Interval, p.Timeout})
+	scopeFields := []any{ts.Fingerprint(s.cfg.Engine.Certificate), p.ID, p.Peer, p.Pin, actual, p.Exchange != nil, p.MaxBytes, p.Interval, p.Timeout}
+	if p.TwoWay != nil {
+		scopeFields = append(scopeFields, "two-way-v1", p.TwoWay.Delete)
+	}
+	scope, err := json.Marshal(scopeFields)
 	if err != nil {
 		return nil, err
 	}
 	binding := syncDigest(string(scope))
 	path := filepath.Join(s.cfg.OutboxDir, "sync-"+binding+".json")
-	task := &syncTask{plan: p, root: root, path: path}
+	task := &syncTask{plan: p, root: root, actual: actual, path: path}
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		r := syncRecord{Version: 1, Binding: binding, State: "idle", Next: p.Start.UTC()}

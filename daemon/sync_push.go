@@ -102,7 +102,7 @@ func (s *Service) pushSync(ctx context.Context, t *syncTask, previous map[string
 				rel := filepath.Join(dir, entry.Name())
 				name := filepath.ToSlash(rel)
 				// Fail closed if a writable Drive root was included by mistake.
-				if strings.HasPrefix(entry.Name(), ".ts-write-") || count > 4096 || depth > 32 || len(name) > 1024 || strings.Contains(name, "\\") || !filepath.IsLocal(rel) {
+				if reservedSyncName(entry.Name()) || count > 4096 || depth > 32 || len(name) > 1024 || strings.Contains(name, "\\") || !filepath.IsLocal(rel) {
 					return ts.ErrFile
 				}
 				info, err := root.Lstat(rel)

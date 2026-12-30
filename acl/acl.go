@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -26,9 +27,12 @@ type device struct {
 	Send       []string          `json:"send,omitempty"`
 	MaxBytes   *int64            `json:"maxBytes,omitempty"`
 	Drive      map[string]string `json:"drive,omitempty"`
+	Sync       map[string]string `json:"sync,omitempty"`
 	WriteDrive map[string]string `json:"writeDrive,omitempty"`
 	ReadDrive  bool              `json:"readDrive,omitempty"`
 }
+
+var syncName = regexp.MustCompile("^[a-zA-Z0-9_-]{1,55}$")
 
 type config struct {
 	Version int               `json:"version"`
@@ -70,7 +74,7 @@ func checkJSON(d *json.Decoder, depth int) error {
 			}
 			if depth == 2 {
 				switch k {
-				case "send", "receive", "pin", "maxBytes", "drive", "readDrive", "writeDrive":
+				case "send", "receive", "pin", "maxBytes", "drive", "readDrive", "writeDrive", "sync":
 				default:
 					return fmt.Errorf("unknown device field %q", k)
 				}
@@ -139,6 +143,11 @@ func Parse(data []byte) (*Policy, error) {
 				seen[kind] = true
 			}
 		}
+		for k, v := range r.Sync {
+			if v != "both" || !syncName.MatchString(k) {
+				return nil, errors.New("expected exact sync plan ID and both")
+			}
+		}
 		for k, v := range r.WriteDrive {
 			if k == "." || k == ".." || strings.ContainsAny(k, "*/\\") || (v != "send" && v != "receive" && v != "both") {
 				return nil, errors.New("expected exact Drive name and send, receive or both")
@@ -161,12 +170,14 @@ func (p *Policy) Allow(r tailshare.AccessRequest) bool {
 	}
 	dev, ok := p.cfg.Devices[r.PeerID]
 	if !ok {
-		return r.Kind != "drive-write" && p.cfg.Default == "ask"
+		return r.Kind != "sync" && r.Kind != "drive-write" && p.cfg.Default == "ask"
 	}
 	if dev.Pin != nil && *dev.Pin != r.Pin {
 		return false
 	}
 	switch r.Kind {
+	case "sync":
+		return r.Size >= 0 && (dev.MaxBytes == nil || r.Size <= *dev.MaxBytes) && dev.Sync[r.Name] == "both"
 	case "drive-write":
 		if r.Size < 0 || dev.MaxBytes != nil && r.Size > *dev.MaxBytes {
 			return false

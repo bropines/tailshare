@@ -545,3 +545,44 @@ func TestSyncStorageFaultIsolated(t *testing.T) {
 		time.Sleep(2 * time.Millisecond)
 	}
 }
+
+func TestSyncArmIPCRoles(t *testing.T) {
+	f := syncFixture(t)
+	f.cfg.IPC.SessionInfo = true
+	f.cfg.IPC.AllowObservers = true
+	f.cfg.Engine.Authorize = func(ts.AccessRequest) bool { return true }
+	f.cfg.Sync.Plans[0].TwoWay = &TwoWaySync{Confirm: func(context.Context, SyncReview) bool { return false }}
+	var allow atomic.Bool
+	f.cfg.Sync.Control = func(ctx context.Context, action, handle, peer string) bool {
+		return allow.Load() && action == "sync_arm" && handle == "sync-notes" && peer == "other" && ClientFingerprint(ctx) == ts.Fingerprint(f.client)
+	}
+	s := f.service(t)
+	startSyncTest(t, s)
+	if err := s.PauseSync("notes"); err != nil {
+		t.Fatal(err)
+	}
+	ctrl, _, err := attach(t, s, f.client, f.server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs, _, err := attach(t, s, f.reader, f.server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const arm = `"method":"host.sync_arm","peer":"phone","handle":"sync-notes"`
+	if got := call(t, ctrl, 1, arm); got.Code != "rejected" {
+		t.Fatal(got)
+	}
+	allow.Store(true)
+	if got := call(t, obs, 1, arm); got.Code != "untrusted" {
+		t.Fatal(got)
+	}
+	waitSync(t, s, "paused")
+	if got := call(t, ctrl, 2, arm); got.Code != "ok" {
+		t.Fatal(got)
+	}
+	waitSync(t, s, "idle")
+	if got := call(t, ctrl, 3, arm); got.Code != "busy" {
+		t.Fatal(got)
+	}
+}

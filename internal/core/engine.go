@@ -46,6 +46,8 @@ type offer struct {
 	timer     *time.Timer
 }
 type Engine struct {
+	syncIncoming  int // keep independent slots for regular transfers and control
+	syncHandler   func(context.Context, string, string, net.Conn) error
 	writeGrant    *writeGrant // protected by mu
 	writeActive   bool
 	writeSending  bool

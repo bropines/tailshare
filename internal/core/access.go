@@ -10,6 +10,7 @@ import (
 // responses. Pin identifies the peer's certificate. Names and media types
 // are untrusted metadata. Batch size is the aggregate plaintext byte count.
 //
+// For "sync", Name is the agreed plan ID and Size is zero at handshake.
 // For "drive-write", Name is the logical share and Size is the file size.
 // Otherwise Kind is an Event kind, "drive" (Name is a snapshot ID or "catalog") or
 // "drive-publish" (Name is the common top-level directory, empty for an
