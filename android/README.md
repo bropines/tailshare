@@ -83,3 +83,18 @@ behavior of real Wi-Fi interfaces.
 
 This client is AGPL-3.0-only. The SDK is BSD-3-Clause. See the repository
 LICENSE and the license texts under **Setup → Licenses**.
+
+## Pages and actions
+
+Use the tiles above the page to switch between Send, Inbox, Devices, Drive
+and Setup. Incoming offers appear on the Inbox tile. On a narrow display
+the tiles wrap into rows. In Send, Files and Photos open Android's document
+picker. Choosing another set replaces the current selection. Paste reads
+the clipboard once. Review the selected recipient and attachments before
+sending. The cross next to an attachment removes it from the draft only.
+
+В верхнем ряду переключайтесь между разделами «Обмен», «Приём», «Связи»,
+Drive и «Сеть». На узком экране плитки переносятся на следующий ряд.
+«Файлы» и «Фото» открывают системный выбор документов. Новый выбор заменяет
+предыдущий. «Вставить» однократно читает текст из буфера обмена. Крестик
+рядом с именем файла убирает его из черновика и сохраняет оригинал.

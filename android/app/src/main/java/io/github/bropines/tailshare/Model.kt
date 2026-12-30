@@ -492,6 +492,23 @@ internal class Model(app: Application) : AndroidViewModel(app) {
                 }
     }
 
+    suspend fun displayName(uri: Uri): String =
+        withContext(io) {
+            require(uri.scheme == "content")
+            val name =
+                try {
+                    resolver
+                        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+                        }
+                } catch (_: RuntimeException) {
+                    null
+                }
+            safeName(name.orEmpty())
+        }
+
     fun send() {
         val target = recipient ?: return
         val paths = files
@@ -505,17 +522,9 @@ internal class Model(app: Application) : AndroidViewModel(app) {
             for (uri in paths) {
                 withContext(io) {
                     require(uri.scheme == "content")
-                    val name =
-                        resolver
-                            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    val name = displayName(uri)
                     checkNotNull(resolver.openFileDescriptor(uri, "r")).use { fd ->
-                        s.sendFile(
-                            target.id,
-                            safeName(name.orEmpty()),
-                            resolver.getType(uri).orEmpty(),
-                            fd.fd.toLong(),
-                        )
+                        s.sendFile(target.id, name, resolver.getType(uri).orEmpty(), fd.fd.toLong())
                     }
                 }
                 if (session === s) files = files - uri
