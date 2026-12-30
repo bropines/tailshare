@@ -1,5 +1,11 @@
 # TailShare changelog
 
+## [v0.3.7](https://github.com/bropines/tailshare/releases/tag/v0.3.7)
+
+- Offer individual files and images before reading the entire source. Compute SHA-256 during transmission and verify the complete file before publication. Batches keep the existing manifest.
+- Fall back to pre-hashing on an explicit unsupported-path response from v0.3.6. Expose the hashing phase to desktop clients and the CLI.
+- Add SendOpenFilePrehashed, Config.DisableFastFiles and the CLI flag --prehash.
+
 ## [v0.3.6](https://github.com/bropines/tailshare/releases/tag/v0.3.6)
 
 - Add opt-in Auto routing for paired desktop clients. Verify local endpoints over mutual TLS and keep the Tailscale listener available for chunk retries.
