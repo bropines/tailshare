@@ -25,15 +25,22 @@ func (r *RemoteDrive) SaveToInbox(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	part := filepath.Join(e.cfg.ReceiveDir, id+".part")
-	if _, loaded := writing.LoadOrStore(part, true); loaded {
+	// Use the existing non-resumable staging format. prepareStorage
+	// removes orphaned directories after a crash and skips live writers.
+	stage := filepath.Join(e.cfg.ReceiveDir, "."+id+".batch")
+	if _, loaded := writing.LoadOrStore(stage, true); loaded {
 		return "", ErrBusy
 	}
-	defer writing.Delete(part)
-	if !e.reserve(part, r.total) {
+	defer writing.Delete(stage)
+	if !e.reserve(stage, r.total) {
 		return "", ErrBusy
 	}
-	defer e.release(part)
+	defer e.release(stage)
+	if err = os.Mkdir(stage, 0700); err != nil {
+		return "", err
+	}
+	defer os.Remove(stage)
+	part := filepath.Join(stage, "snapshot")
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return "", err

@@ -188,7 +188,17 @@ func TestDriveInboxSharedBudget(t *testing.T) {
 	a, _ := pairConfigured(t, 0, -1, [2]int{}, func(i int, c *Config) {
 		if i == 0 {
 			c.MaxInboxBytes = int64(len(data))
-			c.MarkFile = func(string) error {
+			c.MarkFile = func(path string) error {
+				if filepath.Ext(filepath.Dir(path)) != ".batch" {
+					t.Error("not crash-cleanable")
+				}
+				cfg := Config{ReceiveDir: filepath.Dir(filepath.Dir(path))}
+				if err := prepareStorage(&cfg); err != nil {
+					t.Error(err)
+				}
+				if _, err := os.Stat(path); err != nil {
+					t.Error("live staging was deleted", err)
+				}
 				if fail.Load() {
 					return ErrFile
 				}
