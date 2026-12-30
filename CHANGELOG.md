@@ -2,6 +2,7 @@
 
 ## 1.0.0 development preview · unpublished
 
+- Extend BSD-3-Clause to the daemon library, IPC including local transports, Multipath routing and the C IPC client ABI. See [component boundaries](LICENSE).
 - Add opt-in read-only Drive catalogs, bounded block caching, offline pins and desktop browsing.
 - Add two-way folder exchange with explicit deletion policy, local history and conflict copies.
 - Add optional local projection adapters, separate encrypted relay, delivery queues and transport controls. See [feature status](docs/one.md).

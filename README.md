@@ -103,7 +103,7 @@ go -C desktop build -trimpath -o ../dist/tailshare .
 
 ## Licensing and project policies
 
-[Go SDK · BSD-3-Clause](LICENSES/BSD-3-Clause.txt) · [Applications · AGPL-3.0-only](LICENSES/AGPL-3.0-only.txt)
+[SDK, daemon, IPC, Multipath, C ABI · BSD-3-Clause](LICENSES/BSD-3-Clause.txt) · [Applications · AGPL-3.0-only](LICENSES/AGPL-3.0-only.txt)
 
 The [component grant](LICENSE) explicitly covers the Go SDK in v0.3.0, v0.3.1 and v0.3.2. See [embedding and distribution](LICENSING.md), [attribution](NOTICE) and [third-party notices](THIRD_PARTY.md).
 

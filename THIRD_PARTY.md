@@ -4,6 +4,8 @@
 
 The SDK root package, LAN adapter and examples use the Go standard library. The host chooses its own network integration. Applications compiled with Go also ship parts of the Go runtime. Include the Go toolchain's applicable copyright and license files. Check the exact toolchain used for each binary.
 
+The REUSE entry for the notices ZIP covers only TailShare’s own compilation and index. Individual documents retain their authors’ terms.
+
 ## Desktop build inventory
 The optional QUIC adapter in `transport/quic` is part of the AGPL desktop code. It uses quic-go v0.64.0 (MIT). The root SDK has no dependency on this module.
 

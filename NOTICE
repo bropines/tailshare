@@ -2,8 +2,8 @@ TailShare
 Copyright (c) 2026, Bropines (TailShare Project)
 https://github.com/bropines/tailshare
 
-Go SDK and examples       BSD-3-Clause
-Applications and tooling  AGPL-3.0-only
+SDK, examples, daemon, IPC, Multipath and C ABI  BSD-3-Clause
+Applications and other tooling                 AGPL-3.0-only
 
 See LICENSE for component boundaries and the express grant for the SDK in
 v0.3.0, v0.3.1 and v0.3.2. The corresponding terms are in LICENSES/.

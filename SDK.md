@@ -1,6 +1,6 @@
 # Встраивание TailShare в Go
 
-Go SDK · [BSD-3-Clause](LICENSES/BSD-3-Clause.txt). [Разрешение](LICENSE) явно охватывает SDK из v0.3.0. Для Android включите полный текст BSD в офлайн-уведомления APK. [Условия встраивания](LICENSING.ru.md).
+SDK, daemon, IPC, Multipath, C ABI · [BSD-3-Clause](LICENSES/BSD-3-Clause.txt). [Разрешение](LICENSE) явно охватывает SDK из v0.3.0. Для Android включите полный текст BSD в офлайн-уведомления APK. [Условия встраивания](LICENSING.ru.md).
 
 Модуль `github.com/bropines/tailshare` требует Go 1.23 или новее. Корневой пакет обходится стандартной библиотекой. Приложение предоставляет транспорт, проверенную сетевую идентичность, хранилище доверия и интерфейс согласия. Зависимости от Tailscale находятся в отдельных приложениях.
 
