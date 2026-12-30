@@ -419,7 +419,14 @@ func (e *Engine) sendOpenFile(ctx context.Context, peer string, f *os.File, name
 }
 
 // Cancel interrupts an incoming transfer. To stop a send, cancel its context.
-func (e *Engine) Cancel(id string) error {
+func (e *Engine) Cancel(id string) error { return e.cancelIncoming(id, false) }
+
+// CancelAndDiscard interrupts an incoming transfer and asks its writer to
+// delete the partial before reporting cancellation. Unaccepted offers never
+// acquire ownership of a partial. Cancel and Close retain resumable data.
+func (e *Engine) CancelAndDiscard(id string) error { return e.cancelIncoming(id, true) }
+
+func (e *Engine) cancelIncoming(id string, discard bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for wire, o := range e.pending {
@@ -428,6 +435,7 @@ func (e *Engine) Cancel(id string) error {
 		}
 		if o.abort != nil {
 			o.cancelled = true
+			o.discard = o.discard || discard
 			o.abort()
 			return nil
 		}
@@ -517,9 +525,17 @@ func (e *Engine) receiveFile(peer, id string, r io.Reader, length int64, c net.C
 	e.mu.Unlock()
 	defer stop()
 	defer interrupt()
+	part := e.partPath(o)
+	owned := false
 	defer func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		if owned {
+			if o.discard {
+				_, _ = removePartial(part)
+			}
+			writing.Delete(part)
+		}
 		if e.pending[id] == o {
 			delete(e.pending, id)
 			kind := "failed"
@@ -529,11 +545,11 @@ func (e *Engine) receiveFile(peer, id string, r io.Reader, length int64, c net.C
 			e.cfg.Event(o.event(kind))
 		}
 	}()
-	part := e.partPath(o)
+
 	if _, loaded := writing.LoadOrStore(part, true); loaded {
 		return ErrBusy
 	}
-	defer writing.Delete(part)
+	owned = true
 	if !e.reserve(part, o.meta.Total) {
 		return ErrBusy
 	}

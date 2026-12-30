@@ -160,6 +160,9 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if o.discard && !s.batch {
+		_, _ = removePartial(s.part)
+	}
 	if e.pending[id] != o {
 		return
 	}

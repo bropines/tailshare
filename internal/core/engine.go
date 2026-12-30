@@ -39,6 +39,7 @@ type offer struct {
 	meta      message
 	abort     func()
 	cancelled bool
+	discard   bool // only the local receiver can request deletion
 	decision  chan bool
 	accepted  bool
 	timer     *time.Timer

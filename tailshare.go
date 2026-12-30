@@ -52,3 +52,8 @@ func ValidateParts(parts []Part) error { return core.ValidateParts(parts) }
 
 // ParseWiFi decodes a bounded personal network configuration.
 func ParseWiFi(data []byte) (WiFi, error) { return core.ParseWiFi(data) }
+
+// ClearPartials removes idle file partials from an absolute private ReceiveDir.
+// Returns payload bytes removed. Active writers in this process are skipped.
+// Use only for explicit cleanup, never for network changes or app shutdown.
+func ClearPartials(receiveDir string) (int64, error) { return core.ClearPartials(receiveDir) }
