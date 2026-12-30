@@ -89,12 +89,12 @@ func TestPowerCycle(t *testing.T) {
 			c, err := (&net.Dialer{}).DialContext(ctx, "tcp", lb.Addr().String())
 			return countedConn{c, &wire}, err
 		}
-		x, err := n.New(n.Config{MaxFileSize: 16 << 30, MaxInboxBytes: 16 << 30, MaxStreams: 4, Resources: resources, AdaptiveBlocks: resources != nil, Diagnostics: resources != nil, Certificate: a, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(b) }, Event: func(e n.Event) {}})
+		x, err := n.New(n.Config{MaxFileSize: 16 << 30, MaxInboxBytes: 16 << 30, MaxStreams: 4, Resources: resources, ReceiverFeedback: resources != nil, AdaptiveBlocks: resources != nil, Diagnostics: resources != nil, Certificate: a, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(b) }, Event: func(e n.Event) {}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		events := make(chan n.Event, 1024)
-		y, err := n.New(n.Config{MaxFileSize: 16 << 30, MaxInboxBytes: 16 << 30, Resources: resources, Certificate: b, ReceiveDir: dest, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(a) }, Event: func(e n.Event) { events <- e }})
+		y, err := n.New(n.Config{MaxFileSize: 16 << 30, MaxInboxBytes: 16 << 30, Resources: resources, ReceiverFeedback: resources != nil, Certificate: b, ReceiveDir: dest, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(a) }, Event: func(e n.Event) { events <- e }})
 		if err != nil {
 			t.Fatal(err)
 		}

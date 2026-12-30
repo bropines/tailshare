@@ -37,8 +37,9 @@ type Job struct {
 	Due                                                 time.Time
 }
 type queueState struct {
-	Owner string
-	Jobs  []Job
+	Owner      string
+	Jobs       []Job
+	Admissions []admission `json:",omitempty"`
 }
 
 var queueMu sync.Mutex
@@ -91,6 +92,13 @@ func (e *Engine) OpenOutbox(dir string, quota int64) (*Outbox, error) {
 		if err != nil {
 			return nil, err
 		}
+		// A Windows daemon may already own the empty profile lock marker.
+		if len(entries) == 1 && entries[0].Name() == ".tailshare-profile.lock" {
+			st, statErr := entries[0].Info()
+			if statErr == nil && st.Mode().IsRegular() && st.Size() == 0 {
+				entries = nil
+			}
+		}
 		if len(entries) > 0 {
 			return nil, ErrBusy
 		}
@@ -137,7 +145,7 @@ func (q *Outbox) read() (queueState, error) {
 	if err != nil {
 		return s, err
 	}
-	if json.Unmarshal(b, &s) != nil || len(s.Jobs) > 256 {
+	if json.Unmarshal(b, &s) != nil || len(s.Jobs) > 256 || !validAdmissions(s.Admissions, s.Jobs) {
 		return s, ErrFile
 	}
 	if s.Owner != Fingerprint(q.e.cfg.Certificate) {
@@ -170,6 +178,9 @@ func (q *Outbox) save(s queueState) error {
 	if err != nil {
 		return err
 	}
+	if len(data) > 2<<20 {
+		return ErrBusy
+	}
 	f, err := os.CreateTemp(q.dir, ".tailshare-queue-")
 	if err != nil {
 		return err
@@ -201,8 +212,11 @@ func (q *Outbox) save(s queueState) error {
 // Enqueue copies an explicitly selected regular file from offset zero without
 // moving its cursor. Higher priority runs first, then earlier due time.
 func (q *Outbox) Enqueue(ctx context.Context, peer string, f *os.File, name string, due time.Time, priority int) (Job, error) {
+	return q.enqueue(ctx, peer, f, name, due, priority, q.e.cfg.Pin(peer), nil)
+}
+
+func (q *Outbox) enqueue(ctx context.Context, peer string, f *os.File, name string, due time.Time, priority int, pin string, record *admission) (Job, error) {
 	var j Job
-	pin := q.e.cfg.Pin(peer)
 	if _, err := due.UTC().MarshalJSON(); err != nil {
 		return j, ErrFile
 	}
@@ -246,12 +260,15 @@ func (q *Outbox) Enqueue(ctx context.Context, peer string, f *os.File, name stri
 	}
 	// Persisted jobs reserve space. Serialize staging per directory, without
 	// holding the index lock while copying.
-	stage := filepath.Join(q.dir, ".staging")
-	if _, ok := runningJobs.LoadOrStore(stage, true); ok {
-		queueMu.Unlock()
-		return j, ErrBusy
+	// EnqueueSelection already reserved this slot before resolving the token.
+	if record == nil {
+		stage := filepath.Join(q.dir, ".staging")
+		if _, ok := runningJobs.LoadOrStore(stage, true); ok {
+			queueMu.Unlock()
+			return j, ErrBusy
+		}
+		defer runningJobs.Delete(stage)
 	}
-	defer runningJobs.Delete(stage)
 	runningJobs.Store(p, true)
 	defer runningJobs.Delete(p)
 	queueMu.Unlock()
@@ -291,6 +308,10 @@ func (q *Outbox) Enqueue(ctx context.Context, peer string, f *os.File, name stri
 	}
 	j = Job{ID: id, Peer: peer, Pin: pin, Name: name, Size: info.Size(), SHA256: hex.EncodeToString(h.Sum(nil)), State: "pending", Due: due.UTC(), Priority: priority}
 	s.Jobs = append(s.Jobs, j)
+	if record != nil {
+		record.ID, record.Size = j.ID, j.Size
+		s.Admissions = append(s.Admissions, *record)
+	}
 	if err = q.save(s); err != nil {
 		if persisted, re := q.read(); re == nil {
 			found := false
@@ -345,6 +366,7 @@ func (q *Outbox) change(id string, active bool, fn func(*Job) (bool, error)) err
 		}
 		if del {
 			s.Jobs = append(s.Jobs[:i], s.Jobs[i+1:]...)
+			s.retireAdmission(id)
 		}
 		if err = q.save(s); err != nil {
 			return err

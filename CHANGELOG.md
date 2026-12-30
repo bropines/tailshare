@@ -2,6 +2,8 @@
 
 ## 1.0.0 development preview · unpublished
 
+- Add optional outbox ownership, IPC feature discovery and durable operation IDs for queue admission.
+- Add adaptive path weights, network withdrawal and metered path controls. Receivers can opt into coarse concurrency hints on authenticated block acknowledgements.
 - Extend BSD-3-Clause to the daemon library, IPC including local transports, Multipath routing and the C IPC client ABI. See [component boundaries](LICENSE).
 - Add opt-in read-only Drive catalogs, bounded block caching, offline pins and desktop browsing.
 - Add two-way folder exchange with explicit deletion policy, local history and conflict copies.

@@ -132,7 +132,11 @@ func (e *Engine) serveBlocks(c net.Conn, conn *tls.Conn, peer string, lim *io.Li
 			mode = "keep-alive"
 		}
 		data := fmt.Sprintf(`{"protocol":1,"state":%q}`, state)
-		if _, err := fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nConnection: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", mode, len(data), data); err != nil || !keep {
+		var feedback string
+		if state == "stored" {
+			feedback = e.cfg.feedbackReply(req.Header)
+		}
+		if _, err := fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nConnection: %s\r\n%sContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", mode, feedback, len(data), data); err != nil || !keep {
 			return
 		}
 		if err := c.SetDeadline(time.Now().Add(reuseIdle)); err != nil {

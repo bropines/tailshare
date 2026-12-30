@@ -32,7 +32,8 @@ type fixture struct {
 	recv                         *ts.Engine
 }
 
-func makeFixture(t *testing.T) *fixture {
+func makeFixture(t *testing.T) *fixture { return makeReceiverFixture(t, nil) }
+func makeReceiverFixture(t *testing.T, budget *ts.ResourceBudget) *fixture {
 	t.Helper()
 	f := &fixture{server: identity(t), client: identity(t), reader: identity(t), peer: identity(t), events: make(chan ts.Event, 32)}
 	sender := identity(t)
@@ -44,7 +45,7 @@ func makeFixture(t *testing.T) *fixture {
 		return new(net.Dialer).DialContext(ctx, "tcp4", ln.Addr().String())
 	}
 	identify := func(context.Context, net.Conn) (string, error) { return "other", nil }
-	f.recv, err = ts.New(ts.Config{Certificate: f.peer, Pin: func(string) string { return ts.Fingerprint(sender) }, Identify: identify, Dial: dial, ReceiveDir: t.TempDir(), Event: func(ev ts.Event) { f.events <- ev }})
+	f.recv, err = ts.New(ts.Config{ReceiverFeedback: budget != nil, Resources: budget, Certificate: f.peer, Pin: func(string) string { return ts.Fingerprint(sender) }, Identify: identify, Dial: dial, ReceiveDir: t.TempDir(), Event: func(ev ts.Event) { f.events <- ev }})
 	if err != nil {
 		t.Fatal(err)
 	}

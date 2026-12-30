@@ -156,12 +156,12 @@ func parameters(raw []byte) (map[string]any, bool) {
 			return nil, false
 		}
 		switch k {
-		case "method", "peer", "handle":
+		case "method", "peer", "handle", "operation":
 			text, valid := value.(string)
 			if !valid || text == "" || len(text) > 64 {
 				return nil, false
 			}
-			if k != "method" && !token(text) {
+			if k != "method" && !token(text) || k == "operation" && !ipc.ValidOperation(text) {
 				return nil, false
 			}
 			args[k] = text
@@ -188,7 +188,7 @@ func parameters(raw []byte) (map[string]any, bool) {
 	method, _ := args["method"].(string)
 	n := len(args)
 	switch method {
-	case "storage", "resources":
+	case "storage", "resources", "session.info":
 		return args, n == 1
 	case "jobs.snapshot":
 		return args, n == 1 || n == 3 && args["revision"] != nil && args["offset"] != nil
@@ -201,7 +201,7 @@ func parameters(raw []byte) (map[string]any, bool) {
 	case "cancel":
 		return args, n == 2 && args["target"] != nil
 	case "host.accept", "host.reject", "host.enqueue", "host.cancel", "host.pause", "host.reconcile", "host.retry":
-		return args, n == 3 && args["peer"] != nil && args["handle"] != nil
+		return args, (n == 3 || method == "host.enqueue" && n == 4 && args["operation"] != nil) && args["peer"] != nil && args["handle"] != nil
 	}
 	return nil, false
 }

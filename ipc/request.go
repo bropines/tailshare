@@ -10,8 +10,8 @@ import (
 )
 
 type request struct {
-	id, target, revision, offset uint64
-	method, peer, handle         string
+	id, target, revision, offset    uint64
+	method, peer, handle, operation string
 }
 
 func token(s string) bool {
@@ -75,7 +75,7 @@ func decode(line []byte) (request, bool) {
 			case "revision":
 				r.revision = n
 			}
-		case "method", "peer", "handle":
+		case "method", "peer", "handle", "operation":
 			s, ok := val.(string)
 			if !ok {
 				return r, false
@@ -88,6 +88,11 @@ func decode(line []byte) (request, bool) {
 					return r, false
 				}
 				r.peer = s
+			case "operation":
+				if !ValidOperation(s) {
+					return r, false
+				}
+				r.operation = s
 			case "handle":
 				if !token(s) {
 					return r, false
@@ -105,7 +110,7 @@ func decode(line []byte) (request, bool) {
 		return r, false
 	}
 	switch r.method {
-	case "storage", "resources":
+	case "storage", "resources", "session.info":
 		return r, len(seen) == 3
 	case "jobs.snapshot":
 		return r, len(seen) == 3 || len(seen) == 5 && seen["revision"] && r.offset > 0 && r.offset < MaxJobs
@@ -119,6 +124,6 @@ func decode(line []byte) (request, bool) {
 		return r, len(seen) == 4 && r.target > 0 && r.target < r.id
 	default:
 		verb, ok := strings.CutPrefix(r.method, "host.")
-		return r, ok && token(verb) && r.peer != "" && r.handle != "" && len(seen) == 5
+		return r, ok && token(verb) && r.peer != "" && r.handle != "" && (len(seen) == 5 || verb == "enqueue" && len(seen) == 6 && r.operation != "")
 	}
 }

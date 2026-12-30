@@ -147,6 +147,7 @@ type streamWindows struct {
 }
 
 type peerWindow struct {
+	feedback receiverWindow
 	streamController
 	ceiling               int // negotiated cap, independent of temporary thermal limits
 	users, active, warmup int
@@ -154,11 +155,12 @@ type peerWindow struct {
 }
 
 type streamFlow struct {
-	set   *streamWindows
-	w     *peerWindow
-	peer  string
-	entry *list.Element
-	ready chan struct{}
+	skipCodec bool // snapshot for the dispatching goroutine only
+	set       *streamWindows
+	w         *peerWindow
+	peer      string
+	entry     *list.Element
+	ready     chan struct{}
 }
 
 func (s *streamWindows) join(peer string, limit int, list []entry) *streamFlow {
@@ -208,7 +210,18 @@ func (f *streamFlow) reserveCapped(cap int) (int, <-chan struct{}) {
 	w := f.w
 	// Do not cancel a running block on a thermal hint. Lowering the
 	// window drains it, lifting the limit allows future probes again.
-	w.limit = max(1, min(w.ceiling, cap))
+	w.limit = max(1, min(w.ceiling, cap, w.feedback.limit()))
+	// Compressed ACKs may not have enough payload to train the normal
+	// controller. Resume one lane per relaxed cap even for those blocks.
+	if w.feedback.restore != 0 {
+		w.feedback.restore = min(w.feedback.restore, cap, w.ceiling)
+		if w.hold != 0 || w.lanes >= w.feedback.restore {
+			w.feedback.restore = 0
+		} else if w.lanes < w.limit {
+			w.reset(w.lanes+1, 0)
+			w.warmup = 0
+		}
+	}
 	if w.lanes > w.limit {
 		w.reset(w.limit, 0)
 		w.warmup = 0
@@ -221,6 +234,7 @@ func (f *streamFlow) reserveCapped(cap int) (int, <-chan struct{}) {
 	}
 	f.dequeue()
 	w.active++
+	f.skipCodec = w.feedback.limit() <= 2
 	w.wake()
 	return w.epoch, nil
 }
@@ -266,6 +280,9 @@ func (f *streamFlow) complete(epoch int, n int64, t blockTiming, success bool) i
 	defer f.set.mu.Unlock()
 	w := f.w
 	w.active--
+	if success && t.feedback != 0 {
+		w.applyFeedback(epoch, t.feedback)
+	}
 	if !success {
 		f.dequeue()
 	} else if epoch == w.epoch {

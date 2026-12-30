@@ -305,3 +305,22 @@ func TestHostTimeoutIndependent(t *testing.T) {
 	}})
 	c.call(`{"v":1,"id":1,"method":"host.deadline","peer":"p","handle":"file01"}`, "ok")
 }
+
+func TestSessionExtensions(t *testing.T) {
+	const op = `"operation":"0123456789abcdef0123456789abcdef"`
+	for _, raw := range []string{
+		`{"v":1,"id":1,"method":"session.info","handle":"s"}`,
+		`{"v":1,"id":1,"method":"host.cancel","peer":"a","handle":"s",` + op + `}`,
+		`{"v":1,"id":1,"method":"host.enqueue","peer":"a","handle":"s","operation":"bad"}`,
+		`{"v":1,"id":1,"method":"host.enqueue","peer":"a","handle":"s",` + op + `,` + op + `}`,
+	} {
+		if _, ok := decode([]byte(raw)); ok {
+			t.Fatal(raw)
+		}
+	}
+	c := start(t, Config{Jobs: &Jobs{}})
+	c.call(`{"v":1,"id":1,"method":"session.info"}`, "rejected")
+	if b := c.call(`{"v":1,"id":2,"method":"jobs.snapshot"}`, "ok"); strings.Contains(string(b), "sessionInfo") {
+		t.Fatal(string(b))
+	}
+}

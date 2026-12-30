@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,9 @@ import (
 )
 
 type Config struct {
+	// ExclusiveProfile takes a nonblocking process lock on the private
+	// OutboxDir before opening it. Every host sharing it must opt in.
+	ExclusiveProfile bool
 	// Approve enables incoming offer notifications and host.accept/reject.
 	// Ask the user about this exact offer. False leaves the offer pending.
 	Approve func(context.Context, ts.Event) bool
@@ -40,6 +44,7 @@ type attempt struct {
 	remove, pause bool
 }
 type Service struct {
+	lease   *profileLease
 	check   chan struct{}
 	in      incoming
 	auth    *authority
@@ -62,6 +67,10 @@ type Service struct {
 var aliasPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
 
 func New(cfg Config) (*Service, error) {
+	// Lock exactly the same path that OpenOutbox will recover.
+	if cfg.OutboxDir != "" {
+		cfg.OutboxDir = filepath.Clean(cfg.OutboxDir)
+	}
 	if cfg.Workers == 0 {
 		cfg.Workers = 2
 	}
@@ -100,9 +109,23 @@ func New(cfg Config) (*Service, error) {
 		}
 	}
 	var err error
+	if cfg.ExclusiveProfile {
+		if cfg.Quota < 1 {
+			cancel()
+			return nil, ts.ErrFile
+		}
+		s.lease, err = lockProfile(cfg.OutboxDir)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+	}
 	s.engine, err = ts.New(cfg.Engine)
 	if err != nil {
 		cancel()
+		if s.lease != nil {
+			s.lease.release(true)
+		}
 		return nil, err
 	}
 	if cfg.OutboxDir != "" {
@@ -135,7 +158,14 @@ func (s *Service) allowed(peer string) bool {
 
 // Engine exposes the profile receiver for Serve and explicit host consent.
 func (s *Service) Engine() *ts.Engine { return s.engine }
-func (s *Service) Close() error       { s.stop(); return s.engine.Close() }
+func (s *Service) Close() error {
+	s.stop()
+	err := s.engine.Close()
+	if s.lease != nil {
+		s.lease.release(true)
+	}
+	return err
+}
 
 // NotifyNetwork coalesces changes. Offline suspends new work only.
 func (s *Service) NotifyNetwork(online bool) {
@@ -168,6 +198,10 @@ func (s *Service) publish(j ts.Job) {
 
 // Enqueue snapshots a user-selected file. The caller retains the handle.
 func (s *Service) Enqueue(ctx context.Context, peer string, f *os.File, name string, due time.Time, priority int) (ts.Job, error) {
+	if !s.beginWork() {
+		return ts.Job{}, ts.ErrClosed
+	}
+	defer s.endWork()
 	if s.queue == nil || !s.allowed(peer) {
 		return ts.Job{}, ts.ErrRejected
 	}
@@ -175,22 +209,17 @@ func (s *Service) Enqueue(ctx context.Context, peer string, f *os.File, name str
 		return ts.Job{}, ts.ErrClosed
 	}
 	j, err := s.queue.Enqueue(ctx, peer, f, name, due, priority)
-	if err != nil {
-		return j, err
-	}
-	s.mu.Lock()
-	// A scheduler wake can claim a newly committed job before Enqueue returns.
-	if _, exists := s.jobs.Get(j.ID); !exists {
-		s.publish(j)
-	}
-	s.mu.Unlock()
-	s.signal()
-	return j, nil
+	s.admitted(j, err != nil)
+	return j, err
 }
 
 // Run schedules due work until shutdown. There is no idle polling. The
 // caller owns the service lifetime, never use an IPC session's context here.
 func (s *Service) Run(ctx context.Context) error {
+	if !s.beginWork() {
+		return ts.ErrClosed
+	}
+	defer s.endWork()
 	if !s.started.CompareAndSwap(false, true) {
 		return ts.ErrBusy
 	}
@@ -337,6 +366,10 @@ func (s *Service) remember(id string) {
 // Cancel explicitly discards a pending snapshot and requests remote discard
 // for active Partial v2. A completed delivery cannot be revoked.
 func (s *Service) Cancel(peer, id string) error {
+	if !s.beginWork() {
+		return ts.ErrClosed
+	}
+	defer s.endWork()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil {
@@ -395,6 +428,7 @@ func (s *Service) ServeIPC(ctx context.Context, conn net.Conn) error {
 		return err
 	}
 	defer release()
+	ctx = context.WithValue(ctx, clientKey{}, secure.pin)
 	host := map[string]ipc.Handler{}
 	if role == Control && s.cfg.Approve != nil {
 		host["accept"] = s.decision(true)
@@ -434,5 +468,15 @@ func (s *Service) ServeIPC(ctx context.Context, conn net.Conn) error {
 	if role == Observe {
 		peers = nil
 	}
-	return ipc.Serve(ctx, secure, ipc.Config{HostTimeout: 6 * time.Hour, Engine: s.engine, Peers: peers, Resources: s.cfg.Engine.Resources, Diagnostics: &s.diag, Jobs: &s.jobs, Host: host})
+	cfg := ipc.Config{HostTimeout: 6 * time.Hour, Engine: s.engine, Peers: peers, Resources: s.cfg.Engine.Resources, Diagnostics: &s.diag, Jobs: &s.jobs, Host: host}
+	if s.auth.sessionInfo {
+		cfg.SessionRole = "observe"
+		if role == Control {
+			cfg.SessionRole = "control"
+		}
+	}
+	if s.auth.idempotentEnqueue && host["enqueue"] != nil {
+		cfg.EnqueueOnce = s.enqueueOnce
+	}
+	return ipc.Serve(ctx, secure, cfg)
 }

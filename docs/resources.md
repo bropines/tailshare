@@ -72,6 +72,40 @@ on its engine and opt out of compression. Existing mobile fast-send caps apply.
 * The budget is local. It does not expose sensor readings or share device
   identity, file contents, ACLs or transfer metadata with another engine.
 
+## Receiver feedback during a transfer
+
+Enable this separately from diagnostics. Both endpoints must opt in. A sender
+can request hints without providing its own budget.
+
+```go
+sendConfig.ReceiverFeedback = true
+receiveConfig.ReceiverFeedback = true
+receiveConfig.Resources = budget
+// After acceptance the receiving host can call budget.SetThermal or SetProfile.
+```
+
+For chunked files and batches, the sender requests feedback with the
+`TailShare-Feedback: 1` header on each PUT over the authenticated channel.
+Only a receiver with a budget and feedback enabled replies, and only on a
+successful `stored` ACK. The sole response value is `1/N`, where N is a
+coarse budget ceiling (1, 2, 4 or 32). Peers can infer changes in available
+capacity. The header carries no readings, profile, memory usage or reason.
+Missing, repeated or unknown values are ignored. Older peers keep their
+existing behavior without additional round trips or offer changes.
+
+A lower hint drains the existing window, leaving already dispatched blocks
+intact. Concurrent bulk sends to the same peer share the cap. Tiny batches
+retain independent priority windows. At 1 or 2 the sender disables optional
+encoding for newly dispatched blocks. As pressure eases, each window of fresh
+positive ACKs can relax the ceiling by one lane. The sender can restore its
+previous concurrency for compressed blocks too. Further growth uses ordinary
+throughput probes. A late ACK from an older window cannot lift the ceiling.
+The negotiated stream and codec limits, local resource limits and ordinary
+rate controls still apply. For example, a transfer accepted with one stream
+stays at one even if the device cools. This advisory mechanism does not
+replace local admission, consent, quota or integrity checks. It is not a
+global throttle across different senders.
+
 ## Drive and prefetch
 
 Set `DriveRAMBytes` to a positive size to cap the total cached Drive payload
@@ -123,7 +157,7 @@ entire block. Compression requires at least one eighth savings.
 ## Validation
 
 ```sh
-go test -race ./internal/core -run 'TestResource|TestCodec|TestSparseZero|TestFast|TestBudgetDrive' -count=5
+go test -race ./internal/core -run 'TestReceiverFeedback|TestResource|TestCodec|TestSparseZero|TestFast|TestBudgetDrive' -count=5
 go test ./internal/core -run '^$' -bench 'BenchmarkResource|BenchmarkZeroBlock' -benchmem -count=5
 ```
 

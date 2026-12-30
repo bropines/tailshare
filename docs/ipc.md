@@ -38,6 +38,7 @@ The default limit is four active calls, configurable from 1 to 32. One extra job
 
 | Method | Additional fields | Result |
 | --- | --- | --- |
+| session.info | none, only after advertisement | Version, role, available methods, limits and optional features. |
 | peer.capabilities | peer | Capabilities from an authenticated network probe. Known=false indicates a legacy response. |
 | storage | none | SDK StorageInfo. FreeBytes=-1 means unknown. |
 | resources | none | ResourceStats from the supplied shared budget. |
@@ -49,6 +50,17 @@ The default limit is four active calls, configurable from 1 to 32. One extra job
 | host.&lt;verb&gt; | peer, handle | Host-defined action returning an optional opaque handle and count. |
 
 Aliases, verbs, handles, host state and status codes use 1–64 ASCII letters, digits, hyphens or underscores. Peer aliases resolve through Config.Peers. There is no address, path, command or raw message parameter. An alias outside the map returns untrusted. A disabled or missing host handler returns rejected. An unknown job or diagnostics handle returns offer.
+
+## Optional capability discovery
+
+Set `daemon.Access.SessionInfo` to advertise discovery. A client starts with the existing v1 `jobs.snapshot` request. **Only when the first page contains `"sessionInfo":true`** may it send the following request. Older daemons close connections on unknown methods. When the flag is absent, use the existing v1 subset. Repeat discovery on every new connection. Older clients may ignore this additional response field.
+
+```json
+{"v":1,"id":2,"method":"session.info"}
+{"v":1,"id":2,"code":"ok","result":{"version":1,"role":"observe","methods":["cancel","diagnostics","job.get","jobs.snapshot","jobs.watch","session.info","storage"],"maxLine":4096,"maxActive":4,"maxJobs":512}}
+```
+
+The daemon derives `control` or `observe` from the authenticated client certificate. Use the methods list to configure controls. The server independently checks access on every request. For low-level `ipc.Serve`, set `Config.SessionRole` to the principal's role token, configure Jobs and register at most 32 host verbs for discovery. The label alone grants no permission.
 
 ## Reconnect and progress
 
@@ -79,6 +91,22 @@ A host registers each permitted operation explicitly in Config.Host. An adapter 
 ```
 
 The daemon exposes these actions only with the appropriate role and configured facilities. A protocol cancel targets an in-flight IPC request. A host.cancel targets a queued operation by handle. Closing the GUI does not stop jobs owned by an independent scheduler.
+
+## Optional idempotent admission
+
+Enable `daemon.Access.IdempotentEnqueue` alongside discovery, a durable outbox and a host `Open` resolver. Keep one process per outbox. Only a controller with enqueue access receives `"idempotentEnqueue":true` in `session.info`. For the low-level server, supply `ipc.Config.EnqueueOnce` in addition to the ordinary enqueue handler and implement the same retention guarantees.
+
+Generate a random 16-byte `operation` per user action and encode it as 32 lowercase hex digits. Keep that key and the original selection until the admission outcome is known. The request ID still increases independently.
+
+```json
+{"v":1,"id":3,"method":"host.enqueue","peer":"phone","handle":"picker_b62a","operation":"b8cdb3070185e77a543f2eab65269393"}
+```
+
+If the response is lost, rediscover support, then repeat the exact selection, peer and operation with a fresh request ID. Never silently drop the operation field on retry. An in-progress copy may return `busy`. Admission and the snapshot index commit together. Once admitted, replay returns the original job handle and byte count without invoking the picker or scheduling another send. The admission record survives restarts and cancellation. This confirms queue admission only. Check job status and delivery receipts separately.
+
+The operation key is scoped to the outbox owner and the authenticated local certificate. Reusing the key for a different recipient, changed recipient pin or different selection returns `rejected`. A different local certificate requires its own grant. Bind single-use picker handles to `daemon.ClientFingerprint(ctx)`, the intended peer and a short expiry. **Never recycle a handle**, including after restart. The index stores digests of the key and selection, job ID and size for all active and the latest 512 retired keyed jobs. An older daemon rewriting the index can drop this history. After eviction, downgrade or a change of identity, inspect state and obtain a fresh user decision before resubmitting. A failed admission may have consumed the original picker grant.
+
+Without an operation field, `host.enqueue` retains its existing behavior. An explicit operation on a current server with the option disabled is rejected. C ABI clients use the same discovery procedure via `ts_ipc_call` and omit the envelope fields `v` and `id`.
 
 ## Background service
 

@@ -354,6 +354,12 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	defer func() {
 		stopped := interrupt()
 		if shutdown() && stopped && reusable && result == nil && parent.Err() == nil && e.ctx.Err() == nil {
+			if e.cfg.OnBlockACK != nil {
+				if path, ok := c.(interface{ RetireAfterACK() bool }); ok && path.RetireAfterACK() {
+					c.Close()
+					return
+				}
+			}
 			pool.put(ch)
 		} else {
 			c.Close()
@@ -425,6 +431,9 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	}
 	if body != nil && body.payload != nil {
 		req.ContentLength = body.Total
+		if e.cfg.ReceiverFeedback && strings.HasPrefix(path, chunks) {
+			req.Header.Set(feedbackHeader, "1")
+		}
 		req.Header.Set("Content-Type", "application/octet-stream")
 	}
 	if offerPath(path) && body != nil && body.Chunks {
@@ -446,7 +455,9 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	}
 	req.Close = pool == nil
 	var writeStart, ackStart time.Time
+	var localStart time.Duration
 	if body != nil && body.timing != nil {
+		localStart = body.timing.local
 		writeStart = time.Now()
 	}
 	if body != nil && body.payload != nil && strings.HasPrefix(path, chunks) && body.Total >= bulkBuffer && e.cfg.BytesPerSecond == 0 {
@@ -499,6 +510,9 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	}
 	switch reply.State {
 	case want:
+		if e.cfg.ReceiverFeedback && want == "stored" && body != nil && body.timing != nil {
+			body.timing.feedback = readFeedback(resp.Header)
+		}
 		if path == hello {
 			if out, ok := parent.Value(capabilityKey{}).(*Capabilities); ok {
 				*out, err = parseCapabilities(resp.Header)
@@ -513,6 +527,12 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 				return ErrUntrusted
 			}
 			reusable = true
+		}
+		if e.cfg.OnBlockACK != nil && want == "stored" && !writeStart.IsZero() && body.Total > 0 && strings.HasPrefix(path, chunks) {
+			elapsed := time.Since(writeStart) - (body.timing.local - localStart)
+			if elapsed > 0 {
+				e.cfg.OnBlockACK(peer, c, body.Total, elapsed)
+			}
 		}
 		if offerPath(path) {
 			if path == fastOffers && !reply.Chunks {

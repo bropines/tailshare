@@ -11,6 +11,10 @@ import (
 // Review checks an uncertain delivery before an explicitly requested retry.
 // A negative receipt alone never schedules another transmission.
 func (s *Service) Review(ctx context.Context, peer, id string, retry bool) (ts.Job, error) {
+	if !s.beginWork() {
+		return ts.Job{}, ts.ErrClosed
+	}
+	defer s.endWork()
 	if s.ctx.Err() != nil {
 		return ts.Job{}, ts.ErrClosed
 	}
@@ -98,6 +102,10 @@ func (s *Service) reviewHandler(retry bool) ipc.Handler {
 // Pause retains the local snapshot and remote partial. A started offer may
 // still be delivered. Resolve its receipt before offering the file again.
 func (s *Service) Pause(peer, id string) error {
+	if !s.beginWork() {
+		return ts.ErrClosed
+	}
+	defer s.endWork()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil {

@@ -24,6 +24,11 @@ const (
 // Access uses a distinct IPC server identity and pinned local client leaf
 // fingerprints. Store client keys separately from the transfer profile.
 type Access struct {
+	// SessionInfo advertises the capabilities of this authenticated role.
+	SessionInfo bool
+	// IdempotentEnqueue accepts an optional durable operation ID from a
+	// controller. Open must issue unique, single-use selections.
+	IdempotentEnqueue bool
 	// AllowObservers permits read-only attachments alongside a controller.
 	AllowObservers bool
 	Certificate    tls.Certificate
@@ -33,12 +38,13 @@ type Access struct {
 const protocol = "tailshare-local/1"
 
 type authority struct {
-	allowObservers bool
-	mu             sync.Mutex
-	identity       tls.Certificate
-	grants         map[string]Role
-	sessions       map[*session]bool
-	slots          chan struct{}
+	sessionInfo, idempotentEnqueue bool
+	allowObservers                 bool
+	mu                             sync.Mutex
+	identity                       tls.Certificate
+	grants                         map[string]Role
+	sessions                       map[*session]bool
+	slots                          chan struct{}
 }
 type session struct {
 	role   Role
@@ -60,7 +66,7 @@ func newAuthority(c Config) (*authority, error) {
 	if forbidden[server] {
 		return nil, ts.ErrUntrusted
 	}
-	a := &authority{allowObservers: cfg.AllowObservers, identity: cfg.Certificate, grants: map[string]Role{}, sessions: map[*session]bool{}, slots: make(chan struct{}, 16)}
+	a := &authority{sessionInfo: cfg.SessionInfo, idempotentEnqueue: cfg.IdempotentEnqueue, allowObservers: cfg.AllowObservers, identity: cfg.Certificate, grants: map[string]Role{}, sessions: map[*session]bool{}, slots: make(chan struct{}, 16)}
 	for pin, role := range cfg.Clients {
 		if !validPin(pin) || forbidden[pin] || pin == server || role != Control && role != Observe {
 			return nil, ts.ErrUntrusted
@@ -87,7 +93,7 @@ func remote(cs tls.ConnectionState) string {
 func config(cert tls.Certificate, verify func(tls.ConnectionState) error) *tls.Config {
 	return &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{protocol}, MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true, VerifyConnection: verify}
 }
-func (a *authority) accept(ctx context.Context, conn net.Conn, cancel context.CancelFunc) (net.Conn, Role, func(), error) {
+func (a *authority) accept(ctx context.Context, conn net.Conn, cancel context.CancelFunc) (*localConn, Role, func(), error) {
 	select {
 	case a.slots <- struct{}{}:
 	default:
@@ -142,13 +148,14 @@ func (a *authority) accept(ctx context.Context, conn net.Conn, cancel context.Ca
 		release()
 		return nil, 0, nil, ts.ErrUntrusted
 	}
-	return &localConn{secure, conn}, role, release, nil
+	return &localConn{secure, conn, s.pin}, role, release, nil
 }
 
 // Close the underlying private channel promptly even if a reader stops draining.
 type localConn struct {
 	*tls.Conn
 	raw net.Conn
+	pin string
 }
 
 func (c *localConn) Close() error { return c.raw.Close() }
@@ -186,7 +193,7 @@ func Authenticate(ctx context.Context, conn net.Conn, identity tls.Certificate, 
 		conn.Close()
 		return nil, ts.ErrUntrusted
 	}
-	return &localConn{c, conn}, nil
+	return &localConn{c, conn, serverPin}, nil
 }
 
 // Revoke removes a grant for this service lifetime and closes its sessions.

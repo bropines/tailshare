@@ -141,9 +141,10 @@ func (j *Jobs) watch(ctx context.Context, revision uint64) (notice, error) {
 }
 
 type page struct {
-	Revision uint64 `json:"revision"`
-	Items    []Job  `json:"items"`
-	Next     int    `json:"next,omitempty"`
+	SessionInfo bool   `json:"sessionInfo,omitempty"`
+	Revision    uint64 `json:"revision"`
+	Items       []Job  `json:"items"`
+	Next        int    `json:"next,omitempty"`
 }
 
 // One frozen page set per connection. Concurrent updates do not shift page
@@ -157,7 +158,7 @@ func (s *session) page(r request) (page, error) {
 		return page{}, ts.ErrExpired
 	}
 	end := min(int(r.offset)+8, len(s.view))
-	p := page{Revision: s.revision, Items: s.view[r.offset:end]}
+	p := page{SessionInfo: s.SessionRole != "" && r.offset == 0, Revision: s.revision, Items: s.view[r.offset:end]}
 	if end < len(s.view) {
 		p.Next = end
 	}

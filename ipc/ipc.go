@@ -37,6 +37,14 @@ type Result struct {
 // Omit a dependency to disable the corresponding methods. Do not mutate
 // maps while serving. Cancel Serve when changing the principal or profile.
 type Config struct {
+	// SessionRole opts into session.info and announces it on jobs.snapshot.
+	// Supply an authenticated role label. Permissions always follow the
+	// configured handlers and peers, never the label.
+	SessionRole string
+	// EnqueueOnce handles host.enqueue with a client operation key. Never
+	// fall back to an ordinary enqueue when a key is supplied.
+	EnqueueOnce func(ctx context.Context, peerID, handle, operation string) (Result, error)
+
 	Engine      *ts.Engine
 	Resources   *ts.ResourceBudget
 	Diagnostics *Diagnostics
@@ -69,6 +77,13 @@ func (c *Config) validate() bool {
 	}
 	if c.Timeout == 0 {
 		c.Timeout = 30 * time.Second
+	}
+	// Keep the full method inventory within one response frame.
+	if c.SessionRole != "" && (!token(c.SessionRole) || len(c.Host) > 32 || c.Jobs == nil) {
+		return false
+	}
+	if c.EnqueueOnce != nil && (c.Host["enqueue"] == nil || len(c.Peers) == 0) {
+		return false
 	}
 	for alias, peer := range c.Peers {
 		if !token(alias) || peer == "" {
@@ -179,6 +194,10 @@ func (s *session) invoke(ctx context.Context, r request) (any, error) {
 		return nil, ts.ErrUntrusted
 	}
 	switch r.method {
+	case "session.info":
+		if s.SessionRole != "" {
+			return s.info(), nil
+		}
 	case "peer.capabilities":
 		if s.Engine != nil {
 			return s.Engine.PeerCapabilities(ctx, peer)
@@ -216,7 +235,16 @@ func (s *session) invoke(ctx context.Context, r request) (any, error) {
 	default:
 		if verb, ok := strings.CutPrefix(r.method, "host."); ok {
 			if h := s.Host[verb]; h != nil {
-				res, err := h(ctx, peer, r.handle)
+				var res Result
+				var err error
+				if r.operation != "" {
+					if s.EnqueueOnce == nil {
+						return nil, ts.ErrRejected
+					}
+					res, err = s.EnqueueOnce(ctx, peer, r.handle, r.operation)
+				} else {
+					res, err = h(ctx, peer, r.handle)
+				}
 				if err != nil {
 					return nil, err
 				}

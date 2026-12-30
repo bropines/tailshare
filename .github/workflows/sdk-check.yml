@@ -1,6 +1,14 @@
 name: SDK and private IPC
 on:
   workflow_dispatch:
+  push:
+    branches: ['feat/**']
+    paths:
+      - '**.go'
+      - '**/go.mod'
+      - '**/go.sum'
+      - 'bindings/c/**'
+      - '.github/workflows/sdk-check.yml'
   pull_request:
     paths:
       - '**.go'

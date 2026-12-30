@@ -20,6 +20,10 @@ type Config struct {
 	NotifyDecision bool
 	// AdaptiveBlocks opts into smaller Fast Send blocks for slow or power-limited uploads.
 	AdaptiveBlocks bool
+	// ReceiverFeedback requests and honors optional per-block window hints.
+	// With Resources, also send hints to requesting peers on stored blocks.
+	// No readings are sent. Both peers must opt in.
+	ReceiverFeedback bool
 	// Diagnostics attaches local cumulative timings to outgoing chunk progress.
 	// Off by default. Timings are never sent to the peer.
 	Diagnostics bool
@@ -77,6 +81,11 @@ type Config struct {
 	// OnRoute optionally observes authenticated non-probe requests. The callback
 	// must return promptly and must not read, write, close or retain the socket.
 	OnRoute func(peerID string, conn net.Conn, outgoing bool)
+	// OnBlockACK observes an authenticated stored block on the sender. Bytes
+	// are encoded payload bytes and elapsed excludes local reads and pacing.
+	// Called concurrently. Never retain or perform I/O on the connection.
+	// A connection implementing RetireAfterACK() bool may opt out of pooling.
+	OnBlockACK func(peer string, raw net.Conn, bytes int64, elapsed time.Duration)
 	// Pin returns the trusted SHA256 leaf certificate digest in lowercase hex, or empty.
 	Pin func(peerID string) string
 	// Event must return promptly and must not call back into Engine synchronously.

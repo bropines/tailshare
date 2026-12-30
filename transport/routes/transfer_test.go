@@ -103,13 +103,40 @@ func (c *observedTCP) Read(p []byte) (int, error) {
 }
 
 func TestMultipathTransfer(t *testing.T) {
-	t.Run("reset during reused PUT", func(t *testing.T) { transfer(t, false) })
-	t.Run("pin changed at reuse", func(t *testing.T) { transfer(t, true) })
+	t.Run("reset during reused PUT", func(t *testing.T) { transfer(t, false, false) })
+	t.Run("pin changed at reuse", func(t *testing.T) { transfer(t, true, false) })
+	t.Run("OS revokes a stalled route", func(t *testing.T) { transfer(t, false, true) })
 }
-func transfer(t *testing.T, revoke bool) {
+
+// Mimic a black-holed route where writing a large body blocks until Close.
+type stalledSocket struct {
+	net.Conn
+	stalled chan struct{}
+	closed  chan struct{}
+	written int
+}
+
+func (c *stalledSocket) Write(p []byte) (int, error) {
+	if c.written >= 512<<10 {
+		close(c.stalled)
+		<-c.closed
+		return 0, net.ErrClosed
+	}
+	n, err := c.Conn.Write(p)
+	c.written += n
+	return n, err
+}
+
+func (c *stalledSocket) Close() error {
+	close(c.closed)
+	return c.Conn.Close()
+}
+
+func transfer(t *testing.T, revoke, handoff bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	m, listener := setupPaths(t, ctx, revoke)
+	m, listener := setupPaths(t, ctx, revoke || handoff)
+	stalled := make(chan struct{})
 	certA, err := ts.LoadIdentity(filepath.Join(t.TempDir(), "sender"))
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +151,11 @@ func transfer(t *testing.T, revoke bool) {
 	for i, l := range m.listeners {
 		paths = append(paths, Path{Name: []string{"primary", "secondary"}[i],
 			Dial: func(ctx context.Context, id string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "tcp4", l.Addr().String())
+				raw, err := (&net.Dialer{}).DialContext(ctx, "tcp4", l.Addr().String())
+				if handoff && i == 0 && err == nil {
+					return &stalledSocket{Conn: raw, stalled: stalled, closed: make(chan struct{})}, nil
+				}
+				return raw, err
 			},
 			Validate: func(ctx context.Context, id string, c net.Conn) error {
 				if c.RemoteAddr().String() != l.Addr().String() || id != "receiver" {
@@ -139,6 +170,9 @@ func transfer(t *testing.T, revoke bool) {
 		})
 	}
 	s, err := New("receiver", true, paths...)
+	if handoff {
+		s, err = NewWithPolicy("receiver", true, Policy{Adaptive: true}, paths...)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +201,7 @@ func transfer(t *testing.T, revoke bool) {
 	}()
 	var final ts.Event
 	a, err := ts.New(ts.Config{
-		Certificate: certA, MaxStreams: 2, Dial: s.Dial, ValidateReuse: s.ValidateReuse,
+		Certificate: certA, MaxStreams: 2, Dial: s.Dial, ValidateReuse: s.ValidateReuse, OnBlockACK: s.OnBlockACK,
 		Pin: func(id string) string {
 			if revoked.Load() || id != "receiver" {
 				return ts.Fingerprint(certA)
@@ -223,7 +257,23 @@ func transfer(t *testing.T, revoke bool) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	err = <-finished
+	if handoff {
+		select {
+		case <-stalled:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		if err := s.SetNetwork("primary", Network{}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err = <-finished:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no failover")
+		}
+	} else {
+		err = <-finished
+	}
 	t.Logf("raw bytes %d/%d, reuse validations %d/%d, retries %d, routes %+v", m.bytes[0].Load(), m.bytes[1].Load(), validations[0].Load(), validations[1].Load(), final.Retries, s.Stats())
 	for i, p := range s.Stats() {
 		if p.Active != 0 || m.bytes[i].Load() < 256<<10 || routes[i].Load() == 0 {
@@ -252,8 +302,15 @@ func transfer(t *testing.T, revoke bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if final.Done != 24<<20+10 || final.Done != final.Total || final.Retries == 0 || validations[0].Load() == 0 || validations[1].Load() == 0 || s.Stats()[0].Failures == 0 {
+	if final.Done != 24<<20+10 || final.Done != final.Total || final.Retries == 0 || validations[1].Load() == 0 || s.Stats()[1].ACKs == 0 || s.Stats()[1].BytesPerSecond <= 0 {
 		t.Fatal(final, s.Stats())
+	}
+	if handoff {
+		if st := s.Stats()[0]; st.Eligible || st.Failures != 0 || st.ACKs != 0 {
+			t.Fatal(st)
+		}
+	} else if validations[0].Load() == 0 || s.Stats()[0].Failures == 0 {
+		t.Fatal(s.Stats())
 	}
 	select {
 	case ev := <-incoming:

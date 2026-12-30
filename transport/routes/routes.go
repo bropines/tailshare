@@ -35,17 +35,26 @@ type Stats struct {
 	Dials            uint64
 	Latency          time.Duration
 	BackoffUntil     time.Time
+	Network          Network
+	Eligible         bool
+	ACKs             uint64
+	BytesPerSecond   float64
+	BlockLatency     time.Duration
 }
 type route struct {
 	Path
 	stats      Stats
+	live       map[*connection]struct{}
+	lastSample uint64
 	generation uint64 // failure epoch at claim, protected by Selector.mu
 }
 type Selector struct {
-	peer     string
-	parallel bool
-	mu       sync.Mutex
-	paths    []*route
+	peer                            string
+	parallel                        bool
+	managed, adaptive, allowMetered bool
+	samples                         uint64
+	mu                              sync.Mutex
+	paths                           []*route
 }
 
 // New scopes health data and routing policy to one peer. In primary mode
@@ -64,7 +73,7 @@ func New(peer string, parallel bool, paths ...Path) (*Selector, error) {
 		if p.Weight == 0 {
 			p.Weight = 1
 		}
-		s.paths = append(s.paths, &route{Path: p, stats: Stats{Name: p.Name}})
+		s.paths = append(s.paths, &route{Path: p, stats: Stats{Name: p.Name, Eligible: true, Network: Network{Available: true}}})
 	}
 	return s, nil
 }
@@ -77,14 +86,17 @@ func (s *Selector) Stats() []Stats {
 	}
 	return out
 }
-func (s *Selector) claim(tried map[*route]bool) (*route, uint64) {
+func (s *Selector) claim(tried map[*route]bool, cancel context.CancelFunc) *connection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var options []*route
 	for _, p := range s.paths {
-		if !tried[p] {
+		if !tried[p] && p.stats.Eligible {
 			options = append(options, p)
 		}
+	}
+	if len(options) == 0 {
+		return nil
 	}
 	now := time.Now()
 	sort.SliceStable(options, func(i, j int) bool {
@@ -96,6 +108,9 @@ func (s *Selector) claim(tried map[*route]bool) (*route, uint64) {
 		if ac {
 			return a.stats.BackoffUntil.Before(b.stats.BackoffUntil)
 		}
+		if s.adaptive {
+			return s.score(a, a.stats.Active) > s.score(b, b.stats.Active)
+		}
 		if s.parallel {
 			return (a.stats.Active+1)*b.Weight < (b.stats.Active+1)*a.Weight
 		}
@@ -104,7 +119,12 @@ func (s *Selector) claim(tried map[*route]bool) (*route, uint64) {
 	r := options[0]
 	r.stats.Active++
 	r.stats.Dials++
-	return r, r.generation
+	c := &connection{s: s, r: r, generation: r.generation}
+	if s.managed {
+		c.cancel = cancel
+		r.live[c] = struct{}{}
+	}
+	return c
 }
 func (s *Selector) Dial(ctx context.Context, peer string) (net.Conn, error) {
 	if peer != s.peer {
@@ -116,11 +136,19 @@ func (s *Selector) Dial(ctx context.Context, peer string) (net.Conn, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		r, gen := s.claim(tried)
+		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+		c := s.claim(tried, cancel)
+		if c == nil {
+			cancel()
+			if last == nil {
+				last = net.ErrClosed
+			}
+			break
+		}
+		r := c.r
 		tried[r] = true
 		started := time.Now()
-		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
-		c, err := r.Dial(attempt, peer)
+		raw, err := r.Dial(attempt, peer)
 		if err == nil {
 			err = attempt.Err()
 		}
@@ -128,42 +156,57 @@ func (s *Selector) Dial(ctx context.Context, peer string) (net.Conn, error) {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		if err == nil && c == nil {
+		if err == nil && raw == nil {
 			err = ts.ErrProtocol
 		}
-		if err != nil {
-			if c != nil {
-				c.Close()
-			}
-			retry := ctx.Err() == nil && networkError(err)
-			s.release(r, gen, retry)
-			if !retry {
-				return nil, err
-			}
-			last = err
-			continue
-		}
 		s.mu.Lock()
-		r.stats.Latency = time.Since(started)
+		c.cancel = nil
+		if c.retired.Load() && ctx.Err() == nil && (err == nil || errors.Is(err, context.Canceled) && !policyError(err)) {
+			err = net.ErrClosed
+		}
+		if err == nil {
+			c.Conn = raw
+			r.stats.Latency = time.Since(started)
+		}
 		s.mu.Unlock()
-		return &connection{Conn: c, s: s, r: r, generation: gen}, nil
+		if err == nil {
+			return c, nil
+		}
+		if raw != nil {
+			raw.Close()
+		}
+		retry := ctx.Err() == nil && networkError(err)
+		c.release(retry)
+		if !retry {
+			return nil, err
+		}
+		last = err
 	}
 	return nil, last
 }
-func networkError(err error) bool {
-	for _, permanent := range []error{context.Canceled, os.ErrPermission, ts.ErrProtocol, ts.ErrUntrusted, ts.ErrRejected, ts.ErrClosed, ts.ErrOffer, ts.ErrLink, ts.ErrExpired, ts.ErrFile, ts.ErrBusy} {
+func policyError(err error) bool {
+	for _, permanent := range []error{os.ErrPermission, ts.ErrProtocol, ts.ErrUntrusted, ts.ErrRejected, ts.ErrClosed, ts.ErrOffer, ts.ErrLink, ts.ErrExpired, ts.ErrFile, ts.ErrBusy} {
 		if errors.Is(err, permanent) {
-			return false
+			return true
 		}
+	}
+	return false
+}
+
+func networkError(err error) bool {
+	if errors.Is(err, context.Canceled) || policyError(err) {
+		return false
 	}
 	var ne net.Error
 	return errors.As(err, &ne) || errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrClosedPipe)
 }
 
-func (s *Selector) release(r *route, gen uint64, failed bool) {
+func (c *connection) release(failed bool) {
+	s, r, gen := c.s, c.r, c.generation
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(r.live, c)
 	r.stats.Active--
 	if failed && r.generation == gen {
 		// Collapse a wave of failures across concurrent streams.
@@ -175,11 +218,12 @@ func (s *Selector) release(r *route, gen uint64, failed bool) {
 
 type connection struct {
 	net.Conn
-	s                          *Selector
-	r                          *route
-	once                       sync.Once
-	generation                 uint64
-	closed, failed, responsive atomic.Bool
+	s                                   *Selector
+	r                                   *route
+	once                                sync.Once
+	generation                          uint64
+	closed, failed, responsive, retired atomic.Bool
+	cancel                              context.CancelFunc // pending dial, protected by s.mu
 }
 
 // A connect that resets immediately is not a healthy path. Observe socket
@@ -201,6 +245,9 @@ func (c *connection) Read(p []byte) (int, error) {
 }
 
 func (c *connection) Write(p []byte) (int, error) {
+	if c.retired.Load() {
+		return 0, net.ErrClosed
+	}
 	n, err := c.Conn.Write(p)
 	if err != nil && !c.closed.Load() && networkError(err) {
 		c.failed.Store(true)
@@ -213,7 +260,7 @@ func (c *connection) Close() error {
 	c.once.Do(func() {
 		c.closed.Store(true)
 		err = c.Conn.Close()
-		c.s.release(c.r, c.generation, c.failed.Load())
+		c.release(c.failed.Load())
 	})
 	return err
 }
@@ -225,7 +272,7 @@ func (s *Selector) ValidateReuse(ctx context.Context, peer string, raw net.Conn)
 	if !ok || c.s != s || peer != s.peer {
 		return ts.ErrUntrusted
 	}
-	if c.closed.Load() || c.failed.Load() || c.r.Validate == nil {
+	if c.closed.Load() || c.retired.Load() || c.failed.Load() || c.r.Validate == nil {
 		return net.ErrClosed
 	}
 	return c.r.Validate(ctx, peer, c.Conn)

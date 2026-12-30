@@ -166,6 +166,7 @@ func (r *blockReader) Read(b []byte) (int, error) {
 // blockTiming measures only the last attempt. Time waiting for a slot and
 // retry backoff never enter a controller sample.
 type blockTiming struct {
+	feedback                   int
 	prepare, local, exchange   time.Duration
 	queue, read, hash, serial  time.Duration
 	pace, encode, copy         time.Duration
@@ -269,7 +270,7 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 		if timing.busy+timing.retries > 0 {
 			timing.retryCost = queued.Sub(first)
 		}
-		if e.cfg.Diagnostics {
+		if e.cfg.Diagnostics || e.cfg.ReceiverFeedback || e.cfg.OnBlockACK != nil {
 			req.timing = &timing
 		}
 		reader := &blockReader{input: input, left: b.n}
@@ -435,7 +436,7 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 				}
 				preparation.serial = max(0, time.Since(start)-preparation.queue)
 			}
-			src.codec = m.codec
+			src.codec = m.codec && !flow.skipCodec
 			src.sparse = m.sparse
 			src.probe = candidates.has(ordinal)
 			ordinal++

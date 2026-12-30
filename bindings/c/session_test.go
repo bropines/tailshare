@@ -242,3 +242,25 @@ func TestBundledCClient(t *testing.T) {
 		t.Fatal(err, string(out))
 	}
 }
+
+func TestSessionExtensions(t *testing.T) {
+	const op = `"operation":"0123456789abcdef0123456789abcdef"`
+	for _, raw := range []string{
+		`{"method":"session.info"}`,
+		`{"method":"host.enqueue","peer":"a","handle":"s",` + op + `}`,
+	} {
+		if _, ok := parameters([]byte(raw)); !ok {
+			t.Fatal(raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"method":"session.info","handle":"s"}`,
+		`{"method":"host.cancel","peer":"a","handle":"s",` + op + `}`,
+		`{"method":"host.enqueue","peer":"a","handle":"s","operation":"bad"}`,
+		`{"method":"host.enqueue","peer":"a","handle":"s",` + op + `,` + op + `}`,
+	} {
+		if _, ok := parameters([]byte(raw)); ok {
+			t.Fatal(raw)
+		}
+	}
+}
