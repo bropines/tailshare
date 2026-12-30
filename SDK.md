@@ -1,6 +1,6 @@
 # Встраивание TailShare в Go
 
-SDK, daemon, IPC, Multipath, C ABI · [BSD-3-Clause](LICENSES/BSD-3-Clause.txt). [Разрешение](LICENSE) явно охватывает SDK из v0.3.0. Для Android включите полный текст BSD в офлайн-уведомления APK. [Условия встраивания](LICENSING.ru.md).
+SDK, daemon, IPC, Multipath, C ABI, Extensions API, Agent, MCP · [BSD-3-Clause](LICENSES/BSD-3-Clause.txt). [Разрешение](LICENSE) явно охватывает SDK из v0.3.0. Для Android включите полный текст BSD в офлайн-уведомления APK. [Условия встраивания](LICENSING.ru.md).
 
 Модуль `github.com/bropines/tailshare` требует Go 1.27.5 или новее. Корневой пакет обходится стандартной библиотекой. Приложение предоставляет транспорт, проверенную сетевую идентичность, хранилище доверия и интерфейс согласия. Зависимости от Tailscale находятся в отдельных приложениях.
 
@@ -8,6 +8,7 @@ SDK, daemon, IPC, Multipath, C ABI · [BSD-3-Clause](LICENSES/BSD-3-Clause.txt).
 
 | Задача | Что подключить |
 | --- | --- |
+| Расширения и MCP | [Реестр и ACL](extensions/README.md), [адаптер демона](agent/README.md), [команда stdio](cmd/tailshare-mcp/README.md) |
 | Один владелец очереди | [daemon.Config.ExclusiveProfile](docs/daemon.md) |
 | Повтор команды после потери ответа | [Access.IdempotentEnqueue и operation](docs/ipc.md) |
 | Доступные команды и лимиты клиента | [Access.SessionInfo](docs/ipc.md) |

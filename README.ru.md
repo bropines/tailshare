@@ -123,7 +123,7 @@ go get github.com/bropines/tailshare@v0.3.7
 
 ## Лицензии и правила проекта
 
-[SDK, daemon, IPC, Multipath, C ABI · BSD-3-Clause](LICENSES/BSD-3-Clause.txt) · [Приложения · AGPL-3.0-only](LICENSES/AGPL-3.0-only.txt)
+[SDK, daemon, IPC, Multipath, C ABI, Extensions API, Agent, MCP · BSD-3-Clause](LICENSES/BSD-3-Clause.txt) · [Приложения · AGPL-3.0-only](LICENSES/AGPL-3.0-only.txt)
 
 [Разрешение правообладателя](LICENSE) распространяется и на Go SDK из v0.3.0, v0.3.1 и v0.3.2. См. [условия встраивания и поставки](LICENSING.ru.md), [атрибуцию](NOTICE) и [лицензии зависимостей](THIRD_PARTY.md).
 

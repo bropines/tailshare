@@ -296,7 +296,7 @@ func (q *Outbox) save(s queueState) error {
 // Enqueue copies an explicitly selected regular file from offset zero without
 // moving its cursor. Higher priority runs first, then earlier due time.
 func (q *Outbox) Enqueue(ctx context.Context, peer string, f *os.File, name string, due time.Time, priority int) (Job, error) {
-	return q.enqueue(ctx, peer, f, name, due, priority, q.e.cfg.Pin(peer), nil)
+	return q.enqueue(ctx, peer, f, name, due, priority, q.e.targetPin(ctx, peer), nil)
 }
 
 func (q *Outbox) enqueue(ctx context.Context, peer string, f *os.File, name string, due time.Time, priority int, pin string, record *admission) (Job, error) {

@@ -489,6 +489,11 @@ func (s *Service) ServeIPC(ctx context.Context, conn net.Conn) error {
 		return err
 	}
 	defer release()
+	if role == Agent {
+		closeOnCancel := context.AfterFunc(ctx, func() { secure.Close() })
+		defer closeOnCancel()
+		return s.auth.serveAgent(ctx, secure.pin, secure)
+	}
 	ctx = context.WithValue(ctx, clientKey{}, secure.pin)
 	host := map[string]ipc.Handler{}
 	if role == Control && s.cfg.Approve != nil {
@@ -548,4 +553,18 @@ func (s *Service) ServeIPC(ctx context.Context, conn net.Conn) error {
 		cfg.EnqueueOnce = s.enqueueOnce
 	}
 	return ipc.Serve(ctx, secure, cfg)
+}
+
+// PeerTarget resolves an immutable profile alias and its current transfer
+// fingerprint. Recreate capability grants after a device is re-paired.
+func (s *Service) PeerTarget(alias string) (id, pin string, ok bool) {
+	id = s.cfg.Peers[alias]
+	if id == "" || s.ctx.Err() != nil {
+		return "", "", false
+	}
+	pin = s.cfg.Engine.Pin(id)
+	if !validPin(pin) {
+		return "", "", false
+	}
+	return id, pin, true
 }

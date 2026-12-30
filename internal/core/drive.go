@@ -336,7 +336,7 @@ func (e *Engine) OpenDrive(ctx context.Context, id string, peers ...string) (*Re
 	r := &RemoteDrive{e: e, id: id}
 	seen := map[string]bool{}
 	for _, p := range peers {
-		pin := e.cfg.Pin(p)
+		pin := e.targetPin(ctx, p)
 		if len(pin) != 64 || seen[pin] {
 			return nil, ErrUntrusted
 		}

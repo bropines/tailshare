@@ -19,11 +19,18 @@ type Role uint8
 const (
 	Observe Role = iota + 1
 	Control
+	// Agent can only use the separately enabled extension protocol.
+	Agent
 )
 
 // Access uses a distinct IPC server identity and pinned local client leaf
 // fingerprints. Store client keys separately from the transfer profile.
 type Access struct {
+	// ServeAgent enables the separate extension channel. The principal is
+	// the authenticated IPC certificate fingerprint. Observe and Control
+	// never reach this callback. It must honor cancellation and own no
+	// connection or operation past its return.
+	ServeAgent func(ctx context.Context, principal string, conn net.Conn) error
 	// SessionInfo advertises the capabilities of this authenticated role.
 	SessionInfo bool
 	// IdempotentEnqueue accepts an optional durable operation ID from a
@@ -36,6 +43,7 @@ type Access struct {
 }
 
 const (
+	agentProtocol      = "tailshare-agent/1"
 	protocol           = "tailshare-local/1"
 	maxHandshakes      = 16
 	maxSessions        = 16
@@ -45,6 +53,7 @@ const (
 type authority struct {
 	sessionInfo, idempotentEnqueue bool
 	allowObservers                 bool
+	serveAgent                     func(context.Context, string, net.Conn) error
 	mu                             sync.Mutex
 	identity                       tls.Certificate
 	grants                         map[string]Role
@@ -71,9 +80,9 @@ func newAuthority(c Config) (*authority, error) {
 	if forbidden[server] {
 		return nil, ts.ErrUntrusted
 	}
-	a := &authority{sessionInfo: cfg.SessionInfo, idempotentEnqueue: cfg.IdempotentEnqueue, allowObservers: cfg.AllowObservers, identity: cfg.Certificate, grants: map[string]Role{}, sessions: map[*session]bool{}, slots: make(chan struct{}, maxHandshakes)}
+	a := &authority{serveAgent: cfg.ServeAgent, sessionInfo: cfg.SessionInfo, idempotentEnqueue: cfg.IdempotentEnqueue, allowObservers: cfg.AllowObservers, identity: cfg.Certificate, grants: map[string]Role{}, sessions: map[*session]bool{}, slots: make(chan struct{}, maxHandshakes)}
 	for pin, role := range cfg.Clients {
-		if !validPin(pin) || forbidden[pin] || pin == server || role != Control && role != Observe {
+		if !validPin(pin) || forbidden[pin] || pin == server || role != Control && role != Observe && (role != Agent || cfg.ServeAgent == nil) {
 			return nil, ts.ErrUntrusted
 		}
 		a.grants[pin] = role
@@ -85,7 +94,7 @@ func validPin(pin string) bool {
 	return err == nil && len(b) == 32 && hex.EncodeToString(b) == pin
 }
 func remote(cs tls.ConnectionState) string {
-	if cs.NegotiatedProtocol != protocol || len(cs.PeerCertificates) != 1 {
+	if (cs.NegotiatedProtocol != protocol && cs.NegotiatedProtocol != agentProtocol) || len(cs.PeerCertificates) != 1 {
 		return ""
 	}
 	c := cs.PeerCertificates[0]
@@ -116,12 +125,15 @@ func (a *authority) accept(ctx context.Context, conn net.Conn, cancel context.Ca
 		pin := remote(cs)
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if _, ok := a.grants[pin]; !ok {
+		if role, ok := a.grants[pin]; !ok || (role == Agent) != (cs.NegotiatedProtocol == agentProtocol) {
 			return ts.ErrUntrusted
 		}
 		s.pin = pin
 		return nil
 	})
+	if a.serveAgent != nil {
+		cfg.NextProtos = append(cfg.NextProtos, agentProtocol)
+	}
 	cfg.ClientAuth = tls.RequireAnyClientCert
 	secure := tls.Server(conn, cfg)
 	handshake, stop := context.WithTimeout(ctx, 5*time.Second)
@@ -158,8 +170,18 @@ func (a *authority) admit(s *session) (*session, error) {
 		return nil, ts.ErrUntrusted
 	}
 	var displaced *session
-	observers, samePin := 0, 0
+	observers, samePin, agents := 0, 0, 0
 	for connected := range a.sessions {
+		if connected.role == Agent {
+			agents++
+			if connected.pin == s.pin {
+				return nil, ts.ErrBusy
+			}
+			continue
+		}
+		if role == Agent {
+			continue
+		}
 		if connected.role == Control {
 			if role == Control || !a.allowObservers {
 				return nil, ts.ErrBusy
@@ -177,8 +199,13 @@ func (a *authority) admit(s *session) (*session, error) {
 			displaced = connected
 		}
 	}
+	// Agent sessions share the non-controller budget and do not change
+	// controller/observer exclusivity. Reserve capacity for both.
+	if role == Agent && (agents >= 4 || len(a.sessions) >= maxSessions-2) {
+		return nil, ts.ErrBusy
+	}
 	// Always leave room for the sole controller.
-	if role == Observe && (observers >= maxSessions-1 || samePin >= maxObserversPerPin) {
+	if role == Observe && (observers+agents >= maxSessions-1 || samePin >= maxObserversPerPin) {
 		return nil, ts.ErrBusy
 	}
 	delete(a.sessions, displaced)
@@ -199,6 +226,16 @@ func (c *localConn) Close() error { return c.raw.Close() }
 // Authenticate connects to a pinned daemon over a private OS pipe/socket.
 // A successful return includes a positive encrypted admission reply.
 func Authenticate(ctx context.Context, conn net.Conn, identity tls.Certificate, serverPin string) (net.Conn, error) {
+	return authenticate(ctx, conn, identity, serverPin, protocol)
+}
+
+// AuthenticateAgent requests only the extension protocol. There is no
+// fallback to regular IPC, even for an otherwise valid controller key.
+func AuthenticateAgent(ctx context.Context, conn net.Conn, identity tls.Certificate, serverPin string) (net.Conn, error) {
+	return authenticate(ctx, conn, identity, serverPin, agentProtocol)
+}
+
+func authenticate(ctx context.Context, conn net.Conn, identity tls.Certificate, serverPin, alpn string) (net.Conn, error) {
 	if conn == nil {
 		return nil, ts.ErrProtocol
 	}
@@ -207,13 +244,14 @@ func Authenticate(ctx context.Context, conn net.Conn, identity tls.Certificate, 
 		return nil, ts.ErrUntrusted
 	}
 	cfg := config(identity, func(cs tls.ConnectionState) error {
-		if remote(cs) != serverPin {
+		if cs.NegotiatedProtocol != alpn || remote(cs) != serverPin {
 			return ts.ErrUntrusted
 		}
 		return nil
 	})
 	// Local IPC has no DNS name or public CA. VerifyConnection enforces the
 	// exact server leaf, validity interval and distinct IPC ALPN above.
+	cfg.NextProtos = []string{alpn}
 	cfg.InsecureSkipVerify = true
 	c := tls.Client(conn, cfg)
 	handshake, stop := context.WithTimeout(ctx, 5*time.Second)

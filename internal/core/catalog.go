@@ -171,7 +171,7 @@ func (e *Engine) StopDrive() {
 	}
 }
 func (e *Engine) ListDrive(ctx context.Context, peer string) ([]DriveEntry, error) {
-	p := drivePeer{peer, e.cfg.Pin(peer)}
+	p := drivePeer{peer, e.targetPin(ctx, peer)}
 	if peer == "" || !validDigest(p.pin) {
 		return nil, ErrUntrusted
 	}

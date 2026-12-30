@@ -3,6 +3,7 @@ Copyright (c) 2026, Bropines (TailShare Project)
 https://github.com/bropines/tailshare
 
 SDK, examples, daemon, IPC, Multipath and C ABI  BSD-3-Clause
+Extensions API, agent, MCP server and adapter  BSD-3-Clause
 Applications and other tooling                 AGPL-3.0-only
 
 See LICENSE for component boundaries and the express grant for the SDK in

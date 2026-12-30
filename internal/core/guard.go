@@ -11,7 +11,7 @@ import (
 type expectedPin struct{}
 
 func (e *Engine) bind(ctx context.Context, peer string) context.Context {
-	return context.WithValue(ctx, expectedPin{}, e.cfg.Pin(peer))
+	return context.WithValue(ctx, expectedPin{}, e.targetPin(ctx, peer))
 }
 
 type manifest []entry
@@ -33,4 +33,20 @@ func (l *manifest) UnmarshalJSON(data []byte) error {
 	}
 	_, err := dec.Token()
 	return err
+}
+
+// WithTarget restricts single-peer agent operations to the identity that
+// was approved at registration, even when the host rotates pins mid-call.
+func WithTarget(ctx context.Context, peer, pin string) context.Context {
+	return context.WithValue(ctx, targetKey{}, drivePeer{peer, pin})
+}
+
+type targetKey struct{}
+
+func (e *Engine) targetPin(ctx context.Context, peer string) string {
+	pin := e.cfg.Pin(peer)
+	if t, ok := ctx.Value(targetKey{}).(drivePeer); ok && (t.id != peer || pin != t.pin) {
+		return ""
+	}
+	return pin
 }

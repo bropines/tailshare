@@ -3,6 +3,7 @@ version = 1
 [[annotations]]
 path = [
   "go.mod", "tailshare.go", "internal/**", "acl/**", "lan/**", "examples/**", "apple/**", "SDK.md",
+  "extensions/**", "agent/**", "mcp/**", "cmd/tailshare-mcp/**",
   "daemon/**", "ipc/**", "transport/routes/**", "bindings/c/**",
   "transport/local/*.go", "transport/local/go.mod", "transport/local/go.sum"
 ]
