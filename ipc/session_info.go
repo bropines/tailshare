@@ -29,6 +29,9 @@ func (s *session) info() SessionInfo {
 		v.Methods = append(v.Methods, "jobs.snapshot", "jobs.watch", "job.get")
 		v.MaxJobs = MaxJobs
 	}
+	if s.State {
+		v.Methods = append(v.Methods, "state.snapshot", "state.watch")
+	}
 	if s.Engine != nil {
 		v.Methods = append(v.Methods, "storage")
 		if len(s.Peers) > 0 {

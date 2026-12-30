@@ -41,6 +41,8 @@ type Config struct {
 	// Supply an authenticated role label. Permissions always follow the
 	// configured handlers and peers, never the label.
 	SessionRole string
+	// State opts an authorized controller into the profile replay log.
+	State bool
 	// EnqueueOnce handles host.enqueue with a client operation key. Never
 	// fall back to an ordinary enqueue when a key is supplied.
 	EnqueueOnce func(ctx context.Context, peerID, handle, operation string) (Result, error)
@@ -58,17 +60,18 @@ type Config struct {
 
 type session struct {
 	Config
-	conn     io.ReadWriteCloser
-	ctx      context.Context
-	stop     context.CancelCauseFunc
-	write    sync.Mutex
-	mu       sync.Mutex
-	active   map[uint64]context.CancelFunc
-	watchID  uint64
-	viewMu   sync.Mutex
-	view     []Job
-	revision uint64
-	wg       sync.WaitGroup
+	conn      io.ReadWriteCloser
+	ctx       context.Context
+	stop      context.CancelCauseFunc
+	write     sync.Mutex
+	mu        sync.Mutex
+	active    map[uint64]context.CancelFunc
+	watchID   uint64
+	viewMu    sync.Mutex
+	view      []Job
+	stateView statePage
+	revision  uint64
+	wg        sync.WaitGroup
 }
 
 func (c *Config) validate() bool {
@@ -81,6 +84,17 @@ func (c *Config) validate() bool {
 	// Keep the full method inventory within one response frame.
 	if c.SessionRole != "" && (!token(c.SessionRole) || len(c.Host) > 32 || c.Jobs == nil) {
 		return false
+	}
+	if c.State {
+		if c.SessionRole != "control" || c.Jobs == nil {
+			return false
+		}
+		c.Jobs.mu.Lock()
+		enabled := c.Jobs.log != nil
+		c.Jobs.mu.Unlock()
+		if !enabled {
+			return false
+		}
 	}
 	if c.EnqueueOnce != nil && (c.Host["enqueue"] == nil || len(c.Peers) == 0) {
 		return false
@@ -160,7 +174,7 @@ func (s *session) dispatch(r request) {
 	if s.watchID != 0 {
 		count--
 	}
-	watch := r.method == "jobs.watch"
+	watch := r.method == "jobs.watch" || r.method == "state.watch"
 	if (watch && s.watchID != 0) || (!watch && count >= s.MaxActive) {
 		s.mu.Unlock()
 		s.reply(r.id, nil, ts.ErrBusy)
@@ -209,6 +223,14 @@ func (s *session) invoke(ctx context.Context, r request) (any, error) {
 	case "resources":
 		if s.Resources != nil {
 			return s.Resources.Stats(), nil
+		}
+	case "state.snapshot":
+		if s.State {
+			return s.statePage(r)
+		}
+	case "state.watch":
+		if s.State {
+			return s.Jobs.stateWatch(ctx, r)
 		}
 	case "jobs.watch":
 		if s.Jobs != nil {

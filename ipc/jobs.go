@@ -24,13 +24,17 @@ type Job struct {
 // reconnects by the same principal and profile. Reload durable states from
 // the host's outbox after process restart. The zero value is ready to use.
 type Jobs struct {
+	log      *stateLog
 	mu       sync.Mutex
 	items    map[string]Job
 	revision uint64
 	changed  chan struct{}
 }
 
-func (j *Jobs) signal() {
+func (j *Jobs) signal(x Job, remove string) {
+	if j.log != nil {
+		j.log.push(stateChange{Job: x, Remove: remove})
+	}
 	j.revision++
 	if j.changed != nil {
 		close(j.changed)
@@ -58,7 +62,7 @@ func (j *Jobs) Set(x Job) error {
 		j.items = make(map[string]Job)
 	}
 	j.items[x.Handle] = x
-	j.signal()
+	j.signal(x, "")
 	return nil
 }
 
@@ -78,7 +82,7 @@ func (j *Jobs) Observe(handle string, e ts.Event) {
 	x.Window, x.Retries = e.Window, e.Retries
 	if x != j.items[handle] {
 		j.items[handle] = x
-		j.signal()
+		j.signal(x, "")
 	}
 }
 
@@ -89,7 +93,7 @@ func (j *Jobs) Remove(handle string) error {
 		return ts.ErrOffer
 	}
 	delete(j.items, handle)
-	j.signal()
+	j.signal(Job{}, handle)
 	return nil
 }
 

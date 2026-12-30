@@ -111,3 +111,60 @@ Without an operation field, `host.enqueue` retains its existing behavior. An exp
 ## Background service
 
 See [daemon integration](daemon.md) for admission, roles, host verbs and independent scheduler lifetime. Job.Peer is a profile alias. Job.Kind is a short content type. Both are optional. The private IPC table holds 512 records so incoming offers and recent delivery results fit alongside a full 256-entry file outbox. The direct ipc.Serve example is for an in-process channel. Applications connecting processes must authenticate their endpoints.
+
+## Optional controller replay
+
+Enable `daemon.Config.Runtime` and `daemon.Access.SessionInfo`. On each
+authenticated connection, follow the existing `jobs.snapshot` and
+`session.info` discovery sequence. Only a **Control** session with the two
+state methods advertised can use this extension. Ordinary job snapshots
+and revision numbers keep their v1 behavior. Observers receive no new
+methods, status fields or configuration notifications.
+
+A controller without a saved cursor first calls `state.snapshot`.
+
+```json
+{"v":1,"id":3,"method":"state.snapshot"}
+{"v":1,"id":3,"code":"ok","result":{"epoch":"1234567890abcdef1234567890abcdef","revision":0,"state":{"online":true,"running":true,"workers":2,"workerCeiling":4,"drive":false,"transport":"tcp","maxStreams":4,"bytesPerSecond":0,"configRevision":1},"items":[]}}
+```
+
+The snapshot freezes the latest published settings and jobs under one lock.
+It contains up to six jobs per page, sorted by handle. When `next` is present,
+use it as `offset` and repeat both `epoch` and `revision`. Complete pagination
+on that connection before advancing the cursor. An independent jobs snapshot
+does not overwrite this view. The optional storage, diagnostics and resource
+queries remain separate live measurements.
+
+```json
+{"v":1,"id":4,"method":"state.watch","epoch":"1234567890abcdef1234567890abcdef","revision":0}
+{"v":1,"id":4,"code":"ok","result":{"epoch":"1234567890abcdef1234567890abcdef","revision":1,"changes":[{"remove":"job_9"}]}}
+```
+
+- A cursor consists of a 32-character lowercase hex epoch and a nonnegative
+  53-bit revision. Never mix it with `jobs.watch` or `configRevision`.
+  Keep it with the corresponding local snapshot for the same authenticated
+  server, profile and principal. Discard both on any identity or grant change.
+- `state.watch` returns the next one to six changes in order. Each change
+  has exactly one field. Replace a complete job by handle for `job`, forget
+  that handle for `remove`, or replace runtime settings for `state`. Advance
+  to the returned revision **after** applying the entire response. When
+  `more` is true, immediately request the next batch. A timeout is safe to
+  retry with the previous cursor. This method shares the single extra
+  watch slot with `jobs.watch`.
+- After reconnect and discovery a saved cursor can go straight to
+  `state.watch`. A process restart, history overrun, future revision or
+  epoch mismatch returns `expired`. Discard stale state and fetch a new
+  snapshot. The ring stores published transitions in memory, including
+  removals. Progress samples may be coalesced before publication.
+- Low-level users can call `Jobs.EnableState(initial, capacity)` once,
+  then `Jobs.PublishState` for updates. Set `ipc.Config.State` only for
+  controllers with full profile access and set `SessionRole` to `control`.
+  Authentication and authorization remain the host's responsibility.
+- The [C client](c-abi.md) accepts these requests using its existing API
+  without the v and id fields. Never replay a host action after disconnect.
+  Refresh state and resolve ambiguous operations with the host.
+
+Optional `host.drive`, `host.transport` and `host.limits` use the existing
+peer alias plus single-use selection handle. Only registered actions appear
+in the controller inventory. The host checks and applies the exact locally
+approved change. See [runtime controls](daemon.md#runtime).

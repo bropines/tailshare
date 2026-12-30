@@ -10,8 +10,8 @@ import (
 )
 
 type request struct {
-	id, target, revision, offset    uint64
-	method, peer, handle, operation string
+	id, target, revision, offset           uint64
+	method, peer, handle, operation, epoch string
 }
 
 func token(s string) bool {
@@ -75,7 +75,7 @@ func decode(line []byte) (request, bool) {
 			case "revision":
 				r.revision = n
 			}
-		case "method", "peer", "handle", "operation":
+		case "method", "peer", "handle", "operation", "epoch":
 			s, ok := val.(string)
 			if !ok {
 				return r, false
@@ -88,6 +88,11 @@ func decode(line []byte) (request, bool) {
 					return r, false
 				}
 				r.peer = s
+			case "epoch":
+				if !ValidOperation(s) {
+					return r, false
+				}
+				r.epoch = s
 			case "operation":
 				if !ValidOperation(s) {
 					return r, false
@@ -112,6 +117,10 @@ func decode(line []byte) (request, bool) {
 	switch r.method {
 	case "storage", "resources", "session.info":
 		return r, len(seen) == 3
+	case "state.snapshot":
+		return r, len(seen) == 3 || len(seen) == 6 && r.epoch != "" && seen["revision"] && r.offset > 0 && r.offset < MaxJobs
+	case "state.watch":
+		return r, len(seen) == 5 && r.epoch != "" && seen["revision"]
 	case "jobs.snapshot":
 		return r, len(seen) == 3 || len(seen) == 5 && seen["revision"] && r.offset > 0 && r.offset < MaxJobs
 	case "jobs.watch":

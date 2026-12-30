@@ -18,6 +18,8 @@ import (
 )
 
 type Config struct {
+	// Runtime enables controller state replay and optional scoped host actions.
+	Runtime *Runtime
 	// ExclusiveProfile takes a nonblocking process lock on the private
 	// OutboxDir before opening it. Every host sharing it must opt in.
 	ExclusiveProfile bool
@@ -44,6 +46,7 @@ type attempt struct {
 	remove, pause bool
 }
 type Service struct {
+	runtime  runtimeState
 	lease    *profileLease
 	check    chan struct{}
 	in       incoming
@@ -89,6 +92,10 @@ func New(cfg Config) (*Service, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{check: make(chan struct{}, 1), cfg: cfg, ctx: ctx, stop: cancel, wake: make(chan struct{}, 1), active: map[string]*attempt{}}
 	s.in.offers = map[string]ts.Event{}
+	if err := s.initRuntime(); err != nil {
+		cancel()
+		return nil, err
+	}
 	if cfg.IPC != nil {
 		a, err := newAuthority(cfg)
 		if err != nil {
@@ -172,6 +179,7 @@ func (s *Service) Close() error {
 func (s *Service) NotifyNetwork(online bool) {
 	s.mu.Lock()
 	s.offline = !online
+	s.publishRuntime()
 	s.mu.Unlock()
 	if online {
 		s.checkReceipts()
@@ -239,6 +247,9 @@ func (s *Service) Run(ctx context.Context) error {
 		s.Close()
 		return ctx.Err()
 	}
+	s.mu.Lock()
+	s.publishRuntime()
+	s.mu.Unlock()
 	stop := context.AfterFunc(ctx, s.stop)
 	defer stop()
 	defer s.workers.Wait()
@@ -281,7 +292,7 @@ func (s *Service) schedule(failures chan<- error) (time.Time, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.offline || len(s.active) >= s.cfg.Workers {
+	if s.offline || len(s.active) >= s.workerLimit() {
 		return time.Time{}, nil
 	}
 	jobs, err := s.queue.Jobs()
@@ -308,7 +319,7 @@ func (s *Service) schedule(failures chan<- error) (time.Time, error) {
 		s.publish(j)
 		s.workers.Add(1)
 		go s.execute(ctx, j, a, failures)
-		if len(s.active) == s.cfg.Workers {
+		if len(s.active) == s.workerLimit() {
 			return time.Time{}, nil
 		}
 	}
@@ -523,6 +534,14 @@ func (s *Service) ServeIPC(ctx context.Context, conn net.Conn) error {
 		cfg.SessionRole = "observe"
 		if role == Control {
 			cfg.SessionRole = "control"
+		}
+	}
+	if r := s.cfg.Runtime; role == Control && r != nil {
+		cfg.State = true
+		for verb, apply := range map[string]ApplySettings{"drive": r.Drive, "transport": r.Transport, "limits": r.Limits} {
+			if apply != nil {
+				host[verb] = s.settingsHandler(apply)
+			}
 		}
 	}
 	if s.auth.idempotentEnqueue && host["enqueue"] != nil {

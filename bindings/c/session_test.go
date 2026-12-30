@@ -264,3 +264,30 @@ func TestSessionExtensions(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeParameters(t *testing.T) {
+	const epoch = `"epoch":"0123456789abcdef0123456789abcdef"`
+	for _, raw := range []string{
+		`{"method":"state.snapshot"}`,
+		`{"method":"state.snapshot",` + epoch + `,"offset":6,"revision":0}`,
+		`{"method":"state.watch",` + epoch + `,"revision":0}`,
+		`{"method":"host.drive","peer":"a","handle":"s"}`,
+		`{"method":"host.transport","peer":"a","handle":"s"}`,
+		`{"method":"host.limits","peer":"a","handle":"s"}`,
+	} {
+		if _, ok := parameters([]byte(raw)); !ok {
+			t.Fatal(raw)
+		}
+	}
+	for _, raw := range []string{
+		`{"method":"state.snapshot","offset":6,"revision":0}`,
+		`{"method":"state.watch","epoch":"x","revision":0}`,
+		`{"method":"state.watch",` + epoch + `,` + epoch + `,"revision":0}`,
+		`{"method":"state.watch",` + epoch + `,"revision":0,"offset":6}`,
+		`{"method":"host.drive","peer":"a","handle":"s",` + epoch + `}`,
+	} {
+		if _, ok := parameters([]byte(raw)); ok {
+			t.Fatal(raw)
+		}
+	}
+}
