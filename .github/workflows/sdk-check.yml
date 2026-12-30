@@ -50,7 +50,7 @@ jobs:
       - name: MCP stdio adapter
         run: go -C cmd/tailshare-mcp test -timeout 8m ./...
       - name: Desktop MCP lifecycle
-        run: go -C desktop test -timeout 8m -run '^TestDesktopMCP$' .
+        run: go -C desktop test -timeout 8m -run '^Test(DesktopMCP|Control)' .
       - name: macOS client and Share extension
         if: runner.os == 'macOS'
         run: sh macos/test.sh

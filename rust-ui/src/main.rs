@@ -234,7 +234,7 @@ struct App {
     start_hidden: bool,
     hidden: bool,
     web: bool,
-    mcp: mcp::Diagnostics,
+    mcp: mcp::Access,
 }
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -400,7 +400,14 @@ impl App {
             }
             "partials" => self.partials = v["items"].as_array().cloned().unwrap_or_default(),
             "resumable" => self.resumable = v["items"].as_array().cloned().unwrap_or_default(),
-            "mcp" if !self.me.is_empty() => self.mcp.receive(&v),
+            "mcp" if !self.me.is_empty() => {
+                if !yes(&v, "enabled") || !s(&v, "error").is_empty() {
+                    self.expire_mcp(None);
+                }
+                self.mcp.receive(&v);
+            }
+            "mcp-confirm" => self.mcp_prompt(ctx, &v),
+            "mcp-expired" => self.expire_mcp(Some(s(&v, "id"))),
             "web" => self.web = yes(&v, "running"),
             "shell" => self.shell_request(ctx, &v),
             "drive" => {
@@ -419,6 +426,7 @@ impl App {
                 }
                 self.drive.reset();
                 self.me = s(&v, "self").into();
+                self.expire_mcp(None);
                 self.mcp.set_session(s(&v, "mcpSession"));
                 if self.mcp.enabled {
                     self.send(json!({"cmd":"mcp-status"}));
@@ -440,7 +448,13 @@ impl App {
                 self.peers = v["peers"].as_array().cloned().unwrap_or_default();
                 if old.as_ref().map(|p| &p["fp"]) != self.peer().map(|p| &p["fp"]) {
                     self.selected.clear();
-                    self.confirm = None;
+                    if self
+                        .confirm
+                        .as_ref()
+                        .is_some_and(|d| s(&d.command, "cmd") != "mcp-decision")
+                    {
+                        self.confirm = None;
+                    }
                 }
                 self.drive.validate(&self.peers);
                 self.stop_stale_drive();
@@ -541,61 +555,74 @@ impl App {
             .stroke(Stroke::new(1.0_f32, c.border))
             .corner_radius(10)
             .inner_margin(Margin::symmetric(24, 21));
-        let r = egui::Modal::new(Id::new("confirm"))
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.set_width((ctx.screen_rect().width() - 88.).clamp(230., 432.));
-                ui.label(RichText::new(&d.title).size(20.).strong());
-                ui.add_space(12.);
-                ScrollArea::vertical()
-                    .id_salt(&d.title)
-                    .max_height((ctx.screen_rect().height() - 200.).clamp(80., 340.))
-                    .show(ui, |ui| {
-                        if let Some(review) = &d.review {
-                            if review.picker {
-                                review.choose(ui, &self.peers, &self.draft, &mut d.command);
-                            }
-                            review.show(ui, s(&d.command, "id"));
-                        } else {
-                            ui.add(Label::new(&d.details).wrap());
+        let mcp = matches!(s(&d.command, "cmd"), "mcp-decision" | "mcp-enable");
+        // Never reuse an earlier dialog's active button for an incoming action.
+        let modal = if mcp {
+            Id::new(("mcp", s(&d.command, "id"), yes(&d.command, "pick")))
+        } else {
+            Id::new("confirm")
+        };
+        let r = egui::Modal::new(modal).frame(frame).show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 88.).clamp(230., 432.));
+            ui.label(RichText::new(&d.title).size(20.).strong());
+            ui.add_space(12.);
+            ScrollArea::vertical()
+                .id_salt(&d.title)
+                .max_height((ctx.screen_rect().height() - 200.).clamp(80., 340.))
+                .show(ui, |ui| {
+                    if let Some(review) = &d.review {
+                        if review.picker {
+                            review.choose(ui, &self.peers, &self.draft, &mut d.command);
                         }
-                    });
-                ui.add_space(13.);
-                ui.separator();
-                ui.add_space(10.);
-                ui.columns(2, |cols| {
-                    let action = if d.clear {
-                        tr("Отправить", "Send")
+                        review.show(ui, s(&d.command, "id"));
                     } else {
-                        tr("Подтвердить", "Confirm")
-                    };
-                    if cols[0]
-                        .with_layout(Layout::top_down_justified(Align::Center), |ui| {
-                            ui.add_enabled_ui(!d.command.is_null(), |ui| primary(ui, action))
-                                .inner
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        decision = Some(true)
-                    }
-                    if cols[1]
-                        .add_sized(
-                            [cols[1].available_width(), 32.],
-                            Button::new(tr("Отменить", "Cancel")),
-                        )
-                        .clicked()
-                    {
-                        decision = Some(false)
+                        ui.add(Label::new(&d.details).wrap());
                     }
                 });
+            ui.add_space(13.);
+            ui.separator();
+            ui.add_space(10.);
+            ui.columns(2, |cols| {
+                let action = if yes(&d.command, "pick") {
+                    tr("Выбрать файл…", "Choose file…")
+                } else if d.clear {
+                    tr("Отправить", "Send")
+                } else {
+                    tr("Подтвердить", "Confirm")
+                };
+                let approve = cols[0]
+                    .with_layout(Layout::top_down_justified(Align::Center), |ui| {
+                        ui.add_enabled_ui(!d.command.is_null(), |ui| primary(ui, action))
+                            .inner
+                    })
+                    .inner;
+                let approved = if mcp {
+                    approve.clicked_by(PointerButton::Primary)
+                } else {
+                    approve.clicked()
+                };
+                if approved {
+                    decision = Some(true)
+                }
+                if cols[1]
+                    .add_sized(
+                        [cols[1].available_width(), 32.],
+                        Button::new(tr("Отменить", "Cancel")),
+                    )
+                    .clicked()
+                {
+                    decision = Some(false)
+                }
             });
+        });
         if r.should_close() {
             decision = Some(false)
         }
         if let Some(ok) = decision {
             let mut d = self.confirm.take().unwrap();
-            if ok && d.clear {
+            if d.command["cmd"] == "mcp-decision" {
+                self.decide_mcp(ctx, d, ok);
+            } else if ok && d.clear {
                 self.serial += 1;
                 let id = format!("00000000-0000-4000-8000-{:012x}", self.serial);
                 d.command["request"] = json!(id);

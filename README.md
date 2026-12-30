@@ -10,7 +10,11 @@
 
 </div>
 
-[Development preview · opt-in features and commands](docs/one.md) · [Standalone Android preview](android/README.md) · [Device ACLs](docs/acl.md) · [MCP diagnostics](docs/mcp-desktop.md)
+**[Download 1.0.0-beta.1](https://github.com/bropines/tailshare/releases/tag/v1.0.0-beta.1)** · `go get github.com/bropines/tailshare@v1.0.0-beta.1`
+
+[Development preview · opt-in features and commands](docs/one.md) · [Standalone Android preview](android/README.md) · [Device ACLs](docs/acl.md) · [MCP transfer controls](docs/mcp-desktop.md)
+
+**Optional desktop MCP.** Windows, GNOME and macOS can share transfer counts with a trusted local client for one session. Grant sending, receiving and queue management separately. Each group exposes its list immediately. Every action needs your approval in TailShare. You choose the file locally.
 
 TailShare uses an existing Tailscale connection or a direct connection over your LAN. On Android, sharing is built into [TailSocks](https://github.com/bropines/tailsocks) and works in SOCKS-only mode with no TUN interface.
 

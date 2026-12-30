@@ -16,6 +16,7 @@ import (
 )
 
 type mcpSession struct {
+	controls   *controls
 	config     string
 	stop       context.CancelFunc
 	done       chan struct{}
@@ -23,16 +24,18 @@ type mcpSession struct {
 }
 
 func (m *mcpSession) status(code string) uiMsg {
+	var options map[string]string
 	config := ""
 	if m != nil {
 		config = m.config
+		options = m.controls.options
 	}
-	return uiMsg{"type": "mcp", "enabled": m != nil, "config": config, "error": code}
+	return uiMsg{"type": "mcp", "options": options, "enabled": m != nil, "config": config, "error": code}
 }
 
 // The native host alone may request this. No network/transfer identity is
 // used for local applications. Every launch has a new socket and key pair.
-func startMCP(s *guiSession) (*mcpSession, error) {
+func startMCP(s *guiSession, options map[string]string, peers []guiPeer) (*mcpSession, error) {
 	if s == nil || s.engine == nil || s.ctx.Err() != nil {
 		return nil, ts.ErrClosed
 	}
@@ -63,7 +66,11 @@ func startMCP(s *guiSession) (*mcpSession, error) {
 		return nil, err
 	}
 	pin := ts.Fingerprint(client)
-	reg := extensions.New(nil)
+	b := newControls(s, options, peers)
+	reg := extensions.New(b.consent)
+	if err = b.register(reg, pin); err != nil {
+		return nil, err
+	}
 	if err = reg.Register(agent.Activity(s.engine)); err != nil {
 		return nil, err
 	}
@@ -91,7 +98,7 @@ func startMCP(s *guiSession) (*mcpSession, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	m := &mcpSession{config: string(settings), stop: cancel, done: make(chan struct{})}
+	m := &mcpSession{controls: b, config: string(settings), stop: cancel, done: make(chan struct{})}
 	ready = true
 	go func(l net.Listener) {
 		defer close(m.done)

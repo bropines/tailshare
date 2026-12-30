@@ -24,18 +24,111 @@ struct FileItem: Decodable, Identifiable {
     let peer: String?
 }
 
+enum MCPGrant: String, CaseIterable {
+    case send, receive, manage
+
+    var description: String {
+        switch self {
+        case .send:
+            return L("List paired names and IDs. Request sending text, links or a file you select.",
+                     "Имена и ID сопряжённых устройств. Запрос отправки текста, ссылки или выбранного вами файла.")
+        case .receive:
+            return L("List incoming offer details. Request accepting or rejecting an offer.",
+                     "Данные входящих предложений. Запрос на приём или отклонение.")
+        case .manage:
+            return L("List transfer details. Request pausing, resuming or canceling a transfer.",
+                     "Сведения о передачах. Запрос на паузу, возобновление или отмену.")
+        }
+    }
+}
+
+enum MCPAction: String, CaseIterable {
+    case text, link, file, accept, reject, pause, resume, cancel
+
+    var grant: MCPGrant {
+        switch self {
+        case .text, .link, .file: return .send
+        case .accept, .reject: return .receive
+        case .pause, .resume, .cancel: return .manage
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .text: return L("Send text", "Отправить текст")
+        case .link: return L("Send link", "Отправить ссылку")
+        case .file: return L("Send file", "Отправить файл")
+        case .accept: return L("Accept offer", "Принять предложение")
+        case .reject: return L("Reject offer", "Отклонить предложение")
+        case .pause: return L("Pause transfer", "Приостановить передачу")
+        case .resume: return L("Resume transfer", "Возобновить передачу")
+        case .cancel: return L("Cancel transfer", "Отменить передачу")
+        }
+    }
+}
+
+struct MCPReview: Equatable, Identifiable {
+    let id, peer, fingerprint, content: String
+    let action: MCPAction
+    let revision = UUID()
+}
+
+private func validHex(_ value: String, _ length: Int) -> Bool {
+    value.utf8.count == length && value.allSatisfy({ $0.isASCII && $0.isHexDigit })
+}
+
 struct MCPDiagnostics {
     private(set) var enabled = false
     private(set) var config = ""
     private(set) var failure: Notice?
     private(set) var session: String?
+    private(set) var grants = Set<MCPGrant>()
+    private(set) var pending: MCPReview?
+
+    mutating func select(_ grant: MCPGrant, _ selected: Bool) {
+        guard !enabled else { return }
+        if selected { grants.insert(grant) } else { grants.remove(grant) }
+    }
+
+    func enable() -> Command? {
+        guard !enabled, let session else { return nil }
+        var cmd = Command("mcp-enable", value: session, accepted: true)
+        cmd.options = Dictionary(uniqueKeysWithValues: grants.map { ($0.rawValue, "1") })
+        return cmd
+    }
+
+    // Only one prompt at a time. Never let a following request replace the
+    // action the user is reviewing. Decisions bind to the exact local review.
+    mutating func review(_ event: Message) -> Command? {
+        guard event.type == "mcp-confirm", let id = event.id, validHex(id, 32) else { return nil }
+        guard enabled, session != nil, pending == nil, failure == nil,
+              let action = MCPAction(rawValue: event.action ?? ""), grants.contains(action.grant),
+              let peer = event.peer, !peer.isEmpty, let fp = event.fp, validHex(fp, 64),
+              action == .file || !(event.value ?? "").isEmpty else {
+            return Command("mcp-decision", id: id, accepted: false)
+        }
+        pending = MCPReview(id: id, peer: peer, fingerprint: fp, content: event.value ?? "", action: action)
+        return nil
+    }
+
+    mutating func decide(_ review: MCPReview, allow: Bool, file: String? = nil) -> Command? {
+        guard enabled, pending == review else { return nil }
+        pending = nil
+        let validFile = file?.hasPrefix("/") == true && file?.utf8.contains(0) == false
+        let approved = allow && grants.contains(review.action.grant) && (review.action != .file || validFile)
+        return Command("mcp-decision", id: review.id, value: approved && review.action == .file ? file : nil, accepted: approved)
+    }
 
     mutating func receive(_ event: Message) {
+        if event.type == "mcp-expired" {
+            if pending?.id == event.id { pending = nil }
+            return
+        }
         guard event.type == "mcp" || event.type == "ready" else { return }
         if event.type == "ready" || event.mcpSession != nil {
-            session = event.mcpSession.flatMap { value in
-                value.utf8.count == 32 && value.allSatisfy({ $0.isASCII && $0.isHexDigit }) ? value : nil
-            }
+            pending = nil
+            session = event.mcpSession.flatMap { validHex($0, 32) ? $0 : nil }
+            if !enabled { grants.removeAll() }
         }
         guard event.type == "mcp", let active = event.enabled else { return }
         enabled = active
@@ -45,13 +138,17 @@ struct MCPDiagnostics {
             failure = Notice("MCP stopped, but the temporary key may remain on disk.",
                              "MCP остановлен, но временный ключ мог остаться на диске.")
         default:
-            failure = Notice("MCP diagnostics failed. Try again.", "Ошибка диагностики MCP. Повторите попытку.")
+            failure = Notice("MCP failed. Try again.", "Ошибка MCP. Повторите попытку.")
         }
+        let options = event.options ?? [:]
+        grants = enabled && failure == nil ? Set(MCPGrant.allCases.filter { options[$0.rawValue] == "1" }) : []
+        if let pending, !grants.contains(pending.action.grant) { self.pending = nil }
         config = enabled && failure == nil ? (event.config ?? "") : ""
     }
 }
 
 struct Message: Decodable {
+    var options: [String: String]?
     var enabled: Bool?
     var config, error, mcpSession: String?
     var tools: [ToolSpec]?
@@ -80,7 +177,7 @@ struct Message: Decodable {
     enum CodingKeys: String, CodingKey {
         case items, type, ips, auto, route, peers, id, peer, kind, value, name, fp, ip, qr, message, messageEn, total, done, outgoing, count, speed, eta, quota, rate
         case tools, quic, quicAvailable, prehash, request, streams, eco, compression, action, ram, disk, prefetch
-        case enabled, config, error, mcpSession
+        case enabled, config, error, mcpSession, options
         case node = "self"
     }
 

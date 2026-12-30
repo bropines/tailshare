@@ -40,6 +40,7 @@ func (j job) priority() int {
 	}
 	return 2
 }
+func (q *scheduler) nextTicket() string { q.serial++; return "out-" + strconv.FormatUint(q.serial, 10) }
 func (q *scheduler) next(ctx context.Context) *outgoing {
 	// Reserve one slot each for interactive messages and small files.
 	if len(q.pending) == 0 || len(q.running) >= 5 || ctx.Err() != nil {
@@ -65,8 +66,11 @@ func (q *scheduler) next(ctx context.Context) *outgoing {
 		return nil
 	}
 	q.pending = slices.Delete(q.pending, idx, idx+1)
-	q.serial++
-	tag := "out-" + strconv.FormatUint(q.serial, 10)
+	tag := j.ticket
+	j.ticket = ""
+	if tag == "" {
+		tag = q.nextTicket()
+	}
 	ctx = tailshare.WithTag(ctx, tag)
 	var cancel context.CancelFunc
 	if j.priority() == 0 {

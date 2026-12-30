@@ -94,6 +94,12 @@ Outgoing transfers appear below the recipient. Incoming transfers appear in **In
 - In **Network**, set the inbox limit from 1 MiB to 8 TiB (default 8 GiB) and combined upload rate in KiB/s. Use 0 for unlimited speed or at least 64 KiB/s. Check free space before large transfers. Applying limits reconnects the client and interrupts transfers.
 - **Transfer** shows concurrent sends, speed and remaining time. Cancel a single transfer or all sends. Text, links and small files can finish before a large file. After a short interruption, TailShare retries missing blocks within the session. A new attempt after the session ends requires approval for single files and a full resend for bundles.
 
+## Optional MCP access
+
+In **Network → MCP access**, enable diagnostics for one session. Leave all three boxes unchecked for counts only. You can separately grant access to paired devices and sending, incoming offers, and transfer management. Each grant exposes its list immediately, including device IDs or file names. You must approve each action. Only the local file picker can supply a file to send.
+
+Install the separate `tailshare-mcp` proxy, copy the JSON into a trusted local MCP client and check the program path. Disable MCP to revoke access. If a dialog is already open, close it and ask the client to retry. See [desktop MCP](https://github.com/bropines/tailshare/blob/main/docs/mcp-desktop.md).
+
 ## Development
 
 From the source directory `linux`, run `sh ../desktop/build.sh`, then `./build.sh`. Packaging checks the Go binary checksum and writes the archive and `SHA256SUMS.gnome` in `dist`.

@@ -99,6 +99,7 @@ private enum AccentChoice: String, CaseIterable {
 
 struct MainPane: View {
     @ObservedObject var model: Model
+    @State private var reviewing: UUID?
     @AppStorage("accent") private var accent: AccentChoice = .system
 
     var body: some View {
@@ -132,6 +133,17 @@ struct MainPane: View {
             }
         } detail: {
             VStack(spacing: 0) {
+                if let pending = model.mcp.pending {
+                    HStack {
+                        Label("MCP · " + pending.action.title, systemImage: "lock.shield")
+                        Spacer()
+                        Button(L("Deny", "Запретить")) { model.decideMCP(pending, allow: false) }
+                        Button(L("Review…", "Проверить…")) { reviewing = pending.revision }
+                    }
+                    .padding(12)
+                    .background(.bar)
+                    Divider()
+                }
                 switch model.page ?? .send {
                 case .send: SendPane(model: model).disabled(model.tools.exclusive)
                 case .inbox: InboxPane(model: model).disabled(model.tools.exclusive)
@@ -188,6 +200,13 @@ struct MainPane: View {
                     Label(L("Cancel transfer", "Прервать отправку"), systemImage: "stop.circle")
                 }.disabled(model.inbox.outgoing.isEmpty).help(L("Cancel all outgoing transfers", "Прервать все отправки"))
             }
+        }
+        .sheet(item: Binding<MCPReview?>(get: {
+            guard let review = model.mcp.pending, review.revision == reviewing else { return nil }
+            return review
+        }, set: { reviewing = $0?.revision })) { review in
+            MCPReviewSheet(model: model, review: review)
+                .interactiveDismissDisabled()
         }
         .tint(accent.color)
         .environment(\.locale, Language.locale)
@@ -577,26 +596,7 @@ struct NetworkPane: View {
                        "Запускайте операции встроенного клиента. Перед запуском проверьте параметры."))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section(L("MCP diagnostics", "Диагностика MCP")) {
-                LabeledContent(model.mcp.enabled ? L("This session", "До конца сеанса") : L("Off", "Выключена")) {
-                    if !model.mcp.config.isEmpty {
-                        Button(L("Copy JSON", "Копировать JSON")) { model.copy(model.mcp.config) }
-                    }
-                    Button(model.mcp.enabled ? L("Disable", "Отключить") : L("Enable…", "Включить…")) {
-                        model.toggleMCP()
-                    }
-                }
-                .disabled(!model.connected || (!model.mcp.enabled && model.mcp.session == nil))
-                Text(model.mcp.enabled
-                     ? L("Install tailshare-mcp separately and set its full path in the JSON. Keep the configuration private.",
-                         "Установите tailshare-mcp отдельно и укажите полный путь к программе в JSON. Не публикуйте конфигурацию.")
-                     : L("Share transfer and queue counts with a local AI client. Requires the separate tailshare-mcp program.",
-                         "Только счётчики передач и очереди для локального клиента ИИ. Требуется отдельный tailshare-mcp."))
-                    .font(.caption).foregroundStyle(.secondary)
-                if let failure = model.mcp.failure {
-                    Text(failure.text).font(.caption).foregroundStyle(.red)
-                }
-            }
+            MCPSettings(model: model)
             Section("Drive") {
                 Toggle(L("Show Drive", "Показывать Drive"), isOn: $model.driveEnabled).disabled(!model.drive.idle)
                 Text(model.drive.idle

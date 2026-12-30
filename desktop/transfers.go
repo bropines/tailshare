@@ -16,6 +16,7 @@ import (
 )
 
 type job struct {
+	ticket         string
 	request        string
 	cmd, id, value string
 	source         os.FileInfo

@@ -478,7 +478,7 @@ class AppTest(unittest.TestCase):
         prompt.emit("response", "yes")
         prompt.force_close()
         spin()
-        self.pipe.post.assert_called_once_with("mcp-enable", accepted=True, value="a"*32)
+        self.pipe.post.assert_called_once_with("mcp-enable", accepted=True, value="a"*32, options={})
         self.assertFalse(w.mcp_enabled)
         w.event(dict(type="mcp", enabled=True, config="private"))
         self.assertTrue(w.mcp_copy.get_visible())
@@ -500,6 +500,133 @@ class AppTest(unittest.TestCase):
         self.assertFalse(w.mcp_enabled)
         self.assertFalse(w.mcp.get_sensitive())
         self.assertEqual(w.mcp_config, "")
+
+    def start_mcp(self, **grants):
+        self.w.event(dict(READY, mcpSession="a"*32))
+        self.w.event(dict(type="mcp", enabled=True, options=grants, config="private"))
+        self.pipe.post.reset_mock()
+        return dict(type="mcp-confirm", id="c"*32, action="text", peer="nOne", fp=FP, value="hello")
+
+    def test_mcp_grants(self):
+        w = self.w
+        w.event(dict(READY, mcpSession="a"*32))
+        self.pipe.post.reset_mock()
+        w.mcp_action.emit("clicked")
+        prompt = w.get_visible_dialog()
+        checks = list(prompt.get_extra_child())
+        self.assertEqual(len(checks), 3)
+        self.assertFalse(any(c.get_active() for c in checks))
+        checks[0].set_active(True)
+        checks[2].set_active(True)
+        prompt.emit("response", "yes")
+        prompt.force_close()
+        spin()
+        grants = {"send": "1", "manage": "1"}
+        self.pipe.post.assert_called_once_with("mcp-enable", accepted=True, value="a"*32, options=grants)
+        event = self.start_mcp(**grants)
+        for check in checks:
+            self.assertEqual(check.get_child().get_label() in w.mcp.get_subtitle(), check.get_active())
+        for fields in [dict(action="reject"), dict(action="other"), dict(action=["send"]),
+                       dict(action="file", value="/tmp/not-picked"), dict(fp=""), dict(peer="")]:
+            w.event(dict(event, **fields))
+            self.pipe.post.assert_called_once_with("mcp-decision", id=event["id"], accepted=False)
+            self.pipe.post.reset_mock()
+            self.assertIsNone(w.mcp_pending)
+        w.event(dict(type="mcp", enabled=True, options={"send": True}))
+        w.event(event)
+        self.pipe.post.assert_called_once_with("mcp-decision", id=event["id"], accepted=False)
+
+    def test_mcp_approvals(self):
+        w = self.w
+        event = self.start_mcp(send="1", receive="1", manage="1")
+        body = "<b>send</b>\n" + "a"*3000 + "\u202e!"
+        for i, action in enumerate(("text", "link", "accept", "reject", "pause", "resume", "cancel")):
+            key = f"{i:032x}"
+            w.event(dict(event, id=key, action=action, value=body))
+            prompt = w.get_visible_dialog()
+            self.assertEqual(prompt.get_default_response(), "no")
+            self.assertEqual(prompt.get_close_response(), "no")
+            self.assertIn("nOne", prompt.get_body())
+            self.assertIn(FP, prompt.get_body().replace(" ", ""))
+            preview = prompt.get_extra_child().get_child().get_child().get_text()
+            self.assertEqual(preview, body.replace("\u202e", r"\u{202e}"))
+            self.pipe.post.assert_not_called()
+            w.event(dict(type="mcp-expired", id="d"*32))
+            prompt.emit("response", "yes")
+            prompt.emit("response", "yes")
+            prompt.force_close()
+            spin()
+            self.pipe.post.assert_called_once_with("mcp-decision", id=key, accepted=True)
+            self.pipe.post.reset_mock()
+        w.event(event)
+        w.get_visible_dialog().close()
+        spin()
+        self.pipe.post.assert_called_once_with("mcp-decision", id=event["id"], accepted=False)
+
+    def test_mcp_busy_expiry_and_reconnect(self):
+        w = self.w
+        event = self.start_mcp(send="1")
+        w.confirm("busy", "unrelated", "yes", lambda: None)
+        first = w.get_visible_dialog()
+        w.event(event)
+        self.assertIs(w.get_visible_dialog(), first)
+        self.pipe.post.assert_called_once_with("mcp-decision", id=event["id"], accepted=False)
+        first.force_close()
+        spin()
+        self.pipe.post.reset_mock()
+        w.event(event)
+        prompt = w.get_visible_dialog()
+        w.event(dict(type="mcp-expired", id=event["id"]))
+        prompt.emit("response", "yes")
+        spin()
+        self.pipe.post.assert_not_called()
+        self.assertIsNone(w.mcp_pending)
+        w.event(dict(event, id="f"*32))
+        prompt = w.get_visible_dialog()
+        w.event(dict(READY, mcpSession="b"*32))
+        prompt.emit("response", "yes")
+        spin()
+        self.pipe.post.assert_called_once_with("mcp-status")
+        self.assertIsNone(w.mcp_pending)
+
+    def test_mcp_picker(self):
+        w = self.w
+        event = dict(self.start_mcp(send="1"), action="file", value="")
+        with patch("tailshare.Gtk.FileDialog") as chooser, tempfile.TemporaryDirectory() as root:
+            file = Path(root) / "sample.txt"
+            file.write_text("test")
+            picker = chooser.return_value
+            for i, mode in enumerate(("file", "folder", "remote", "cancel", "expire", "disable")):
+                key = f"{i:032x}"
+                w.event(dict(event, id=key))
+                prompt = w.get_visible_dialog()
+                prompt.emit("response", "yes")
+                prompt.force_close()
+                spin()
+                self.pipe.post.assert_not_called()
+                _, cancellable, finish = picker.open.call_args.args
+                picker.open_finish.return_value = Gio.File.new_for_path(str(file))
+                if mode == "disable":
+                    w.event(dict(type="mcp", enabled=False))
+                elif mode == "expire":
+                    w.event(dict(type="mcp-expired", id=key))
+                elif mode == "folder":
+                    picker.open_finish.return_value = Gio.File.new_for_path(root)
+                elif mode == "remote":
+                    picker.open_finish.return_value = Gio.File.new_for_uri("sftp://example.org/file")
+                elif mode == "cancel":
+                    picker.open_finish.side_effect = GLib.Error("dismissed")
+                finish(picker, None)
+                picker.open_finish.side_effect = None
+                if mode == "file":
+                    self.pipe.post.assert_called_once_with("mcp-decision", id=key, accepted=True, value=str(file))
+                elif mode in ("expire", "disable"):
+                    self.assertTrue(cancellable.is_cancelled())
+                    self.pipe.post.assert_not_called()
+                else:
+                    self.pipe.post.assert_called_once_with("mcp-decision", id=key, accepted=False)
+                self.assertIsNone(w.mcp_pending)
+                self.pipe.post.reset_mock()
 
     def test_send(self):
         self.assertFalse(self.w.send.get_sensitive())

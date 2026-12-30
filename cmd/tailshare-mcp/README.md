@@ -15,12 +15,24 @@ Press Ctrl+C to remove the temporary identities and stop the socket.
 The example uses a disposable profile with device traffic disabled.
 [Integration tests](main_test.go) exercise a real child process.
 
-For production, integrate the [agent package](../../agent) into a daemon
-host first. Desktop users who start a temporary MCP session can extract the proxy next
-to the Go desktop backend, or edit the generated JSON to point at the
-absolute path of a separately installed proxy. Prefer the latter for signed
-application bundles and read-only installations. Do not copy the temporary
-identity or save the temporary profile as a permanent configuration. Example client settings for a provisioned host follow.
+## Desktop session
+
+Windows, GNOME and macOS include an optional host. Extract the proxy next
+to the Go backend or set the absolute executable path in the JSON copied
+from TailShare. Keep signed app bundles unchanged. With all optional
+permissions clear, desktop access supplies only `sdk.activity_v1`.
+Enabling send, receive or manage exposes the corresponding metadata list
+immediately. Each transfer action needs fresh approval in the desktop app
+within the 25-second registry deadline. The user picks files locally.
+See [permissions, tool names and examples](../../docs/mcp-desktop.md).
+
+Disable MCP to end the grant. After re-enabling, replace the client
+configuration. Never copy the temporary key or reuse the profile.
+
+## Custom host
+
+For your own daemon, integrate the [agent package](../../agent) and grant
+only the capabilities required by your client. Example settings follow.
 
 ```json
 {

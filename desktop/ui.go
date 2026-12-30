@@ -43,6 +43,8 @@ var hostImage func(string) (job, error)
 var hostValidate func([]string) error
 
 type uiCommand struct {
+	mcpContext             context.Context
+	mcpPeer                string // resolved locally, never decoded from JSON
 	Lang                   string
 	Options                map[string]string
 	QUIC, Prehash          *bool
@@ -112,7 +114,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 	var webInput <-chan uiCommand
 	write := func(m uiMsg) {
 		localizeMessage(m)
-		if web != nil && m["type"] != "drive" && m["type"] != "tool" && m["type"] != "mcp" {
+		if web != nil && m["type"] != "drive" && m["type"] != "tool" && m["type"] != "mcp" && m["type"] != "mcp-confirm" && m["type"] != "mcp-expired" {
 			web.Broadcast(m)
 		}
 		if writeErr != nil {
@@ -160,6 +162,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			write(uiMsg{"type": "web", "running": false})
 		}
 	}
+	var mcpPeers []guiPeer
 	var mcp *mcpSession
 	var mcpSessionID string
 	var mcpDone <-chan struct{}
@@ -172,7 +175,12 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			}
 			mcp, mcpDone = nil, nil
 		}
-		write(mcp.status(code))
+		msg := mcp.status(code)
+		var nonce [16]byte
+		rand.Read(nonce[:])
+		mcpSessionID = hex.EncodeToString(nonce[:])
+		msg["mcpSession"] = mcpSessionID
+		write(msg)
 	}
 	closeSession := func() {
 		if mcp != nil {
@@ -213,6 +221,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			return err
 		}
 		rows := []uiMsg{}
+		mcpPeers = all
 		for _, p := range all {
 			row := uiMsg{"id": p.id, "name": cleanLabel(p.name), "online": p.online, "trusted": p.trusted, "fp": s.pins.get(p.id)}
 			if s.auto != nil {
@@ -316,6 +325,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			// reply to this native UI generation, independent of the client key.
 			var nonce [16]byte
 			rand.Read(nonce[:])
+			mcpPeers = nil
 			mcpSessionID = hex.EncodeToString(nonce[:])
 			write(uiMsg{"type": "ready", "mcpSession": mcpSessionID, "tools": nativeTools(s.local != nil), "quicAvailable": quicAvailable && s.local == nil, "quic": s.local == nil && s.prefs.QUIC && quicAvailable, "prehash": s.prefs.Prehash, "ram": s.prefs.RAM, "disk": s.prefs.Disk, "prefetch": s.prefs.Prefetch, "compression": s.prefs.Compression, "eco": s.prefs.Eco, "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
 		}
@@ -339,6 +349,11 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		case "mcp-status":
 			write(mcp.status(""))
 			return nil
+		case "mcp-decision":
+			if mcp != nil {
+				mcp.controls.decision(c)
+			}
+			return nil
 		case "mcp-disable":
 			stopMCP("")
 			return nil
@@ -351,7 +366,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			case mcp != nil:
 				write(mcp.status(""))
 			default:
-				next, err := startMCP(s)
+				next, err := startMCP(s, c.Options, mcpPeers)
 				if err != nil {
 					write(mcp.status("unavailable"))
 					return nil
@@ -705,6 +720,11 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			if err != nil {
 				return err
 			}
+			// A removable disk can take longer to open than the MCP consent window.
+			if c.mcpContext != nil && (c.mcpContext.Err() != nil || s.ctx.Err() != nil || s.pins.get(c.ID) != c.FP) {
+				j.cleanup()
+				return tailshare.ErrRejected
+			}
 			j.request = c.Request
 			j.pin = c.FP
 			q.pending = append(q.pending, j)
@@ -714,6 +734,14 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 	}
 	interfaces()
 	for {
+		var calls <-chan controlCall
+		var promptExpired <-chan struct{}
+		if mcp != nil {
+			calls = mcp.controls.calls
+			if p := mcp.controls.pending; p != nil {
+				promptExpired = p.call.ctx.Done()
+			}
+		}
 		var disconnected <-chan struct{}
 		if s != nil {
 			disconnected = s.ctx.Done()
@@ -744,6 +772,12 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case call := <-calls:
+			mcp.controls.handle(controlView{s, &q, &history, write, dispatch}, call)
+		case <-promptExpired:
+			b := mcp.controls
+			write(uiMsg{"type": "mcp-expired", "id": b.pending.token})
+			b.pending = nil
 		case <-mcpDone:
 			if s == nil || s.ctx.Err() != nil {
 				stopMCP("")
@@ -878,6 +912,19 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				continue
 			}
 			if u.completed != nil {
+				if mcp != nil {
+					a := u.completed
+					state := "delivered"
+					if u.err != nil {
+						state = "failed"
+						if a.paused {
+							state = "paused"
+						} else if a.discarded || errors.Is(u.err, context.Canceled) {
+							state = "cancelled"
+						}
+					}
+					mcp.controls.finished(jobRow(a.tag, state, a.job))
+				}
 				q.finishJob(u.completed)
 				if a := u.completed; u.err != nil && !a.discarded && a.priority() > 0 && a.remove == nil && len(a.inline) == 0 {
 					q.recordFailure(a, u.err)
@@ -909,8 +956,15 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				continue
 			}
 			e := u.e
-			if e.Outgoing && q.get(e.Tag) == nil {
-				continue
+			if e.Outgoing {
+				a := q.get(e.Tag)
+				if a == nil {
+					continue
+				}
+				a.progress = e
+			}
+			if mcp != nil && !e.Outgoing && (e.Type == "received" || e.Type == "failed" || e.Type == "cancelled") {
+				mcp.controls.finished(transferRow{ID: e.ID, Peer: e.PeerID, Kind: e.Kind, Name: e.Name, Total: e.Total, State: e.Type})
 			}
 			history.update(e)
 			m := eventMessage(e)

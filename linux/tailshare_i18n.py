@@ -85,19 +85,36 @@ def size_text(n):
 
 RU = {
     "MCP stopped, but the temporary key may remain on disk.": "MCP остановлен, но временный ключ мог остаться на диске.",
-    "MCP diagnostics": "Диагностика MCP",
     "Enable…": "Включить…",
     "Enable": "Включить",
     "Disable": "Отключить",
     "Copy JSON": "Копировать JSON",
-    "Allow MCP diagnostics?": "Разрешить диагностику MCP?",
-    "MCP diagnostics failed. Try again.": "Ошибка диагностики MCP. Повторите попытку.",
-    "Share transfer and queue counts with a local AI client. Requires the separate tailshare-mcp program.":
-        "Только счётчики передач и очереди для локального клиента ИИ. Требуется отдельный tailshare-mcp.",
     "On for this session. Install tailshare-mcp alongside TailShare or update the full path in the JSON. Keep the configuration private.":
         "До конца сеанса. Установите tailshare-mcp отдельно рядом с TailShare или измените полный путь к программе в JSON. Не публикуйте конфигурацию.",
-    "For this session, a local AI client can read transfer and queue counts. File names, paths and contents stay private. Any app that can read the temporary key gains this access. Disabling MCP deletes the key.":
-        "До конца сеанса локальный клиент ИИ сможет читать число активных передач и запросов в очереди. Имена, пути и содержимое файлов недоступны. Любая программа, способная прочитать временный ключ, получит этот доступ. При отключении ключ будет удалён.",
+    "MCP access": "Доступ через MCP",
+    "Allow MCP access?": "Разрешить доступ через MCP?",
+    "MCP setup failed. Try again.": "Ошибка настройки MCP. Повторите попытку.",
+    "Transfer and queue counts": "Счётчики передач и очереди",
+    "Allow diagnostics and optional transfer controls. Requires the separate tailshare-mcp program.":
+        "Диагностика и управление передачами по выбору. Требуется отдельный компонент tailshare-mcp.",
+    "Any app with the temporary key can read transfer and queue counts until you disable MCP or end this session. Optional permissions allow reading the listed details immediately. Each action needs your approval.":
+        "До отключения MCP или конца сеанса любая программа с временным ключом сможет читать счётчики передач и очереди. При выборе прав ниже перечисленные данные станут доступны сразу. Каждое действие требует вашего подтверждения.",
+    "List paired device names and IDs. Request sending text, links or a file you choose.":
+        "Просматривать имена и ID сопряжённых устройств. Запрашивать отправку текста, ссылок или выбранного вами файла.",
+    "Read pending offer details. Request accepting or declining an offer.":
+        "Просматривать сведения о входящих предложениях. Запрашивать их приём или отклонение.",
+    "Read transfer details. Request pausing, resuming or cancelling a transfer.":
+        "Просматривать сведения о передачах. Запрашивать паузу, возобновление или отмену.",
+    "Send text via MCP?": "Отправить текст через MCP?",
+    "Send a link via MCP?": "Отправить ссылку через MCP?",
+    "Choose a file to send via MCP?": "Отправить файл через MCP?",
+    "Choose file…": "Выбрать файл…",
+    "Accept an offer via MCP?": "Принять через MCP?",
+    "Decline an offer via MCP?": "Отклонить через MCP?",
+    "Pause a transfer via MCP?": "Пауза передачи через MCP?",
+    "Resume a transfer via MCP?": "Продолжить через MCP?",
+    "Cancel a transfer via MCP?": "Отменить передачу через MCP?",
+    "Deny request": "Отказать в доступе",
     "One-time guest download QR code": "QR-код для разового скачивания",
     "Tools": "Инструменты",
     "Tool": "Инструмент",

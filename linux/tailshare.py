@@ -1012,6 +1012,89 @@ class Tools:
             self.window.tools = None
 
 
+MCP_GRANTS = {
+    "send": tr("List paired device names and IDs. Request sending text, links or a file you choose."),
+    "receive": tr("Read pending offer details. Request accepting or declining an offer."),
+    "manage": tr("Read transfer details. Request pausing, resuming or cancelling a transfer."),
+}
+MCP_ACTIONS = {
+    "text": ("send", tr("Send text via MCP?"), tr("Send")),
+    "link": ("send", tr("Send a link via MCP?"), tr("Send")),
+    "file": ("send", tr("Choose a file to send via MCP?"), tr("Choose file…")),
+    "accept": ("receive", tr("Accept an offer via MCP?"), tr("Accept")),
+    "reject": ("receive", tr("Decline an offer via MCP?"), tr("Decline")),
+    "pause": ("manage", tr("Pause a transfer via MCP?"), tr("Pause")),
+    "resume": ("manage", tr("Resume a transfer via MCP?"), tr("Resume")),
+    "cancel": ("manage", tr("Cancel a transfer via MCP?"), tr("Cancel transfer")),
+}
+
+
+def mcp_display(value):
+    # Keep control characters visible. Neither markup nor auto-linking is enabled.
+    return "".join(f"\\u{{{ord(c):04x}}}" if not c.isprintable() and c != "\n" else c for c in value)
+
+
+class MCPApproval:
+    """One local approval, including the optional file picker, until revocation."""
+
+    def __init__(self, window, event):
+        self.window = window
+        self.id = event["id"]
+        self.picker = None
+        self.action = event["action"]
+        _, title, yes = MCP_ACTIONS[self.action]
+        details = mcp_display(event["peer"]) + "\n" + fp_display(event["fp"])
+        self.dialog = Adw.AlertDialog(heading=title, body=details, body_use_markup=False)
+        if self.action != "file":
+            label = Gtk.Label(label=mcp_display(event["value"]), selectable=True, wrap=True,
+                              wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=42, xalign=0)
+            self.dialog.set_extra_child(Gtk.ScrolledWindow(child=label, max_content_height=220,
+                                                            propagate_natural_height=True,
+                                                            hscrollbar_policy=Gtk.PolicyType.NEVER))
+        self.dialog.add_response("no", tr("Deny request"))
+        self.dialog.add_response("yes", yes)
+        self.dialog.set_default_response("no")
+        self.dialog.set_close_response("no")
+        self.dialog.connect("response", self.respond)
+
+    def expire(self):
+        self.window.mcp_pending = None
+        if self.picker:
+            self.picker.cancel()
+        else:
+            self.dialog.force_close()
+
+    def decide(self, accepted, **fields):
+        if self.window.mcp_pending is self:
+            self.window.mcp_pending = None
+            self.window.post("mcp-decision", id=self.id, accepted=accepted, **fields)
+
+    def respond(self, _, response):
+        if self.window.mcp_pending is not self or self.picker:
+            return
+        if response == "yes" and self.action == "file":
+            self.picker = Gio.Cancellable()
+            dialog = Gtk.FileDialog(title=tr("Choose a file to send via MCP?"), accept_label=tr("Send"))
+            dialog.open(self.window, self.picker, self.selected)
+        else:
+            self.decide(response == "yes")
+
+    def selected(self, dialog, result):
+        if self.window.mcp_pending is not self:
+            return
+        try:
+            path, = local_paths([dialog.open_finish(result)])
+            if selection_info([path])[0][0]:
+                raise ValueError()
+        except GLib.Error:
+            self.decide(False)
+        except (OSError, ValueError, RuntimeError):
+            self.window.toast(tr("Could not select the local file"))
+            self.decide(False)
+        else:
+            self.decide(True, value=path)
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, backend):
         super().__init__(application=app, title="TailShare", default_width=820, default_height=710)
@@ -1250,7 +1333,9 @@ class Window(Adw.ApplicationWindow):
         features.add(self.open_tools)
         self.mcp_enabled = False
         self.mcp_config = ""
-        self.mcp = row(tr("MCP diagnostics"), icon="utilities-system-monitor-symbolic")
+        self.mcp_pending = None
+        self.file_choosers = 0
+        self.mcp = row(tr("MCP access"), icon="utilities-system-monitor-symbolic")
         self.mcp_copy = button(self.copy_mcp, icon="edit-copy-symbolic", tip=tr("Copy JSON"))
         self.mcp_action = button(self.toggle_mcp, label=tr("Enable…"))
         self.mcp.add_suffix(self.mcp_copy)
@@ -1307,7 +1392,11 @@ class Window(Adw.ApplicationWindow):
         value = (self.session or {}).get("mcpSession")
         return value if isinstance(value, str) and re.fullmatch(r"[a-fA-F0-9]{32}", value) else None
 
-    def set_mcp(self, enabled, config="", error=""):
+    def set_mcp(self, enabled, config="", error="", options=None):
+        self.mcp_grants = {k for k in MCP_GRANTS if enabled and not error
+                           and isinstance(options, dict) and options.get(k) == "1"}
+        if self.mcp_pending and MCP_ACTIONS[self.mcp_pending.action][0] not in self.mcp_grants:
+            self.mcp_pending.expire()
         self.mcp_enabled = enabled
         self.mcp_config = config if enabled and not error and isinstance(config, str) else ""
         self.mcp.set_sensitive(enabled or bool(self.mcp_session()))
@@ -1316,11 +1405,13 @@ class Window(Adw.ApplicationWindow):
         if error == "cleanup":
             self.toast(tr("MCP stopped, but the temporary key may remain on disk."))
         if error:
-            self.mcp.set_subtitle(tr("MCP diagnostics failed. Try again."))
+            self.mcp.set_subtitle(tr("MCP setup failed. Try again."))
         elif enabled:
-            self.mcp.set_subtitle(tr("On for this session. Install tailshare-mcp alongside TailShare or update the full path in the JSON. Keep the configuration private."))
+            access = [tr("Transfer and queue counts")] + [v for k, v in MCP_GRANTS.items() if k in self.mcp_grants]
+            self.mcp.set_subtitle("\n".join(access + [
+                tr("On for this session. Install tailshare-mcp alongside TailShare or update the full path in the JSON. Keep the configuration private.")]))
         else:
-            self.mcp.set_subtitle(tr("Share transfer and queue counts with a local AI client. Requires the separate tailshare-mcp program."))
+            self.mcp.set_subtitle(tr("Allow diagnostics and optional transfer controls. Requires the separate tailshare-mcp program."))
 
     def copy_mcp(self):
         if self.session and self.mcp_config:
@@ -1335,10 +1426,44 @@ class Window(Adw.ApplicationWindow):
         session = self.mcp_session()
         if not session:
             return
-        self.confirm(tr("Allow MCP diagnostics?"),
-                     tr("For this session, a local AI client can read transfer and queue counts. File names, paths and contents stay private. Any app that can read the temporary key gains this access. Disabling MCP deletes the key."),
-                     tr("Enable"), lambda: self.post("mcp-enable", accepted=True, value=session)
-                     if self.mcp_session() == session and not self.mcp_enabled else None)
+        dialog = Adw.AlertDialog(heading=tr("Allow MCP access?"), body=tr(
+            "Any app with the temporary key can read transfer and queue counts until you disable MCP or end this session. Optional permissions allow reading the listed details immediately. Each action needs your approval."))
+        box = Gtk.Box(orientation=V, spacing=8)
+        checks = {}
+        for key, text in MCP_GRANTS.items():
+            label = Gtk.Label(label=text, wrap=True, xalign=0, max_width_chars=42)
+            checks[key] = Gtk.CheckButton(child=label)
+            box.append(checks[key])
+        dialog.set_extra_child(box)
+        dialog.add_response("no", tr("Cancel"))
+        dialog.add_response("yes", tr("Enable"))
+        dialog.set_default_response("no")
+        dialog.set_close_response("no")
+        generation = self.generation
+
+        def enable(_, response):
+            if (response == "yes" and generation == self.generation and
+                    session == self.mcp_session() and not self.mcp_enabled):
+                options = {k: "1" for k, check in checks.items() if check.get_active()}
+                self.post("mcp-enable", accepted=True, value=session, options=options)
+
+        dialog.connect("response", enable)
+        dialog.present(self)
+
+    def request_mcp(self, e):
+        if not re.fullmatch("[0-9a-f]{32}", e.get("id", "")):
+            return
+        action = e.get("action")
+        if (not self.mcp_session() or not isinstance(action, str) or action not in MCP_ACTIONS
+                or MCP_ACTIONS[action][0] not in self.mcp_grants
+                or not PIN.fullmatch(e.get("fp", "")) or not e.get("peer")
+                or (action == "file" and e.get("value"))
+                or (action != "file" and not e.get("value"))
+                or self.mcp_pending or self.file_choosers or self.get_visible_dialog()):
+            self.post("mcp-decision", id=e["id"], accepted=False)
+            return
+        self.mcp_pending = MCPApproval(self, e)
+        self.mcp_pending.dialog.present(self)
 
     def show_tools(self, *_):
         if self.session and self.session.get("tools") and self.tools is None:
@@ -1411,6 +1536,8 @@ class Window(Adw.ApplicationWindow):
 
     def close_bridge(self, *_):
         self.generation += 1
+        if self.mcp_pending:
+            self.mcp_pending.expire()
         self.stop_timer()
         if self.bridge:
             self.bridge.close(background=True)
@@ -1430,6 +1557,9 @@ class Window(Adw.ApplicationWindow):
     def disconnected(self, *, preserve_mcp=False):
         self.generation += 1
         self.session = None
+        if self.mcp_pending:
+            self.mcp_pending.expire()
+        self.mcp_grants = set()
         if not preserve_mcp:
             self.set_mcp(False)
         self.open_tools.set_visible(False)
@@ -1817,7 +1947,9 @@ class Window(Adw.ApplicationWindow):
     def choose(self, method, callback):
         dialog = Gtk.FileDialog()
         version = self.generation
+        self.file_choosers += 1
         def done(source, result):
+            self.file_choosers -= 1
             try:
                 f = getattr(source, method + "_finish")(result)
                 if version != self.generation:
@@ -2120,9 +2252,15 @@ class Window(Adw.ApplicationWindow):
             self.drive.event(e)
         elif kind == "mcp" and self.session:
             if "mcpSession" in e:
+                if self.mcp_pending and self.mcp_session() != e["mcpSession"]:
+                    self.mcp_pending.expire()
                 self.session["mcpSession"] = e["mcpSession"]
             if isinstance(e.get("enabled"), bool):
-                self.set_mcp(e["enabled"], e.get("config"), e.get("error"))
+                self.set_mcp(e["enabled"], e.get("config"), e.get("error"), e.get("options"))
+        elif kind == "mcp-confirm" and self.session:
+            self.request_mcp(e)
+        elif kind == "mcp-expired" and self.mcp_pending and e.get("id") == self.mcp_pending.id:
+            self.mcp_pending.expire()
         elif kind == "ready":
             self.disconnected(preserve_mcp=True)
             self.session = e

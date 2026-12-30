@@ -688,3 +688,78 @@ func testMCPDiagnostics() throws {
 }
 try testMCPDiagnostics()
 print("PASS: MCP status, configuration lifetime and explicit opt-in")
+
+func testMCPControls() throws {
+    let nonce = String(repeating: "a", count: 32)
+    let id = String(repeating: "b", count: 32)
+    let fp = String(repeating: "c", count: 64)
+    let ready = Message(mcpSession: nonce, type: "ready")
+    let expired = Message(type: "mcp-expired", id: id)
+    let off = Message(enabled: false, type: "mcp")
+    let payload = "👩‍💻 **data** [url](https://example.org)\n\nРазрешить?"
+    func prompt(_ action: String) -> Message {
+        Message(type: "mcp-confirm", action: action, id: id, peer: "Mac",
+                value: action == "file" ? "" : payload, fp: fp)
+    }
+    for grant in MCPGrant.allCases {
+        var state = MCPDiagnostics()
+        precondition(state.enable() == nil)
+        state.receive(ready)
+        precondition(state.enable()?.options == [:])
+        state.select(grant, true)
+        let request = state.enable()!
+        let json = try JSONSerialization.jsonObject(with: request.line()) as! [String: Any]
+        let options = [grant.rawValue: "1"]
+        precondition(json["options"] as? [String:String] == options)
+        precondition(request.accepted == true && request.value == nonce)
+        precondition(state.review(prompt("text"))?.accepted == false)
+        state.receive(Message(options: options, enabled: true, type: "mcp"))
+        state.select(grant, false)
+        precondition(state.grants == [grant] && state.enable() == nil)
+        precondition(state.review(prompt("unknown"))?.accepted == false)
+        for action in MCPAction.allCases {
+            let item = prompt(action.rawValue)
+            if action.grant != grant {
+                precondition(state.review(item)?.accepted == false && state.pending == nil)
+                continue
+            }
+            var invalid = item
+            invalid.fp = "bad"
+            precondition(state.review(invalid)?.accepted == false && state.pending == nil)
+            precondition(state.review(item) == nil)
+            let first = state.pending!
+            precondition(first.action == action && first.peer == "Mac" && first.content == item.value)
+            precondition(state.review(item)?.accepted == false && state.pending == first)
+            state.receive(expired)
+            precondition(state.pending == nil)
+            precondition(state.review(item) == nil)
+            precondition(state.decide(first, allow: true) == nil)
+            let second = state.pending!
+            let decision = state.decide(second, allow: true, file: "/picked/a b")!
+            precondition(decision.cmd == "mcp-decision" && decision.id == id && decision.accepted == true)
+            precondition(decision.value == (action == .file ? "/picked/a b" : nil))
+            precondition(state.decide(second, allow: true) == nil)
+            precondition(state.review(item) == nil)
+            let refusal = state.decide(state.pending!, allow: false, file: "/ignored")!
+            precondition(refusal.accepted == false && refusal.value == nil)
+            if action == .file {
+                for path in [nil, "relative", "/bad\0path"] {
+                    precondition(state.review(item) == nil)
+                    let choice = state.decide(state.pending!, allow: true, file: path)!
+                    precondition(choice.accepted == false && choice.value == nil)
+                }
+            }
+        }
+        let item = prompt(MCPAction.allCases.first { $0.grant == grant }!.rawValue)
+        precondition(state.review(item) == nil)
+        let old = state.pending!
+        state.receive(ready)
+        precondition(state.pending == nil && state.decide(old, allow: true) == nil)
+        state.receive(Message(options: options, enabled: true, type: "mcp"))
+        precondition(state.review(item) == nil)
+        state.receive(off)
+        precondition(state.grants.isEmpty && state.pending == nil && !state.enabled)
+    }
+}
+try testMCPControls()
+print("PASS: per-session MCP grants, eight actions, file choice, refusal, expiry and stale decisions")

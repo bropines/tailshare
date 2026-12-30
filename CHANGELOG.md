@@ -1,8 +1,9 @@
 # TailShare changelog
 
-## 1.0.0-beta.1 · unreleased
+## 1.0.0-beta.1 · 2026-12-30
 
 - Add opt-in [Extensions](extensions/README.md), per-principal JSON grants and a separate [MCP stdio adapter](cmd/tailshare-mcp/README.md). No desktop installer registers an AI agent.
+- Add [session-scoped desktop MCP controls](docs/mcp-desktop.md) for Windows, GNOME and macOS. Sending, receiving and managing transfers have independent grants. Each action requires native approval and file selection stays local.
 - Wait for active chunk receivers to save recovery information when closing an engine.
 
 - Add [embedded engine bindings](docs/embedded.md) and a [TypeScript IPC client](bindings/c/typescript/README.md).

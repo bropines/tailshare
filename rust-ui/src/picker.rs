@@ -9,6 +9,10 @@ fn id() -> Id {
     Id::new("native-picker")
 }
 
+pub(super) fn busy(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<Pending>(id()).is_some())
+}
+
 pub(super) fn invalidate(ctx: &Context) {
     ctx.data_mut(|d| d.remove::<Pending>(id()));
 }
@@ -18,7 +22,7 @@ pub(super) fn open<T: Send + 'static>(
     choose: impl FnOnce() -> Option<T> + Send + 'static,
     apply: impl FnOnce(&mut App, T) + Send + 'static,
 ) {
-    if ctx.data(|d| d.get_temp::<Pending>(id()).is_some()) {
+    if busy(ctx) {
         return;
     }
     let (tx, rx) = mpsc::channel::<Apply>();

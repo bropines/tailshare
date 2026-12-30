@@ -332,8 +332,10 @@ final class Model: ObservableObject {
             if drive.needsStop { driveSend(Command("drive-stop")) }
         case "partials": partials = event.items ?? []
         case "resumable": resumable = event.items ?? []
-        case "mcp" where connected:
-            mcp.receive(event)
+        case "mcp-confirm":
+            if let refusal = mcp.review(event) { send(refusal) }
+        case "mcp", "mcp-expired":
+            if connected { mcp.receive(event) }
         case "ready":
             clearSession(preserveMCP: true)
             mcp.receive(event)
@@ -417,14 +419,28 @@ final class Model: ObservableObject {
             send(Command("mcp-disable"))
             return
         }
-        guard let nonce = mcp.session else { return }
+        guard let request = mcp.enable() else { return }
         let current = session
-        let question = L("Allow MCP diagnostics?", "Разрешить диагностику MCP?")
-        let detail = L("For this session, a local AI client can read transfer and queue counts. File names, paths and contents stay private. Any app that can read the temporary key gains this access. Disabling MCP deletes the key.",
-                       "До конца сеанса локальный клиент ИИ сможет читать число активных передач и запросов в очереди. Имена, пути и содержимое файлов недоступны. Любая программа, способная прочитать временный ключ, получит этот доступ. При отключении ключ будет удалён.")
-        guard confirm(question, detail, L("Enable", "Включить")), current == session,
-              connected, !mcp.enabled, nonce == mcp.session else { return }
-        send(Command("mcp-enable", value: nonce, accepted: true))
+        let question = L("Allow local MCP access?", "Разрешить локальный доступ MCP?")
+        var details = [L("A local client can read transfer and queue counts for this session.",
+                         "До конца сеанса локальный клиент сможет читать счётчики передач и очереди.")]
+        for grant in MCPGrant.allCases where mcp.grants.contains(grant) {
+            details.append("• " + grant.description)
+        }
+        if !mcp.grants.isEmpty {
+            details.append(L("Lists are visible immediately. Every action needs your approval.",
+                             "Списки доступны сразу. Каждое действие требует вашего подтверждения."))
+        }
+        details.append(L("Any app with the temporary key gets this access. Disabling MCP deletes the key.",
+                         "Любая программа с временным ключом получит эти права. При отключении MCP ключ будет удалён."))
+        guard confirm(question, details.joined(separator: "\n\n"), L("Enable", "Включить")), current == session,
+              connected, !mcp.enabled, request.value == mcp.session, request.options == mcp.enable()?.options else { return }
+        send(request)
+    }
+
+    func decideMCP(_ review: MCPReview, allow: Bool, file: String? = nil) {
+        guard connected, let command = mcp.decide(review, allow: allow, file: file) else { return }
+        send(command)
     }
 
     func changeNetwork(_ ip: String) {
