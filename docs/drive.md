@@ -27,3 +27,19 @@ TailShare requests partial hydration and supplies [aligned ranges](https://learn
 ## Wire contract
 
 The SDK requires the normal peer identification and pinned mutual TLS handshake for every GET. The exact routes are `/v5/drive/<id>/index` and `/v5/drive/<id>/<zero-based-ordinal>`. The response is either an exact Content-Length with status 200 or an error. File paths and directory names are never supplied by readers. The lowercase ID is SHA-256 over the binary index. The index begins with the 32-byte file SHA-256 followed by at most 262144 records consisting of a big endian uint32 length and 32-byte SHA-256. The sum of lengths gives the size. The final extent can be short. Others range from 256 KiB to 4 MiB. Gear boundaries in internal/core/drive.go use a 1 MiB target. Indexing performs a complete initial read and is separate from the normal fast send path. Changing an open file invalidates affected reads. Cached verified extents can still be consumed. Close the publisher engine to stop serving.
+
+## Cross-platform target and acceptance criteria
+
+This section is a plan. The current wire format describes a single snapshot. A device browser needs a versioned directory catalog first. Each export must be explicitly enabled and scoped to selected peer pins, a source and an expiry. Give each node an opaque identifier scoped to the export. Never accept native paths from the reader. Authorize listing and reading separately, including after a profile change. Cap page size, depth, metadata and concurrent reads. Reject links and path escapes.
+
+| Platform | Preferred integration | Fallback |
+| --- | --- | --- |
+| Windows | Cloud Files API, starting with the existing experimental placeholder | In-app browser and explicit export |
+| Linux | Optional [FUSE](https://docs.kernel.org/6.0/filesystems/fuse.html) mount for the current user | In-app browser and explicit export without mount privileges |
+| macOS | [File Provider](https://developer.apple.com/documentation/fileprovider) extension in Finder | In-app browser and explicit local copy |
+| Android | [DocumentsProvider](https://developer.android.com/reference/android/provider/DocumentsProvider) and seekable [proxy descriptors](https://developer.android.com/reference/android/os/storage/StorageManager) in TailSocks | Read-only content URI or a bounded local copy |
+| iOS and iPadOS | File Provider extension in Files, subject to app signing and platform capabilities | In-app browser and explicit export via the share sheet |
+
+The portable layer should expose list, stat, range reads and cancellable export. Adapters can request a complete verified copy when the host only supports whole-file access. Keep the existing loopback player bridge opt-in. Avoid opening a local port just to serve a system file picker. Treat mobile publishing as available only while the host can keep the session live.
+
+Before enabling each adapter, test listing, opening, seeking, revocation mid-read, offline recovery, cache eviction and cleanup after restart. Check that pairing alone reveals no filenames. Keep writes, deletion and remote execution outside the read-only contract.
