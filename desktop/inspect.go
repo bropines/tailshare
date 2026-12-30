@@ -87,6 +87,11 @@ func inspectProfile(ctx context.Context, api localAPI, command string, args []st
 	}
 	enc := json.NewEncoder(out)
 	if command == "partials" {
+		guard, err := lockInbox(dir)
+		if err != nil {
+			return err
+		}
+		defer guard.Close()
 		inbox := filepath.Join(dir, "inbox")
 		if clearIdle {
 			n, err := tailshare.ClearPartials(inbox)

@@ -21,6 +21,7 @@ import (
 // Each session owns a single trust store and engine. Manual network changes
 // tear down the old session, including its pending decisions and transfers.
 type guiSession struct {
+	inboxLock               *os.File
 	prefs                   settings
 	dir                     string
 	ctx                     context.Context
@@ -46,6 +47,9 @@ func (s *guiSession) close() {
 	}
 	if s.engine != nil {
 		s.engine.Close()
+	}
+	if s.inboxLock != nil {
+		s.inboxLock.Close()
 	}
 }
 
@@ -102,6 +106,10 @@ func startListedSession(ctx context.Context, api localAPI, ip string, listed map
 	}
 	s.fp = tailshare.Fingerprint(cfg.Certificate)
 	s.pins, err = openPins(dir)
+	if err != nil {
+		return nil, err
+	}
+	s.inboxLock, err = lockInbox(dir)
 	if err != nil {
 		return nil, err
 	}

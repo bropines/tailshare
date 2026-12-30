@@ -189,6 +189,20 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		write(uiMsg{"type": "peers", "peers": rows})
 		return nil
 	}
+	partials := func(force bool) error {
+		items, err := tailshare.ListPartials(s.inbox)
+		if err != nil {
+			return err
+		}
+		rows := []uiMsg{}
+		for _, p := range items {
+			rows = append(rows, uiMsg{"id": p.Key, "name": p.Name, "done": p.Done, "total": p.Total})
+		}
+		if force || len(rows) > 0 {
+			write(uiMsg{"type": "partials", "items": rows})
+		}
+		return nil
+	}
 	connect := func(ip string) error {
 		closeSession()
 		ch := make(chan uiUpdate, 128)
@@ -245,19 +259,8 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			return err
 		}
 		write(uiMsg{"type": "ready", "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
+		report(partials(false))
 		return peers()
-	}
-	partials := func() error {
-		items, err := tailshare.ListPartials(s.inbox)
-		if err != nil {
-			return err
-		}
-		rows := []uiMsg{}
-		for _, p := range items {
-			rows = append(rows, uiMsg{"id": p.Key, "name": p.Name, "done": p.Done, "total": p.Total})
-		}
-		write(uiMsg{"type": "partials", "items": rows})
-		return nil
 	}
 	retries := func() {
 		rows := []uiMsg{}
@@ -403,7 +406,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			}
 			return tailshare.ErrOffer
 		case "partials":
-			return partials()
+			return partials(true)
 		case "discard-partial":
 			if !c.Accepted || c.ID == "" {
 				return errUsage
@@ -411,7 +414,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			if err := tailshare.DiscardPartial(s.inbox, c.ID); err != nil {
 				return err
 			}
-			return partials()
+			return partials(true)
 		case "resume", "dismiss":
 			if c.ID == "" {
 				return errUsage
@@ -425,8 +428,11 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			}
 			retries()
 			return nil
-		case "discard", "pause", "cancel":
-			if c.Cmd != "cancel" && c.ID == "" {
+		case "discard-all", "discard", "pause", "cancel":
+			if c.Cmd == "discard-all" && (c.ID != "" || !c.Accepted) {
+				return errUsage
+			}
+			if c.Cmd != "cancel" && c.Cmd != "discard-all" && c.ID == "" {
 				return errUsage
 			}
 			if c.Cmd == "discard" && !c.Accepted {
@@ -455,7 +461,14 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 					write(correlated(pending.request, uiMsg{"type": "error", "message": "Отменено до начала отправки"}))
 				}
 			}
+			if c.Cmd == "discard-all" {
+				for _, a := range q.running {
+					a.discarded = true
+					a.discard()
+				}
+			}
 			q.cancelAll()
+			retries()
 			return nil
 		case "open-link", "handler", "inbox":
 			if !hosted || hostLocal == nil {
@@ -681,6 +694,9 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				m["route"] = s.auto.actual(e.PeerID, e.Outgoing)
 			}
 			write(m)
+			if !e.Outgoing && (e.Kind == "file" || e.Kind == "image" || e.Kind == "batch") && (e.Type == "received" || e.Type == "cancelled" || e.Type == "failed") {
+				report(partials(true))
+			}
 		}
 	}
 }

@@ -307,6 +307,11 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 		if o.kind == "stream" || o.kind == "wifi" {
 			return o.receive(ctx, cfg, n, a, out, diag)
 		}
+		guard, err := lockInbox(dir)
+		if err != nil {
+			return err
+		}
+		defer guard.Close()
 		cfg.ReceiveDir = filepath.Join(dir, "inbox")
 		if err := os.MkdirAll(cfg.ReceiveDir, 0700); err != nil {
 			return err

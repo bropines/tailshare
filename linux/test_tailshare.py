@@ -57,6 +57,18 @@ class AppTest(unittest.TestCase):
         self.w.close()
         self.pipe.close.assert_called_once()
 
+    def test_partial_manager(self):
+        w = self.w
+        w.event(dict(type="partials", items=[dict(id="p", name="a.bin", done=1 << 32, total=1 << 33)]))
+        self.assertIsNotNone(w.partial_box.get_first_child())
+        self.assertFalse(w.empty.get_visible())
+        w.event(dict(type="resumable", items=[dict(id="out-1", name="dir", peer="nOne")]))
+        self.assertIsNotNone(w.resume_box.get_first_child())
+        w.event(dict(type="partials", items=[]))
+        self.assertTrue(w.empty.get_visible())
+        w.event(dict(type="disconnected"))
+        self.assertIsNone(w.resume_box.get_first_child())
+
     def test_send(self):
         self.assertFalse(self.w.send.get_sensitive())
         self.w.text.get_buffer().set_text("текст\nс продолжением")
@@ -313,9 +325,9 @@ class AppTest(unittest.TestCase):
             self.assertIn("1:03:05", item.detail.get_text())
             self.assertFalse(item.spinner.get_spinning())
         sent.cancel.emit("clicked")
-        self.pipe.post.assert_called_with("cancel", id="case", outgoing=True)
+        self.pipe.post.assert_called_with("pause", id="case", outgoing=True)
         incoming.cancel.emit("clicked")
-        self.pipe.post.assert_called_with("cancel", id="case")
+        self.pipe.post.assert_called_with("pause", id="case")
         for tab in ("send", "inbox"):
             w.stack.set_visible_child_name(tab)
             spin(.15)

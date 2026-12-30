@@ -22,6 +22,7 @@ func (q *scheduler) recordFailure(a *outgoing, err error) {
 	item := failure{tag: a.tag, label: a.cmd, peer: a.id, reason: err.Error()}
 	if a.priority() > 0 && a.remove == nil && len(a.inline) == 0 {
 		j := a.job
+		j.request = "" // The original UI request has already completed.
 		item.retry = &j
 		item.label = filepath.Base(j.value)
 		if len(j.parts) > 1 {

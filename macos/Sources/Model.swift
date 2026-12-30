@@ -226,9 +226,6 @@ final class Model: ObservableObject {
             }
             refreshShared()
         }
-        if event.outgoing != true && ["received", "cancelled", "failed"].contains(event.type) {
-            send(Command("partials"))
-        }
         switch event.type {
         case "interfaces":
             ips = event.ips ?? []
@@ -250,7 +247,6 @@ final class Model: ObservableObject {
         case "resumable": resumable = event.items ?? []
         case "ready":
             clearSession()
-            send(Command("partials"))
             node = event.node ?? ""
             fp = event.fp ?? ""
             route = event.ip ?? ""

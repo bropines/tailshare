@@ -152,7 +152,7 @@ func (j job) send(ctx context.Context, e *tailshare.Engine) error {
 
 func (c *console) finish(ctx context.Context, r result) {
 	c.finishJob(r.a)
-	if r.err != nil {
+	if r.err != nil && !r.a.discarded {
 		c.recordFailure(r.a, r.err)
 		f := c.failures[0]
 		fmt.Fprintf(c.out, "%s %q → %q. ", f.tag, f.label, f.peer)
@@ -167,6 +167,24 @@ func (c *console) finish(ctx context.Context, r result) {
 func (c *console) transfer(ctx context.Context, a []string) error {
 	cmd := a[0]
 	switch {
+	case (cmd == "pause" || cmd == "discard") && len(a) == 2:
+		if strings.HasPrefix(a[1], "out-") {
+			target := c.get(a[1])
+			if target == nil {
+				return tailshare.ErrOffer
+			}
+			if cmd == "discard" {
+				target.discarded = true
+				target.discard()
+			} else {
+				target.cancel()
+			}
+			return nil
+		}
+		if cmd == "discard" {
+			return c.engine.CancelAndDiscard(a[1])
+		}
+		return c.engine.Cancel(a[1])
 	case cmd == "cancel" && len(a) == 2:
 		return c.engine.Cancel(a[1])
 	case cmd == "clear" && len(a) == 1:
@@ -175,6 +193,9 @@ func (c *console) transfer(ctx context.Context, a []string) error {
 		return nil
 	case cmd == "queue" && len(a) == 1:
 		fmt.Fprintf(c.out, "Active: %d, waiting: %d\n", len(c.running), len(c.pending))
+		for _, a := range c.running {
+			fmt.Fprintf(c.out, "Active %s %s → %q\n", a.tag, a.cmd, a.id)
+		}
 		for _, j := range c.pending {
 			fmt.Fprintf(c.out, "%s → %q\n", j.cmd, j.id)
 		}

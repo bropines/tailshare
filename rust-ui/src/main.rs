@@ -367,7 +367,6 @@ impl App {
             "shell" => self.shell_request(ctx, &v),
             "ready" => {
                 self.me = s(&v, "self").into();
-                self.send(json!({"cmd":"partials"}));
                 self.network = if s(&v, "ip") == "auto:" {
                     "Tailscale".into()
                 } else if s(&v, "ip").starts_with("auto:") {
@@ -431,9 +430,6 @@ impl App {
             }
             "received" | "finished" | "cancelled" | "failed" | "expired" => {
                 self.active.retain(|a| a["id"] != v["id"]);
-                if !yes(&v, "outgoing") && matches!(s(&v, "kind"), "file" | "image" | "batch") {
-                    self.send(json!({"cmd":"partials"}));
-                }
                 if s(&v, "type") == "received" {
                     self.history.push_front(v);
                     self.history.truncate(16);
@@ -869,7 +865,7 @@ impl App {
                     if self.pending.is_some() {
                         ui.label(tr("В очереди","Queued"));
                         if ui.button(tr("Отменить все…","Cancel all…")).clicked() {
-                            self.ask(tr("Прервать все отправки?","Cancel all outgoing transfers?"), tr("Остановятся активные и ожидающие отправки.","Active and queued outgoing transfers will stop.").into(), json!({"cmd":"cancel"}), false)
+                            self.ask(tr("Прервать все отправки?","Cancel all outgoing transfers?"), tr("Остановятся активные и ожидающие отправки. У подключённых получателей с Partial v2 удалятся загруженные части.","Active and queued outgoing transfers will stop. Connected Partial v2 peers will be asked to discard partial data.").into(), json!({"cmd":"discard-all","accepted":true}), false)
                         }
                     } else if ui
                         .add_enabled_ui(!self.draft.empty() && yes(&peer, "trusted"), |ui| {

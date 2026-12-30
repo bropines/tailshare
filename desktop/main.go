@@ -41,6 +41,8 @@ const help = `Commands:
   copy <received-id>
   save <received-id> <new-path>
   queue | retry [out-ID] | clear
+  pause <offer-id|out-ID>
+  discard <offer-id|out-ID>
   cancel                          (all outgoing and queued operations)
   cancel <offer-id>               (incoming operation)
   accept <offer-id>
@@ -247,6 +249,11 @@ func runConsole(ctx context.Context, n network, a *lan.Adapter, selfID, host str
 	if a != nil {
 		identify, dial = a.Identify, a.Dial
 	}
+	guard, err := lockInbox(dir)
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
 	inbox := filepath.Join(dir, "inbox")
 	if err := os.MkdirAll(inbox, 0700); err != nil {
 		return err

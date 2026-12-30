@@ -41,6 +41,14 @@ func TestPartialCommands(t *testing.T) {
 		err := inspectProfile(t.Context(), api, "partials", args, &b)
 		return b.String(), err
 	}
+	guard, err := lockInbox(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("--clear"); err == nil {
+		t.Fatal("cleanup allowed during reception")
+	}
+	guard.Close()
 	if got, err := run(); err != nil || !strings.Contains(got, "document") || strings.Contains(got, home) {
 		t.Fatal(got, err)
 	}

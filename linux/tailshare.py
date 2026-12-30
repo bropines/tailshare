@@ -179,7 +179,7 @@ def row(title, subtitle="", icon=None):
 class TransferRow(Adw.PreferencesRow):
     """The last byte is not a delivery receipt."""
 
-    def __init__(self, cancel):
+    def __init__(self, cancel, discard=None):
         super().__init__(use_markup=False)
         box = Gtk.Box(spacing=12, margin_start=16, margin_end=12, margin_top=12, margin_bottom=12)
         self.set_child(box)
@@ -195,7 +195,11 @@ class TransferRow(Adw.PreferencesRow):
         details.append(self.detail)
         self.spinner = Gtk.Spinner()
         box.append(self.spinner)
-        self.cancel = button(cancel, icon="process-stop-symbolic", tip=tr("Cancel transfer"), style="flat")
+        self.pausing = discard is not None
+        if discard:
+            box.append(button(discard, icon="process-stop-symbolic", tip=tr("Cancel transfer"), style="flat"))
+        self.cancel = button(cancel, icon="media-playback-pause-symbolic" if discard else "process-stop-symbolic",
+                             tip=tr("Pause") if discard else tr("Cancel transfer"), style="flat")
         box.append(self.cancel)
 
     def update(self, event):
@@ -205,7 +209,7 @@ class TransferRow(Adw.PreferencesRow):
             self.set_title(name)
             self.name.set_label(name)
             self.name.set_tooltip_text(name)
-            self.cancel.set_tooltip_text(tr("Cancel transfer · ") + name)
+            self.cancel.set_tooltip_text((tr("Pause") + " · " if self.pausing else tr("Cancel transfer · ")) + name)
             self.bar.update_property([Gtk.AccessibleProperty.LABEL], [name])
         total, done = event.get("total", 0), event.get("done", 0)
         self.transferring = event.get("type") != "hashing" and total > 0 and done < total
@@ -344,6 +348,8 @@ class Window(Adw.ApplicationWindow):
         self.inbox_page, inbox = self.page("inbox", tr("Inbox"), "folder-download-symbolic")
         self.empty = Adw.StatusPage(title=tr("No transfers yet"), icon_name="folder-download-symbolic",
                                     description=tr("Requests from trusted devices will appear here."))
+        self.partial_box = Gtk.Box(orientation=V)
+        inbox.append(self.partial_box)
         inbox.append(self.empty)
         self.inbox = Gtk.Box(orientation=V, spacing=12)
         inbox.append(self.inbox)
@@ -452,11 +458,14 @@ class Window(Adw.ApplicationWindow):
         self.attach.append(button(lambda: attach(False), label=tr("With files…"), style="flat"))
         self.attach.append(button(lambda: attach(True), label=tr("With a folder…"), style="flat"))
         self.transfer = row(tr("Outgoing transfers"))
-        self.transfer.add_suffix(button(lambda: self.post("cancel"), label=tr("Cancel all")))
+        self.transfer.add_suffix(button(lambda: self.confirm(tr("Cancel all"), tr("Remote deletion requires a connection and Partial v2."),
+                                        tr("Cancel all"), lambda: self.post("discard-all", accepted=True)), label=tr("Cancel all")))
         transfers = Adw.PreferencesGroup(visible=False)
         transfers.add(self.transfer)
         self.transfers = transfers
         page.insert_child_after(transfers, group)
+        self.resume_box = Gtk.Box(orientation=V)
+        page.insert_child_after(self.resume_box, transfers)
         self.transfer.bind_property("visible", transfers, "visible", GObject.BindingFlags.SYNC_CREATE)
         self.transfer.set_visible(False)
 
@@ -635,6 +644,9 @@ class Window(Adw.ApplicationWindow):
         for item in self.outgoing.values():
             self.transfers.remove(item)
         self.outgoing.clear()
+        for box in (self.partial_box, self.resume_box):
+            while box.get_first_child():
+                box.remove(box.get_first_child())
         self.stop_timer()
         self.pending.clear()
         self.history.clear()
@@ -1137,13 +1149,54 @@ class Window(Adw.ApplicationWindow):
         if item.transferring and self.progress_timer is None:
             self.progress_timer = GLib.timeout_add_seconds(3, self.refresh_progress)
 
+    def partial_row(self, event, outgoing):
+        fields = {"id": event["id"]}
+        if outgoing:
+            fields["outgoing"] = True
+
+        def discard():
+            self.confirm(tr("Cancel transfer"), tr("Remote deletion requires a connection and Partial v2."),
+                         tr("Delete"), lambda: self.post("discard", accepted=True, **fields))
+
+        can_pause = event.get("kind") in ("file", "image", "batch")
+        return TransferRow(lambda: self.post("pause" if can_pause else "cancel", **fields),
+                           discard if can_pause else None)
+
+    def recovery(self, items, sending):
+        box = self.resume_box if sending else self.partial_box
+        while box.get_first_child():
+            box.remove(box.get_first_child())
+        if not sending:
+            self.empty.set_visible(not items and not self.pending and not self.history)
+        if not items:
+            return
+        group = Adw.PreferencesGroup(title=tr("Resume sending") if sending else tr("Partial downloads"))
+        if not sending:
+            group.set_description(tr("Send the same selection again to resume."))
+        for job in items:
+            key, name = job["id"], job["name"]
+            if sending:
+                peer = job.get("peer", "")
+                r = row(name, peer)
+                r.add_suffix(button(lambda k=key: self.post("dismiss", id=k), icon="window-close-symbolic",
+                                    tip=tr("Dismiss"), style="flat"))
+                r.add_suffix(button(lambda k=key, n=name, p=peer: self.confirm(tr("Send again?"), n + "\n" + p,
+                                    tr("Resume"), lambda: self.post("resume", id=k)), label=tr("Resume")))
+            else:
+                r = row(name, size_text(job["done"]) + " / " + size_text(job["total"]))
+                r.add_suffix(button(lambda k=key, n=name: self.confirm(tr("Delete partial download?"), n,
+                                    tr("Delete"), lambda: self.post("discard-partial", id=k, accepted=True)),
+                                    icon="user-trash-symbolic", tip=tr("Delete"), style="flat"))
+            group.add(r)
+        box.append(group)
+
     def redraw_inbox(self):
         self.progress.clear()
         while self.inbox.get_first_child():
             self.inbox.remove(self.inbox.get_first_child())
         self.inbox_page.set_badge_number(len(self.pending))
         self.inbox_page.set_needs_attention(any(e["type"] == "offer" for e in self.pending.values()))
-        self.empty.set_visible(not self.pending and not self.history)
+        self.empty.set_visible(not self.pending and not self.history and not self.partial_box.get_first_child())
         icons = {"batch": "folder-symbolic", "file": "text-x-generic-symbolic",
                  "image": "image-x-generic-symbolic", "link": "insert-link-symbolic",
                  "text": "insert-text-symbolic"}
@@ -1152,7 +1205,7 @@ class Window(Adw.ApplicationWindow):
             group = Adw.PreferencesGroup()
             amount = size_text(e.get("total", 0))
             if e["type"] == "progress":
-                item = TransferRow(lambda i=ident: self.post("cancel", id=i))
+                item = self.partial_row(e, False)
                 self.progress[ident] = item
                 self.update_transfer(item, e)
                 group.add(item)
@@ -1210,6 +1263,8 @@ class Window(Adw.ApplicationWindow):
                 self.lan.add(item)
                 self.addresses.append(item)
             self.update_network()
+        elif kind in ("partials", "resumable") and self.session:
+            self.recovery(e.get("items") or [], kind == "resumable")
         elif kind == "ready":
             self.disconnected()
             self.session = e
@@ -1264,7 +1319,7 @@ class Window(Adw.ApplicationWindow):
         elif self.session and kind in ("started", "hashing", "progress") and e.get("outgoing"):
             ident = e["id"]
             if ident not in self.outgoing:
-                item = TransferRow(lambda: self.post("cancel", id=ident, outgoing=True))
+                item = self.partial_row(e, True)
                 self.outgoing[ident] = item
                 self.transfers.add(item)
             self.update_transfer(self.outgoing[ident], dict(e, updated=time.monotonic()))

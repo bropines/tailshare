@@ -173,7 +173,13 @@ struct MainPane: View {
                 } label: {
                     Label(L("Accent color", "Цвет акцента"), systemImage: "paintpalette")
                 }.help(L("Accent color · ", "Цвет акцента · ") + accent.title)
-                Button { model.send(Command("cancel")) } label: {
+                Button {
+                    if model.confirm(L("Cancel all transfers?", "Отменить все отправки?"),
+                                     L("Connected Partial v2 peers will be asked to delete partial data.", "У подключённых получателей с Partial v2 будет запрошено удаление загруженных частей."),
+                                     L("Cancel transfers", "Отменить отправки")) {
+                        model.send(Command("discard-all", accepted: true))
+                    }
+                } label: {
                     Label(L("Cancel transfer", "Прервать отправку"), systemImage: "stop.circle")
                 }.disabled(model.inbox.outgoing.isEmpty).help(L("Cancel all outgoing transfers", "Прервать все отправки"))
             }
