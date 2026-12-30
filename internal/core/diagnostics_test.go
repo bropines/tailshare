@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"net"
 	"testing"
 	"time"
 )
@@ -128,9 +129,31 @@ func TestTransferDiagnostics(t *testing.T) {
 	}
 }
 
+// A one-byte in-memory PUT can complete in a single clock tick on
+// Windows. Model a measurable write and response rather than depending
+// on scheduler jitter to separate those samples.
+type delayedDiagnosticConn struct{ net.Conn }
+
+func (c delayedDiagnosticConn) Write(b []byte) (int, error) {
+	time.Sleep(4 * time.Millisecond)
+	return c.Conn.Write(b)
+}
+func (c delayedDiagnosticConn) Read(b []byte) (int, error) {
+	time.Sleep(4 * time.Millisecond)
+	return c.Conn.Read(b)
+}
+
 func TestTransferDiagnosticsBusy(t *testing.T) {
 	a, p, _ := scriptedBlockPeer(t, true)
 	a.cfg.Diagnostics = true
+	dial := a.cfg.Dial
+	a.cfg.Dial = func(ctx context.Context, peer string) (net.Conn, error) {
+		c, err := dial(ctx, peer)
+		if err != nil {
+			return nil, err
+		}
+		return delayedDiagnosticConn{c}, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, chunkPoolKey{}, p)

@@ -7,7 +7,13 @@ import (
 )
 
 func TestClearPartials(t *testing.T) {
-	dir := t.TempDir()
+	// Simulated writers must use the same canonical inbox keys as the
+	// engine, including on macOS where /var resolves to /private/var.
+	rawDir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(rawDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := func(key string) string { return filepath.Join(dir, "."+digest([]byte(key))+".part") }
 	idle, live, link := path("idle"), path("live"), path("link")
 	keep := []string{live, live + ".writing", filepath.Join(dir, "mine.part"), filepath.Join(dir, "finished.bin")}
@@ -19,7 +25,7 @@ func TestClearPartials(t *testing.T) {
 	writing.Store(live, true)
 	defer writing.Delete(live)
 	symlink := os.Symlink(keep[3], link) == nil
-	if n, err := ClearPartials(dir); err != nil || n != 3 {
+	if n, err := ClearPartials(rawDir); err != nil || n != 3 {
 		t.Fatal(n, err)
 	}
 	for _, p := range []string{idle, idle + ".writing", path("orphan") + ".writing"} {

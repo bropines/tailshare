@@ -45,7 +45,13 @@ func TestManifestBoundaries(t *testing.T) {
 }
 
 func TestRestartDuringSparseWrite(t *testing.T) {
-	dir := t.TempDir()
+	// Simulated writers must use the same canonical inbox keys as the
+	// engine, including on macOS where /var resolves to /private/var.
+	rawDir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(rawDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	part := filepath.Join(dir, "."+digest(nil)+".part")
 	if err := os.WriteFile(part, []byte("goodbad"), 0600); err != nil {
 		t.Fatal(err)
@@ -59,7 +65,7 @@ func TestRestartDuringSparseWrite(t *testing.T) {
 	}
 	writing.Store(batch, true)
 	defer writing.Delete(batch)
-	cfg := Config{ReceiveDir: dir}
+	cfg := Config{ReceiveDir: rawDir}
 	if err := prepareStorage(&cfg); err != nil {
 		t.Fatal(err)
 	}
