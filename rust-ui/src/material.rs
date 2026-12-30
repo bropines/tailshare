@@ -1,9 +1,9 @@
 //! Per-window composition. Never lower the opacity of text, QR images or controls.
 use crate::locale::tr;
 use eframe::egui::{self, Color32, Ui};
-#[cfg(windows)]
-pub use os::window;
 pub use os::{read_colors, read_language, save_colors, save_language};
+#[cfg(windows)]
+pub use os::{read_quick_drop, save_quick_drop, window};
 use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -225,6 +225,12 @@ mod os {
     }
     pub fn read() -> u32 {
         load("WindowMaterial").unwrap_or(0)
+    }
+    pub fn read_quick_drop() -> bool {
+        load("QuickDrop") == Some(1)
+    }
+    pub fn save_quick_drop(enabled: bool) -> bool {
+        write("QuickDrop", u32::from(enabled))
     }
     pub fn read_language() -> u32 {
         load("Language").unwrap_or(0)

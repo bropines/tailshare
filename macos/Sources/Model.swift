@@ -58,6 +58,9 @@ final class Model: ObservableObject {
     @Published var failed = false
     @Published var quotaMiB = "8192"
     @Published var rateKiB = "0"
+    @Published var streams = 0
+    @Published var eco = false
+    @Published var compression = false
     private var staged = [String: URL]()
     private var session = UUID()
     private var generation = UUID()
@@ -252,6 +255,9 @@ final class Model: ObservableObject {
             route = event.ip ?? ""
             quotaMiB = String((event.quota ?? (8 << 30)) >> 20)
             rateKiB = String((event.rate ?? 0) >> 10)
+            streams = event.streams ?? 0
+            eco = event.eco ?? false
+            compression = event.compression ?? false
             qr = event.qr.flatMap { Data(base64Encoded: $0) }.flatMap { NSImage(data: $0) }
             note = Notice("Ready to share", "Готов к обмену")
             failed = false
@@ -411,7 +417,7 @@ final class Model: ObservableObject {
     }
 
     func applyLimits() {
-        guard let command = limits(quotaMiB: quotaMiB, rateKiB: rateKiB) else {
+        guard let command = limits(quotaMiB: quotaMiB, rateKiB: rateKiB, streams: streams, eco: eco, compression: compression) else {
             note = Notice("Enter 1 to 8,388,608 MiB for the quota and 64 to 1,073,741,824 KiB/s or 0 for the upload limit.", "Квота от 1 до 8 388 608 МиБ. Скорость от 64 до 1 073 741 824 КиБ/с или 0.")
             failed = true
             return

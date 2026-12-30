@@ -6,6 +6,8 @@ mod chrome;
 mod direct;
 mod locale;
 mod material;
+#[cfg(any(windows, test))]
+mod quickdrop;
 mod review;
 mod setup;
 mod shell;
@@ -183,6 +185,18 @@ struct Decision {
     command: Value,
     clear: bool,
 }
+impl Decision {
+    fn pick_recipient(draft: &Draft) -> Self {
+        Self {
+            title: tr("Отправить", "Send").into(),
+            review: Some(review::Review::picker(draft)),
+            details: String::new(),
+            command: Value::Null,
+            clear: true,
+        }
+    }
+}
+
 struct App {
     material: material::Material,
     appearance: appearance::Appearance,
@@ -208,6 +222,8 @@ struct App {
     exit: bool,
     #[cfg(windows)]
     startup: startup::Startup,
+    #[cfg(windows)]
+    quick_drop: quickdrop::QuickDrop,
     start_hidden: bool,
     hidden: bool,
     web: bool,
@@ -229,6 +245,8 @@ impl App {
             appearance: appearance::Appearance::new(&cc.egui_ctx),
             #[cfg(windows)]
             startup: Default::default(),
+            #[cfg(windows)]
+            quick_drop: quickdrop::QuickDrop::new(),
             start_hidden: tray.is_some()
                 && std::env::args_os().nth(2).is_some_and(|a| a == "--tray"),
             tray,
@@ -321,13 +339,7 @@ impl App {
             if target == "pair" {
                 self.tab = 2;
             } else if !self.draft.paths.is_empty() {
-                self.confirm = Some(Decision {
-                    title: tr("Отправить", "Send").into(),
-                    review: Some(review::Review::picker(&self.draft)),
-                    details: String::new(),
-                    command: Value::Null,
-                    clear: true,
-                });
+                self.confirm = Some(Decision::pick_recipient(&self.draft));
             }
         } else if !accepted {
             self.warn(Status::new(
@@ -1167,6 +1179,8 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             self.hidden = true;
         }
+        #[cfg(windows)]
+        self.quick_drop_update(ctx);
         let files = ctx.input(|i| i.raw.dropped_files.clone());
         if !files.is_empty() && self.confirm.is_none() {
             let paths: Option<Vec<_>> = files.into_iter().map(|f| f.path).collect();
@@ -1246,7 +1260,7 @@ impl eframe::App for App {
                 self.activity(ui, false);
                 if self.tab == 3 {
                     #[cfg(windows)]
-                    card(ui).show(ui,|ui|{self.startup.settings(ui);});
+                    card(ui).show(ui,|ui|{self.startup.settings(ui);self.quick_drop.settings(ui);});
                     self.appearance.settings(ui);
                     self.material.settings(ui);
                     card(ui).show(ui, |ui| {

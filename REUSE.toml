@@ -7,7 +7,7 @@ SPDX-License-Identifier = "BSD-3-Clause"
 
 [[annotations]]
 path = [
-  "desktop/**", "rust-ui/**", "windows/**", "linux/**", "macos/**",
+  "transport/**", "browser/**", "desktop/**", "rust-ui/**", "windows/**", "linux/**", "macos/**",
   "installer/**", "experiments/**", "tests/**", "docs/**", ".github/**",
   "README*.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md",
   "PRIVACY.md", "SUPPORT.md", "CHANGELOG.md", "LICENSING*.md",

@@ -5,6 +5,7 @@
 The SDK root package, LAN adapter and examples use the Go standard library. The host chooses its own network integration. Applications compiled with Go also ship parts of the Go runtime. Include the Go toolchain's applicable copyright and license files. Check the exact toolchain used for each binary.
 
 ## Desktop build inventory
+The optional QUIC adapter in `transport/quic` is part of the AGPL desktop code. It uses quic-go v0.64.0 (MIT). The root SDK has no dependency on this module.
 
 - [Go modules](docs/dependencies/go-modules.txt) lists external modules in the default Linux amd64, macOS amd64/arm64 and Windows amd64 Go application dependency graph. See [go.mod](desktop/go.mod) and [go.sum](desktop/go.sum). The local SDK uses BSD-3-Clause.
 - [Windows Rust crates](docs/dependencies/rust-windows.txt) records package versions and declared license expressions for the locked MinGW build, including build tools. Keep [Cargo.lock](rust-ui/Cargo.lock) with the source. Check the licenses selected for dual-licensed crates and retain all required notices for combined expressions.

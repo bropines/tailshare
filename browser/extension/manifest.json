@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "TailShare",
+  "version": "0.1.0",
+  "description": "Review and send a page link or selected text to a paired TailShare device.",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "action": {"default_popup": "popup.html"},
+  "browser_specific_settings": {"gecko": {"id": "tailshare@bropines.github.io"}}
+}

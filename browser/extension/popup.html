@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>TailShare</title>
+<style>
+  :root { color-scheme: light dark; font: 14px system-ui }
+  body { width: 330px; margin: 16px }
+  h1 { font-size: 19px; margin: 0 }
+  label, button, output { display: block; margin-top: 12px }
+  textarea, input, select, button { box-sizing: border-box; width: 100%; padding: 8px; margin-top: 5px; font: inherit }
+  button:enabled { color: white; background: #12645c; border: 0; border-radius: 6px; cursor: pointer }
+</style>
+<h1>TailShare</h1>
+<label>Share<select id="kind" disabled>
+  <option value="link">Page URL</option>
+  <option value="text" disabled>Selected text</option>
+</select></label>
+<textarea id="preview" aria-label="Content to send" rows="6" readonly></textarea>
+<label>Paired peer ID<input id="peer" autocomplete="off" spellcheck="false" maxlength="128"></label>
+<button id="send" disabled>Confirm and send</button>
+<output id="result" aria-live="polite"></output>
+<script src="popup.js"></script>
+</html>

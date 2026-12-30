@@ -100,6 +100,24 @@ func main() {
 	case len(os.Args) == 3 && (os.Args[2] == "--help" || os.Args[2] == "-h") && isCLICommand(os.Args[1]):
 		fmt.Println(programHelp)
 		return
+	case isBrowserLaunch(os.Args[1:]):
+		err = runBrowser(ctx, os.Args[1:])
+	case len(os.Args) == 2 && os.Args[1] == "browser-host":
+		err = runBrowser(ctx, nil)
+	case len(os.Args) > 1 && os.Args[1] == "rules":
+		err = runRules(ctx, os.Args[2:])
+	case len(os.Args) > 1 && os.Args[1] == "nearby":
+		err = runNearby(ctx, os.Args[2:])
+	case len(os.Args) > 1 && os.Args[1] == "guest":
+		err = runGuest(ctx, os.Args[2:])
+	case len(os.Args) > 1 && os.Args[1] == "clip":
+		err = runClip(ctx, os.Args[2:])
+	case len(os.Args) > 1 && os.Args[1] == "sync":
+		err = runSync(ctx, os.Args[2:])
+	case len(os.Args) > 1 && os.Args[1] == "drive":
+		err = runDrive(ctx, &local.Client{}, os.Args[2:], os.Stdout)
+	case len(os.Args) > 1 && os.Args[1] == "outbox":
+		err = runOutbox(ctx, os.Args[2:])
 	case len(os.Args) > 1 && (os.Args[1] == "partials" || os.Args[1] == "peers" || os.Args[1] == "whoami"):
 		err = inspectProfile(ctx, &local.Client{}, os.Args[1], os.Args[2:], os.Stdout)
 	case len(os.Args) > 1 && (os.Args[1] == "send" || os.Args[1] == "receive" || os.Args[1] == "probe"):
@@ -267,7 +285,7 @@ func runConsole(ctx context.Context, n network, a *lan.Adapter, selfID, host str
 	}
 	events := make(chan tailshare.Event, 128)
 	listener, engine, err := listenAndOpen(n, a, net.Listen, tailshare.Config{
-		MarkFile: markDownload, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: prefs.Streams, ReceiveDir: inbox, Certificate: cert, Identify: identify, Dial: dial, Pin: pins.get,
+		MarkFile: markDownload, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, Compression: prefs.Compression, LowPower: prefs.Eco, MaxStreams: prefs.Streams, ReceiveDir: inbox, Certificate: cert, Identify: identify, Dial: dial, Pin: pins.get,
 		Event: func(e tailshare.Event) {
 			if e.Type == "progress" && len(events) > 32 {
 				return

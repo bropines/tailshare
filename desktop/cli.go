@@ -26,7 +26,7 @@ func isCLICommand(name string) bool {
 		return shellIntegration != nil
 	}
 	switch name {
-	case "partials", "send", "receive", "probe", "peers", "whoami", "listen", "web", "stdio", "lan", "lan-addresses":
+	case "rules", "nearby", "guest", "clip", "sync", "drive", "outbox", "partials", "send", "receive", "probe", "peers", "whoami", "listen", "web", "stdio", "lan", "lan-addresses":
 		return true
 	}
 	return false
@@ -41,6 +41,18 @@ const programHelp = `Usage:
   tailshare share -- ABSOLUTE_PATH...             Windows GUI review, no auto-send
   tailshare whoami [--lan PRIVATE_IP] [--qr NEW.png]
   tailshare peers [--lan PRIVATE_IP]
+  tailshare rules create|list|remove|run ...
+  tailshare drive project --peers IDs [--ttl 1h] SNAPSHOT  (Windows preview)
+  tailshare drive mount --peers IDs [--ttl 1h] SNAPSHOT
+  tailshare nearby bluetooth | advertise | usb [PRIVATE_IPV4]
+  tailshare guest PRIVATE_IPV4 FILE
+  tailshare clip send|paste|open PEER | history
+  tailshare sync push --peer ID [--full] [--dry-run] DIR
+  tailshare sync inbox --peer ID --accept --max-bytes N [--output NEW_DIR]
+  tailshare drive serve --peers IDs [--ttl 1h] FILE
+  tailshare drive get --peers IDs [--basis OLD] SNAPSHOT NEW_PATH
+  tailshare drive cat --peers IDs [--offset N --length N] SNAPSHOT
+  tailshare outbox group|ungroup|add|list|run|retry|remove ...
   tailshare partials [--lan PRIVATE_IP] [--discard KEY | --clear]
   tailshare send --peer ID [options] text TEXT | link URL | file PATH...
   tailshare send --peer ID [options] text - | link - | file -
@@ -57,6 +69,9 @@ const programHelp = `Usage:
 Send, receive and probe require an existing verified pin. Flags precede the kind.
   --lan PRIVATE_IP     select an explicit LAN profile instead of Tailscale
   --timeout 30m        network transfer and offer deadline (Go duration)
+  --compress           enable block compression (both sides, default off)
+  --eco                cap at two streams, skip optional compression
+  --quic               try UDP over Tailscale, TCP fallback on timeout
   --prehash            compute SHA-256 before offering one file (send only)
   --progress           stream file progress as JSON lines on stderr (send/receive)
   --streams N          maximum parallel file streams, 1..32
@@ -72,6 +87,8 @@ The default result is one JSON record on stdout. Errors go to stderr.`
 var errUsage = errors.New("invalid arguments")
 
 type cliOptions struct {
+	quic, eco                           bool
+	compress, compressSet               bool
 	command, id, ip, kind, name, output string
 	values                              []string
 	streams                             int
@@ -84,6 +101,9 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 	o := cliOptions{command: command}
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
+	fs.BoolVar(&o.quic, "quic", false, "")
+	fs.BoolVar(&o.eco, "eco", false, "")
+	fs.BoolVar(&o.compress, "compress", false, "")
 	fs.StringVar(&o.id, "peer", "", "")
 	fs.StringVar(&o.ip, "lan", "", "")
 	fs.DurationVar(&o.timeout, "timeout", 30*time.Minute, "")
@@ -106,8 +126,12 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 	if err := fs.Parse(args); err != nil {
 		return o, errUsage
 	}
+	if o.quic && (!quicAvailable || o.ip != "") {
+		return o, errUsage
+	}
 	explicit := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	o.compressSet = explicit["compress"]
 	if o.id == "" || strings.TrimSpace(o.id) != o.id || o.timeout <= 0 || explicit["lan"] && o.ip == "" || explicit["streams"] && (o.streams < 1 || o.streams > tailshare.StreamLimit) {
 		return o, errUsage
 	}
@@ -259,6 +283,9 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 	if err != nil {
 		return err
 	}
+	if err := checkRuleBinding(ctx, n.profile, o.id, pin, tailshare.Fingerprint(cert)); err != nil {
+		return err
+	}
 	prefs, err := loadSettings(dir)
 	if err != nil {
 		return err
@@ -266,7 +293,10 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 	if o.streams == 0 {
 		o.streams = prefs.Streams
 	}
-	cfg := tailshare.Config{DisableFastFiles: o.prehash, Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: o.streams, MarkFile: markDownload,
+	if !o.compressSet {
+		o.compress = prefs.Compression
+	}
+	cfg := tailshare.Config{Compression: o.compress, LowPower: o.eco || prefs.Eco, DisableFastFiles: o.prehash, Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: o.streams, MarkFile: markDownload,
 		Event: func(tailshare.Event) {},
 		Pin: func(id string) string {
 			if id != o.id {
@@ -322,6 +352,10 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 		return o.receive(ctx, cfg, n, a, out, diag)
 	}
 	// Sending must neither bind the receive port nor clean up another instance's inbox.
+	if o.quic {
+		pool := enableQUIC(n, &cfg)
+		defer pool.Close()
+	}
 	e, err := tailshare.New(cfg)
 	if err != nil {
 		return err
@@ -524,6 +558,15 @@ func (o cliOptions) receive(parent context.Context, cfg tailshare.Config, n netw
 		return err
 	}
 	defer l.Close()
+	if o.quic {
+		dual, err := listenQUIC(l, cfg, o.id)
+		if err != nil {
+			e.Close()
+			return err
+		}
+		l = dual
+		defer dual.Close()
+	}
 	defer e.Close()
 	stopped := make(chan error, 1)
 	go func() { stopped <- e.Serve(l) }()
@@ -547,6 +590,10 @@ func (o cliOptions) receive(parent context.Context, cfg tailshare.Config, n netw
 				if accepted != "" || !o.allowed(ev) {
 					_ = e.Reject(ev.ID)
 					continue
+				}
+				if err := consumeRule(ctx); err != nil {
+					_ = e.Reject(ev.ID)
+					return err
 				}
 				if err := e.Accept(ev.ID); err != nil {
 					return err
@@ -573,6 +620,9 @@ func (o cliOptions) receive(parent context.Context, cfg tailshare.Config, n netw
 				return fmt.Errorf("received locally (path %q), delivery receipt not confirmed", ev.Path)
 			case <-parent.Done():
 				return parent.Err()
+			}
+			if o.quic {
+				drainQUIC(parent, l)
 			}
 			e.Close()
 			if o.output != "" {

@@ -129,7 +129,11 @@ func (n network) identify(ctx context.Context, c net.Conn) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	w, err := n.api.WhoIsProto(ctx, "tcp", remote.String())
+	proto := "tcp"
+	if c.RemoteAddr().Network() == "udp" {
+		proto = "udp"
+	}
+	w, err := n.api.WhoIsProto(ctx, proto, remote.String())
 	if err != nil {
 		return "", err
 	}

@@ -11,6 +11,8 @@ import (
 )
 
 type settings struct {
+	Compression bool              `json:"compression,omitempty"`
+	Eco         bool              `json:"eco,omitempty"`
 	AutoNetwork string            `json:"autoNetwork,omitempty"`
 	Quota       int64             `json:"quota"`
 	Rate        int64             `json:"rate"`

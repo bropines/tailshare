@@ -535,7 +535,24 @@ class AppTest(unittest.TestCase):
             self.w.quota.set_value(1 << 20)
             self.w.rate.set_value(1234)
             self.w.apply_limits()
-            self.pipe.post.assert_called_with("settings", quota=1 << 40, rate=1234 << 10)
+            self.pipe.post.assert_called_with("settings", quota=1 << 40, rate=1234 << 10, streams=0, eco=False, compression=False)
+
+    def test_streams_and_low_power(self):
+        w = self.w
+        w.event(dict(READY, streams=32, eco=True))
+        self.assertTrue(w.eco.get_active())
+        self.assertEqual(w.streams.get_value(), 32)
+        self.assertFalse(w.apply.get_sensitive())
+        with patch.object(w, "confirm", side_effect=lambda title, details, yes, fn: fn()):
+            w.eco.set_active(False)
+            self.assertTrue(w.apply.get_sensitive())
+            w.apply_limits()
+            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=32, eco=False, compression=False)
+            w.eco.set_active(True)
+            w.streams.set_value(0)
+            self.assertTrue(w.apply.get_sensitive())
+            w.apply_limits()
+            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=0, eco=True, compression=False)
 
     def test_clipboard_manual(self):
         # No real clipboard reads in the test. Only use an isolated fake sink.

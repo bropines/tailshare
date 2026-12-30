@@ -19,6 +19,10 @@ pub struct Setup {
     fp: String,
     limits: [String; 3],
     saved: [u64; 3],
+    eco: bool,
+    saved_eco: bool,
+    compression: bool,
+    saved_compression: bool,
 }
 
 fn qr_texture(ctx: &egui::Context, encoded: &str) -> Option<egui::TextureHandle> {
@@ -93,6 +97,10 @@ impl Setup {
                 self.fingerprint = field("fp").into();
                 self.ip = field("ip").into();
                 self.qr = qr_texture(ctx, field("qr"));
+                self.eco = event["eco"] == true;
+                self.saved_eco = self.eco;
+                self.compression = event["compression"] == true;
+                self.saved_compression = self.compression;
                 self.saved =
                     ["quota", "rate", "streams"].map(|k| event[k].as_u64().unwrap_or_default());
                 let units = self.units();
@@ -354,7 +362,9 @@ impl Setup {
         {
             return None;
         }
-        Some(json!({"cmd":"settings","quota":quota,"rate":rate,"streams":streams}))
+        Some(
+            json!({"cmd":"settings","quota":quota,"rate":rate,"streams":streams,"eco":self.eco,"compression":self.compression}),
+        )
     }
 
     pub fn network(&mut self, ui: &mut Ui) -> Option<Value> {
@@ -464,6 +474,12 @@ impl Setup {
                             ui.end_row();
                         }
                     });
+                ui.add_enabled_ui(!self.eco,|ui|{ui.checkbox(&mut self.compression,tr("Сжатие блоков на обоих устройствах","Block compression (enable on both devices)"));});
+                ui.checkbox(&mut self.eco, tr("Энергосбережение", "Eco mode"));
+                ui.colored_label(style::palette(ui.ctx()).muted, tr(
+                    "До двух потоков, без дополнительного сжатия.",
+                    "Up to two streams, with optional compression disabled.",
+                ));
                 let settings = self.settings();
                 if settings.is_none() {
                     ui.colored_label(
@@ -473,7 +489,7 @@ impl Setup {
                 }
                 let [quota, rate, streams] = self.saved;
                 let changed = settings.as_ref().is_some_and(|s| {
-                    s["quota"] != quota || s["rate"] != rate || s["streams"] != streams
+                    s["quota"] != quota || s["rate"] != rate || s["streams"] != streams || self.eco != self.saved_eco || self.compression != self.saved_compression
                 });
                 if ui
                     .add_enabled_ui(changed, |ui| style::primary(ui, tr("Сохранить лимиты","Save limits")))
@@ -577,12 +593,28 @@ mod tests {
     }
 
     #[test]
+    fn eco_roundtrip() {
+        let ctx = egui::Context::default();
+        let mut form = ready(&ctx);
+        assert!(!form.eco && !form.saved_eco);
+        form.eco = true;
+        let mut updated = form.settings().unwrap();
+        assert_eq!(updated["eco"], true);
+        updated["type"] = json!("ready");
+        updated["self"] = json!("self");
+        form.update(&ctx, &updated);
+        assert!(form.eco && form.saved_eco);
+        form.eco = false;
+        assert_eq!(form.settings().unwrap()["eco"], false);
+    }
+
+    #[test]
     fn settings_bounds_and_roundtrip() {
         let ctx = egui::Context::default();
         let mut form = ready(&ctx);
         assert_eq!(
             form.settings().unwrap(),
-            json!({"cmd":"settings","quota":8388609,"rate":65537,"streams":12})
+            json!({"cmd":"settings","quota":8388609,"rate":65537,"streams":12,"eco":false,"compression":false})
         );
         form.update(
             &ctx,
@@ -592,7 +624,7 @@ mod tests {
         form.limits = ["8388608", "1073741824", "32"].map(str::to_string);
         assert_eq!(
             form.settings().unwrap(),
-            json!({"cmd":"settings","quota":8u64<<40,"rate":1u64<<40,"streams":32})
+            json!({"cmd":"settings","quota":8u64<<40,"rate":1u64<<40,"streams":32,"eco":false,"compression":false})
         );
         for limits in [
             ["0", "0", "0"],

@@ -10,6 +10,8 @@
 
 </div>
 
+[Development preview · opt-in features and commands](docs/one.md)
+
 TailShare uses an existing Tailscale connection or a direct connection over your LAN. On Android, sharing is built into [TailSocks](https://github.com/bropines/tailsocks) and works in SOCKS-only mode with no TUN interface.
 
 <table>

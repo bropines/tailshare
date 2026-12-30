@@ -563,6 +563,13 @@ struct NetworkPane: View {
                 TextField(L("Upload, KiB/s", "Отправка, КиБ/с"), text: $model.rateKiB)
                 Text(L("All outgoing files share this limit. Enter 0 for unlimited uploads.", "Скорость общая для исходящих файлов. Укажите 0, чтобы снять ограничение."))
                     .font(.caption).foregroundStyle(.secondary)
+                Stepper(value: $model.streams, in: 0...32) {
+                    Text(L("Streams", "Потоки") + " · " + (model.streams == 0 ? L("Automatic", "Авто") : String(model.streams)))
+                }
+                Toggle(L("Block compression (enable on both devices)", "Сжатие блоков (включите на обоих устройствах)"), isOn: $model.compression).disabled(model.eco)
+                Toggle(L("Low power mode", "Режим энергосбережения"), isOn: $model.eco)
+                Text(L("Use up to two streams and disable compression.", "До двух потоков без сжатия."))
+                    .font(.caption).foregroundStyle(.secondary)
                 Button(L("Apply Limits…", "Применить лимиты…")) { model.applyLimits() }.buttonStyle(.borderedProminent)
             }.disabled(!model.connected)
         }.formStyle(.grouped)

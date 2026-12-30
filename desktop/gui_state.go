@@ -129,6 +129,8 @@ func startListedSession(ctx context.Context, api localAPI, ip string, listed map
 	cfg.MaxInboxBytes = s.prefs.Quota
 	cfg.BytesPerSecond = s.prefs.Rate
 	cfg.MaxStreams = s.prefs.Streams
+	cfg.LowPower = s.prefs.Eco
+	cfg.Compression = s.prefs.Compression
 	cfg.ReceiveDir = s.inbox
 	cfg.Pin = s.pins.get
 	cfg.Event = func(e tailshare.Event) {

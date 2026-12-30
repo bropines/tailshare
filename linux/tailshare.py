@@ -543,11 +543,21 @@ class Window(Adw.ApplicationWindow):
         self.quota.set_title(tr("Inbox, MiB"))
         self.rate = Adw.SpinRow.new_with_range(0, 1 << 30, 64)
         self.rate.set_title(tr("Upload, KiB/s"))
+        self.streams = Adw.SpinRow.new_with_range(0, 32, 1)
+        self.streams.set_title(tr("Streams (0 = automatic)"))
+        self.compression = Adw.SwitchRow(title=tr("Block compression (enable on both devices)"))
+        self.eco = Adw.SwitchRow(title=tr("Low power mode"),
+                                 subtitle=tr("Use up to two streams and disable compression."))
         limits.add(self.quota)
         limits.add(self.rate)
+        limits.add(self.streams)
+        limits.add(self.compression)
+        self.compression.connect("notify::active", self.update_limits)
+        limits.add(self.eco)
         self.apply = button(self.apply_limits, label=tr("Apply…"), style="suggested-action")
         limits.set_header_suffix(self.apply)
-        for spin in (self.quota, self.rate):
+        self.eco.connect("notify::active", self.update_limits)
+        for spin in (self.quota, self.rate, self.streams):
             spin.connect("notify::value", self.update_limits)
         page.append(limits)
         self.limits = limits
@@ -578,6 +588,7 @@ class Window(Adw.ApplicationWindow):
         self.toast(tr("Language changes apply next time you open TailShare."))
 
     def update_limits(self, *_):
+        self.compression.set_sensitive(not self.eco.get_active())
         rate = int(self.rate.get_value())
         valid = rate == 0 or rate >= 64
         if valid:
@@ -586,7 +597,10 @@ class Window(Adw.ApplicationWindow):
             self.rate.add_css_class("error")
         self.apply.set_tooltip_text(None if valid else tr("At least 64 KiB/s or 0 for unlimited speed"))
         dirty = self.session and (int(self.quota.get_value()) != self.session.get("quota", 8 << 30) >> 20
-                                  or rate != self.session.get("rate", 0) >> 10)
+                                  or rate != self.session.get("rate", 0) >> 10
+                                  or int(self.streams.get_value()) != self.session.get("streams", 0)
+                                  or self.compression.get_active() != self.session.get("compression", False)
+                                  or self.eco.get_active() != self.session.get("eco", False))
         self.apply.set_sensitive(bool(dirty and valid))
 
     def update_network(self):
@@ -611,10 +625,12 @@ class Window(Adw.ApplicationWindow):
         if 0 < rate < 64:
             self.toast(tr("Minimum speed is 64 KiB/s"))
             return
+        streams, eco = int(self.streams.get_value()), self.eco.get_active()
         self.confirm(tr("Change limits?"),
                      tr("Applying these settings reconnects TailShare. Active transfers will stop, "
                         "and your draft and session history will be cleared."),
-                     tr("Apply"), lambda: self.post("settings", quota=quota << 20, rate=rate << 10))
+                     tr("Apply"), lambda: self.post("settings", quota=quota << 20, rate=rate << 10,
+                                                    streams=streams, eco=eco, compression=self.compression.get_active()))
 
     def close_bridge(self, *_):
         self.stop_timer()
@@ -1272,6 +1288,9 @@ class Window(Adw.ApplicationWindow):
             self.limits.set_sensitive(True)
             self.quota.set_value(e.get("quota", 8 << 30) >> 20)
             self.rate.set_value(e.get("rate", 0) >> 10)
+            self.streams.set_value(e.get("streams", 0))
+            self.compression.set_active(e.get("compression", False))
+            self.eco.set_active(e.get("eco", False))
             self.update_network()
             self.update_limits()
             self.identity.set_sensitive(True)

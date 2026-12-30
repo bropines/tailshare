@@ -30,13 +30,16 @@ struct Message: Decodable {
     var peers: [Peer]?
     var id, peer, kind, value, name, fp, ip, qr, message, messageEn: String?
     var total, done, count, speed, eta, quota, rate: Int64?
+    var streams: Int?
+    var eco: Bool?
+    var compression: Bool?
     var outgoing: Bool?
     var node: String?
     var request: UUID?
 
     enum CodingKeys: String, CodingKey {
         case items, type, ips, auto, route, peers, id, peer, kind, value, name, fp, ip, qr, message, messageEn, total, done, outgoing, count, speed, eta, quota, rate
-        case request
+        case request, streams, eco, compression
         case node = "self"
     }
 
@@ -144,6 +147,9 @@ struct Command: Encodable {
     var paths: [String]?
     var parts: [DraftPart]?
     var quota, rate: Int64?
+    var streams: Int?
+    var eco: Bool?
+    var compression: Bool?
     var outgoing: Bool?
     init(_ cmd: String, id: String? = nil, fp: String? = nil, ip: String? = nil, value: String? = nil,
          paths: [String]? = nil, parts: [DraftPart]? = nil, quota: Int64? = nil, rate: Int64? = nil, outgoing: Bool? = nil, accepted: Bool? = nil) {
@@ -184,10 +190,14 @@ func linkURL(_ value: String) -> URL? {
     return parts.url
 }
 
-func limits(quotaMiB: String, rateKiB: String) -> Command? {
-    guard let quota = Int64(quotaMiB), (1...(8 << 20)).contains(quota),
+func limits(quotaMiB: String, rateKiB: String, streams: Int, eco: Bool, compression: Bool = false) -> Command? {
+    guard (0...32).contains(streams), let quota = Int64(quotaMiB), (1...(8 << 20)).contains(quota),
           let rate = Int64(rateKiB), rate == 0 || (64...(1 << 30)).contains(rate) else { return nil }
-    return Command("settings", quota: quota << 20, rate: rate << 10)
+    var command = Command("settings", quota: quota << 20, rate: rate << 10)
+    command.streams = streams
+    command.eco = eco
+    command.compression = compression
+    return command
 }
 
 // This hint is for display only. Never infer launch permissions from a file name.

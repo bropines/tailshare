@@ -42,6 +42,8 @@ var hostValidate func([]string) error
 
 type uiCommand struct {
 	Streams                *int
+	Eco                    *bool
+	Compression            *bool
 	Accepted               bool
 	Request                string
 	Cmd, IP, ID, FP, Value string
@@ -258,7 +260,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			closeSession()
 			return err
 		}
-		write(uiMsg{"type": "ready", "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
+		write(uiMsg{"type": "ready", "compression": s.prefs.Compression, "eco": s.prefs.Eco, "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
 		report(partials(false))
 		return peers()
 	}
@@ -333,6 +335,12 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		case "settings":
 			prefs := s.prefs
 			prefs.Quota, prefs.Rate = c.Quota, c.Rate
+			if c.Compression != nil {
+				prefs.Compression = *c.Compression
+			}
+			if c.Eco != nil {
+				prefs.Eco = *c.Eco
+			}
 			if c.Streams != nil {
 				prefs.Streams = *c.Streams
 			}
@@ -709,5 +717,5 @@ func eventMessage(e tailshare.Event) uiMsg {
 	if e.URL != "" {
 		value = e.URL
 	}
-	return uiMsg{"type": e.Type, "id": e.ID, "peer": e.PeerID, "name": e.Name, "kind": e.Kind, "value": value, "total": e.Total, "done": e.Done, "outgoing": e.Outgoing, "speed": e.BytesPerSecond, "eta": e.ETASeconds, "count": e.Count}
+	return uiMsg{"type": e.Type, "id": e.ID, "peer": e.PeerID, "name": e.Name, "kind": e.Kind, "value": value, "total": e.Total, "done": e.Done, "outgoing": e.Outgoing, "payload": e.PayloadBytes, "reused": e.ReusedBytes, "window": e.Window, "retries": e.Retries, "speed": e.BytesPerSecond, "eta": e.ETASeconds, "count": e.Count}
 }

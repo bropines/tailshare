@@ -225,9 +225,20 @@ precondition(jobs.results.first?.error == "Доставка не подтвер�
 let files = try Command("files", id: "n1", paths: ["file a", "file b"]).line()
 let batch = try JSONSerialization.jsonObject(with: files) as! [String: Any]
 precondition((batch["paths"] as? [String]) == ["file a", "file b"])
-precondition(limits(quotaMiB: "1048576", rateKiB: "0")?.quota == 1 << 40)
-precondition(limits(quotaMiB: "0", rateKiB: "0") == nil)
-precondition(limits(quotaMiB: "1", rateKiB: "63") == nil)
+precondition(limits(quotaMiB: "1048576", rateKiB: "0", streams: 0, eco: false)?.quota == 1 << 40)
+precondition(limits(quotaMiB: "0", rateKiB: "0", streams: 0, eco: false) == nil)
+precondition(limits(quotaMiB: "1", rateKiB: "63", streams: 0, eco: false) == nil)
+precondition(ready.streams == nil && ready.eco == nil)
+let configured = decode(#"{"type":"ready","streams":32,"eco":true}"#)
+precondition(configured.streams == 32 && configured.eco == true)
+for n in [-1, 33] {
+    precondition(limits(quotaMiB: "1", rateKiB: "0", streams: n, eco: false) == nil)
+}
+for (n, enabled) in [(0, false), (32, true)] {
+    let settings = limits(quotaMiB: "1", rateKiB: "0", streams: n, eco: enabled)!
+    let payload = try JSONSerialization.jsonObject(with: settings.line()) as! [String: Any]
+    precondition(payload["streams"] as? Int == n && payload["eco"] as? Bool == enabled)
+}
 for prefix in ["https", "http", "steam", "zoommtg", "spotify", "tg", "discord"] {
     precondition(linkURL(prefix + "://example.org/a?b=c") != nil)
 }

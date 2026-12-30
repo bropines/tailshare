@@ -24,3 +24,9 @@ Stop transfers and exit the app before removing data. Save wanted files first. U
 
 
 В режиме «Авто» устройства в выбранной подсети могут узнать имя компьютера и публичный отпечаток профиля TailShare. В Windows сохраняется идентификатор подтверждённой сети. Для удаления этого разрешения выберите Tailscale. Прямые соединения LAN используют mTLS и идут вне сетевых правил Tailscale.
+
+## Optional features in development
+
+[Feature controls](docs/one.md) are explicit. Outbox stores absolute paths and digests, group membership and pairing metadata in the profile, and stages one temporary file per attempt. Sync stores hashed path names, sizes and timestamps. Rules store identities, limits and expiry. Treat the whole profile as private. Guest QR authorizes one browser download. BLE advertising makes the service visible nearby. Drive snapshot IDs can reveal identical content. The local player URL grants access until expiry. Windows can retain hydrated data past session termination. No clipboard monitor is installed.
+
+[Дополнительные функции](docs/one.md) включаются отдельно. В профиле сохраняются пути и хеши отложенных файлов, группы, правила приёма и сведения о синхронизации. Во время отправки из очереди создаётся временная копия. BLE-объявление видно окружающим. Гостевой QR разрешает одно скачивание. Берегите ссылку для плеера и идентификатор снимка. Загруженные Windows данные Drive могут остаться на диске после завершения сеанса.
