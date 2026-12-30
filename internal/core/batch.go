@@ -101,7 +101,7 @@ func validateBatch(list []entry, limit int64) (int64, error) {
 type source struct {
 	probe, sparse, codec bool
 	inline, inlineHash   string
-	batchHash            string // complete one-block digest for opt-in prepared batches
+	batchHash            string // complete one-block digest for prepared batches
 	buffer               []byte // one immutable block, only for deferred-digest files
 	item                 Item
 	info                 os.FileInfo

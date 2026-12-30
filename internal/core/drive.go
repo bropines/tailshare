@@ -164,11 +164,6 @@ func (e *Engine) serveDrive(c net.Conn, peer, pin, path string) {
 	}
 	ctx, cancel := context.WithTimeout(e.ctx, 5*time.Minute)
 	defer cancel()
-	release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, false)
-	if err != nil {
-		return
-	}
-	defer release()
 	var data []byte
 	var publication *catalog
 	if d == nil || id != d.id || d.acl[peer] != pin {
@@ -186,6 +181,9 @@ func (e *Engine) serveDrive(c net.Conn, peer, pin, path string) {
 	} else if !e.driveAllowed(peer, pin, "drive-publish", "", true) || !e.driveAllowed(peer, pin, "drive", id, true) {
 		return
 	}
+	// Match Fast Send lock order: reserve memory before an upload
+	// slot so pressure delays the request without starving the writer.
+	var part *extent
 	if d != nil {
 		if d.total > e.cfg.MaxFileSize {
 			return
@@ -196,12 +194,39 @@ func (e *Engine) serveDrive(c net.Conn, peer, pin, path string) {
 			if err != nil || i < 0 || i >= len(d.parts) {
 				return
 			}
-			p := d.parts[i]
-			data = make([]byte, p.size)
-			if _, err = d.file.ReadAt(data, p.start); err != nil || sha256.Sum256(data) != p.hash {
-				return
+			part = &d.parts[i]
+			if r := e.cfg.Resources; r != nil {
+				data, err = r.buffer(ctx, e.ctx, int64(part.size), false)
+				if err != nil {
+					return
+				}
+				defer r.put(data)
 			}
 		}
+	}
+	release, err := e.uploads.acquire(ctx, e.cfg.MaxStreams, false)
+	if err != nil {
+		return
+	}
+	defer release()
+	if r := e.cfg.Resources; r != nil {
+		if err := r.acquireUpload(ctx, e.ctx, false); err != nil {
+			return
+		}
+		defer r.releaseUpload()
+	}
+	if ctx.Err() != nil || e.cfg.Pin(peer) != pin {
+		return
+	}
+	if part != nil {
+		if e.cfg.Resources == nil {
+			data = make([]byte, part.size)
+		}
+		if _, err = d.file.ReadAt(data, part.start); err != nil || sha256.Sum256(data) != part.hash {
+			return
+		}
+	}
+	if d != nil {
 		if _, err := d.file.Stat(); err != nil {
 			return
 		}

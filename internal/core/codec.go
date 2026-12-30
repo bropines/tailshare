@@ -15,7 +15,24 @@ type zeroReader struct{}
 
 func (zeroReader) Read(b []byte) (int, error) { clear(b); return len(b), nil }
 
+// Only cache the five negotiated block sizes. Arbitrary tails never
+// increase the number of entries.
+var zeroSums [5]struct {
+	once sync.Once
+	sum  string
+}
+
 func zeroDigest(n int64) string {
+	for i := range zeroSums {
+		if n == chunkSize>>i {
+			slot := &zeroSums[i]
+			slot.once.Do(func() { slot.sum = hashZeros(n) })
+			return slot.sum
+		}
+	}
+	return hashZeros(n)
+}
+func hashZeros(n int64) string {
 	h := sha256.New()
 	_, _ = io.CopyN(h, zeroReader{}, n)
 	return hex.EncodeToString(h.Sum(nil))

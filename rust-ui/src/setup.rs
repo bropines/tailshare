@@ -251,16 +251,21 @@ impl Setup {
                     .button(tr("Открыть QR из файла", "Open QR code from file"))
                     .clicked()
                 {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter(tr("QR-код", "QR code"), &["png", "jpg", "jpeg"])
-                        .pick_file()
-                    {
-                        self.id.clear();
-                        self.fp.clear();
-                        if let Some(path) = path.to_str() {
-                            cmd = Some(json!({"cmd":"decode-image","value":path}));
-                        }
-                    }
+                    crate::picker::open(
+                        ui.ctx(),
+                        || {
+                            rfd::FileDialog::new()
+                                .add_filter(tr("QR-код", "QR code"), &["png", "jpg", "jpeg"])
+                                .pick_file()
+                        },
+                        |app, path| {
+                            app.setup.id.clear();
+                            app.setup.fp.clear();
+                            if let Some(path) = path.to_str() {
+                                app.configure(json!({"cmd":"decode-image","value":path}));
+                            }
+                        },
+                    );
                 }
             });
             ui.colored_label(

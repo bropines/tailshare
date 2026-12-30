@@ -32,10 +32,22 @@ func (e *Engine) startDigest(ctx context.Context, src source, offset int64) (*fi
 	return d, nil
 }
 
-var blockBuffers = sync.Pool{New: func() any { return new([chunkSize]byte) }}
+// Exact size classes avoid retaining a 4 MiB allocation per small lane.
+var blockBuffers [5]sync.Pool
 
-func (d *fileDigest) read(ctx context.Context, e *Engine, b block) (source, func(), error) {
-	return d.readMeasured(ctx, e, b, &blockTiming{})
+func pooledBlock(n int64) (*[]byte, *sync.Pool) {
+	for i := range blockBuffers {
+		if n == chunkSize>>i {
+			p := &blockBuffers[i]
+			if b, ok := p.Get().(*[]byte); ok {
+				return b, p
+			}
+			b := make([]byte, n)
+			return &b, p
+		}
+	}
+	b := make([]byte, n)
+	return &b, nil
 }
 
 func (d *fileDigest) readMeasured(ctx context.Context, e *Engine, b block, t *blockTiming) (source, func(), error) {
@@ -57,7 +69,8 @@ func (d *fileDigest) readMeasured(ctx context.Context, e *Engine, b block, t *bl
 	if err != nil {
 		return source{}, nil, err
 	}
-	var buf *[chunkSize]byte
+	var pool *sync.Pool
+	var buf *[]byte
 	r := e.cfg.Resources
 	if r != nil {
 		src.buffer, err = r.buffer(ctx, e.ctx, b.n, small)
@@ -66,11 +79,9 @@ func (d *fileDigest) readMeasured(ctx context.Context, e *Engine, b block, t *bl
 			return source{}, nil, err
 		}
 
-	} else if b.n == chunkSize {
-		buf = blockBuffers.Get().(*[chunkSize]byte)
-		src.buffer = buf[:]
 	} else {
-		src.buffer = make([]byte, b.n)
+		buf, pool = pooledBlock(b.n)
+		src.buffer = *buf
 	}
 	free := func() {
 		if r != nil {
@@ -78,8 +89,8 @@ func (d *fileDigest) readMeasured(ctx context.Context, e *Engine, b block, t *bl
 		} else {
 			clear(src.buffer)
 		}
-		if buf != nil {
-			blockBuffers.Put(buf)
+		if pool != nil {
+			pool.Put(buf)
 		}
 		release()
 	}
@@ -104,8 +115,6 @@ func (d *fileDigest) readMeasured(ctx context.Context, e *Engine, b block, t *bl
 	d.whole.Write(src.buffer)
 	if b.n == src.info.Size() {
 		src.inlineHash = d.sum()
-	} else {
-		src.inlineHash = digest(src.buffer)
 	}
 	t.hash += time.Since(start)
 	return src, free, nil

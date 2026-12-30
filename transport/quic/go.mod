@@ -1,6 +1,6 @@
 module github.com/bropines/tailshare/transport/quic
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/bropines/tailshare v0.3.7

@@ -2,6 +2,7 @@
 package io.github.bropines.tailshare
 
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
@@ -63,6 +64,17 @@ internal suspend fun copyLimited(
 
 // Input is a stream instead of a regular FD. Poll in short intervals so a
 // stalled document provider cannot indefinitely block a paused transfer.
+private inline fun retryInterrupted(context: kotlin.coroutines.CoroutineContext, action: () -> Int): Int {
+    while (true) {
+        context.ensureActive()
+        try {
+            return action()
+        } catch (e: ErrnoException) {
+            if (e.errno != OsConstants.EINTR) throw e
+        }
+    }
+}
+
 private suspend fun copyPipe(source: FileDescriptor, dest: FileDescriptor, limit: Long): String {
     val p =
         StructPollfd().apply {
@@ -74,17 +86,17 @@ private suspend fun copyPipe(source: FileDescriptor, dest: FileDescriptor, limit
     return copyLimited(
         limit,
         { buffer ->
-            while (Os.poll(arrayOf(p), 250) == 0) {
+            while (retryInterrupted(job) { Os.poll(arrayOf(p), 250) } == 0) {
                 job.ensureActive()
                 if (++idle >= 120) throw IOException("Document provider timed out")
             }
             idle = 0
-            Os.read(source, buffer, 0, buffer.size).takeUnless { it == 0 } ?: -1
+            retryInterrupted(job) { Os.read(source, buffer, 0, buffer.size) }.takeUnless { it == 0 } ?: -1
         },
         { buffer, count ->
             var offset = 0
             while (offset < count) {
-                val n = Os.write(dest, buffer, offset, count - offset)
+                val n = retryInterrupted(job) { Os.write(dest, buffer, offset, count - offset) }
                 if (n <= 0) throw IOException("Temporary write failed")
                 offset += n
             }

@@ -126,3 +126,22 @@ func TestNoFallbackOnWrappedPolicyError(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsiveEOF(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	s, err := New("peer", false, Path{Name: "lan", Dial: func(context.Context, string) (net.Conn, error) { return a, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.Dial(context.Background(), "peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { b.Write([]byte("ok")); b.Close() }()
+	data, err := io.ReadAll(c)
+	c.Close()
+	if st := s.Stats()[0]; err != nil || string(data) != "ok" || st.Failures != 0 || !st.BackoffUntil.IsZero() {
+		t.Fatal(st, err)
+	}
+}

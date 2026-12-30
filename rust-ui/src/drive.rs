@@ -78,14 +78,39 @@ impl Drive {
         if self.listing.as_ref().is_some_and(|l| stale(&l.source)) {
             self.listing = None;
         }
+        for session in [&mut self.mount, &mut self.share].into_iter().flatten() {
+            if stale(session) {
+                session["stale"] = json!(true);
+                session["value"] = Value::Null;
+            }
+        }
         // Keep the request busy until it finishes, but discard stale remote data.
         if let Some(cmd) = self.pending.as_mut().filter(|cmd| stale(cmd)) {
             cmd["stale"] = json!(true);
         }
     }
+    fn cleanup(&self) -> impl Iterator<Item = &'static str> + '_ {
+        [(&self.mount, "drive-unmount"), (&self.share, "drive-stop")]
+            .into_iter()
+            .filter_map(|(state, cmd)| {
+                let active = state.as_ref()?;
+                (yes(active, "stale") && !yes(active, "stopping")).then_some(cmd)
+            })
+    }
     fn sent(&mut self, cmd: Value) {
         match s(&cmd, "cmd") {
-            "drive-cancel" | "drive-stop" | "drive-unmount" => return,
+            "drive-cancel" => return,
+            "drive-stop" | "drive-unmount" => {
+                let session = if cmd["cmd"] == "drive-stop" {
+                    &mut self.share
+                } else {
+                    &mut self.mount
+                };
+                if let Some(active) = session {
+                    active["stopping"] = json!(true);
+                }
+                return;
+            }
             "drive-list" | "drive-pins" => self.listing = None,
             "drive-preview" | "drive-thumbnail" => {
                 if let Some(l) = &mut self.listing {
@@ -145,24 +170,31 @@ impl Drive {
             ));
             return;
         }
-        let Some(cmd) = self.pending.take() else {
+        let Some(mut cmd) = self.pending.take() else {
             return;
         };
         if action != "cancel" && s(&cmd, "cmd").strip_prefix("drive-") != Some(&action) {
             self.pending = Some(cmd);
             return;
         }
-        if action == "mount" {
-            let mut mount = cmd;
-            if !yes(&mount, "stale") && mount["id"] == v["peer"] {
-                mount["value"] = v["value"].take();
+        if action == "mount" || action == "share" {
+            // Keep a tombstone until the helper confirms shutdown. A late
+            // mount or share must never expose an unverified path.
+            if yes(&cmd, "stale") || !cmd["id"].is_string() || cmd["id"] != v["peer"] {
+                cmd["stale"] = json!(true);
+                cmd["value"] = Value::Null;
+            } else if action == "mount" {
+                cmd["value"] = v["value"].take();
             }
-            self.mount = Some(mount);
+            if action == "mount" {
+                self.mount = Some(cmd);
+            } else {
+                self.share = Some(cmd);
+            }
             return;
         }
-        if action != "share"
-            && (yes(&cmd, "stale")
-                || (!s(&v, "peer").is_empty() && cmd["id"].is_string() && v["peer"] != cmd["id"]))
+        if yes(&cmd, "stale")
+            || (!s(&v, "peer").is_empty() && cmd["id"].is_string() && v["peer"] != cmd["id"])
         {
             self.failed = true;
             self.status = Some(Status::new(
@@ -206,10 +238,6 @@ impl Drive {
                 }
                 return;
             }
-            "share" => {
-                self.share = Some(cmd);
-                return;
-            }
             "get" => {
                 let path = cmd["paths"][0].as_str().unwrap_or(value);
                 Status::new(format!("Сохранено · {path}"), format!("Saved · {path}"))
@@ -228,6 +256,13 @@ impl Drive {
 }
 
 impl App {
+    pub(super) fn stop_stale_drive(&mut self) {
+        let actions: Vec<_> = self.drive.cleanup().collect();
+        for action in actions {
+            self.drive_send(json!({"cmd":action}));
+        }
+    }
+
     pub fn drive_send(&mut self, cmd: Value) {
         if !self.drive.enabled
             || (cmd["id"].is_string() && !self.peers.iter().any(|p| matches_peer(&cmd, p)))
@@ -339,7 +374,7 @@ impl App {
                                 .button(tr("Поделиться папкой…", "Share folder…"))
                                 .clicked()
                         {
-                            self.ask_share(p);
+                            self.ask_share(ui.ctx(), p);
                         }
                     }
                     if ui
@@ -448,10 +483,25 @@ impl App {
     }
 
     #[cfg(windows)]
-    fn ask_share(&mut self, p: &Value) {
-        let Some(path) = rfd::FileDialog::new().pick_folder() else {
-            return;
-        };
+    fn ask_share(&mut self, ctx: &Context, p: &Value) {
+        let peer = p.clone();
+        picker::open(
+            ctx,
+            || rfd::FileDialog::new().pick_folder(),
+            move |app, path| {
+                if app.drive.enabled
+                    && app.drive.pending.is_none()
+                    && app.drive.share.is_none()
+                    && app.peer().is_some_and(|p| matches_peer(&peer, p))
+                {
+                    app.confirm_share(&peer, path);
+                }
+            },
+        );
+    }
+
+    #[cfg(windows)]
+    fn confirm_share(&mut self, p: &Value, path: PathBuf) {
         if !quickdrop::local_path(&path) || path.to_str().is_none() {
             self.warn(Status::new(
                 "Выберите локальную папку без ссылок",
@@ -467,29 +517,21 @@ impl App {
             s(p,"name"),s(p,"id"),s(p,"fp"),path.display()),cmd,false);
     }
     #[cfg(not(windows))]
-    fn ask_share(&mut self, _: &Value) {}
+    fn ask_share(&mut self, _: &Context, _: &Value) {}
 }
 
 #[cfg(windows)]
 fn open_folder(path: &str) -> bool {
-    use std::path::{Component, Path, Prefix};
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    let dir = Path::new(path);
-    let mut parts = dir.components();
-    if !matches!(parts.next(),Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
-        || parts.next() != Some(Component::RootDir)
-        || dir.file_name().is_none()
-        || parts.any(|part| !matches!(part, Component::Normal(_)))
-        || path.contains('\0')
-        || !dir.is_dir()
-    {
+    let dir = std::path::Path::new(path);
+    if path.contains('\0') || !quickdrop::local_path(dir) || !dir.is_dir() {
         return false;
     }
     let wide: Vec<_> = path.encode_utf16().chain([0]).collect();
     unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
-            windows_sys::w!("open"),
+            windows_sys::w!("explore"),
             wide.as_ptr(),
             std::ptr::null(),
             std::ptr::null(),
@@ -606,19 +648,33 @@ impl Listing {
                 if primary(ui, tr("Сохранить как…", "Save as…")).clicked() {
                     // A remote name must never supply a directory, drive or alternate stream.
                     let leaf = s(item, "name").rsplit(['/', '\\']).next().unwrap_or("");
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title(tr("Сохранить в новый файл", "Save to a new file"));
-                    if !leaf.contains([':', '\0']) && !matches!(leaf, "" | "." | "..") {
-                        dialog = dialog.set_file_name(leaf);
-                    }
-                    if let Some(path) = dialog
-                        .save_file()
-                        .filter(|p| p.is_absolute() && p.to_str().is_some())
-                    {
-                        let mut get = self.request("drive-get", item);
-                        get["paths"] = json!([path]);
-                        cmd = Some(get);
-                    }
+                    let leaf = leaf.to_owned();
+                    let mut get = self.request("drive-get", item);
+                    picker::open(
+                        ui.ctx(),
+                        move || {
+                            let mut dialog = rfd::FileDialog::new()
+                                .set_title(tr("Сохранить в новый файл", "Save to a new file"));
+                            if !leaf.contains([':', '\0'])
+                                && !matches!(leaf.as_str(), "" | "." | "..")
+                            {
+                                dialog = dialog.set_file_name(leaf);
+                            }
+                            dialog
+                                .save_file()
+                                .filter(|p| p.is_absolute() && p.to_str().is_some())
+                        },
+                        move |app, path| {
+                            let Some(l) = &app.drive.listing else { return };
+                            let Some(item) = l.selected.and_then(|i| l.items.get(i)) else {
+                                return;
+                            };
+                            if app.drive.pending.is_none() && l.request("drive-get", item) == get {
+                                get["paths"] = json!([path]);
+                                app.drive_send(get);
+                            }
+                        },
+                    );
                 }
                 if ui.button(tr("Просмотр текста", "Text preview")).clicked() {
                     cmd = Some(self.request("drive-preview", item));
@@ -766,6 +822,37 @@ mod tests {
         d.sent(cmd);
         d.event(&ctx, json!({"action":"remove"}));
         assert!(d.listing.is_none());
+    }
+
+    #[test]
+    fn stale_drive_stops_and_never_reveals_paths() {
+        for (kind, stop) in [("mount", "drive-unmount"), ("share", "drive-stop")] {
+            for mode in ["active", "pending", "wrong"] {
+                let mut d = Drive::default();
+                let mut cmd = remote(&format!("drive-{kind}"), &list());
+                cmd["value"] = json!("secret");
+                d.sent(cmd);
+                if mode == "pending" {
+                    d.validate(&[]);
+                }
+                let id = if mode == "wrong" { "unknown" } else { "phone" };
+                d.event(
+                    &Context::default(),
+                    json!({"action":kind,"peer":id,"value":"secret"}),
+                );
+                if mode == "active" {
+                    assert!(d.cleanup().next().is_none());
+                    d.validate(&[json!({"id":"phone","trusted":true,"fp":"new"})]);
+                }
+                assert_eq!(d.cleanup().collect::<Vec<_>>(), [stop]);
+                let state = d.share.as_ref().or(d.mount.as_ref()).unwrap();
+                assert!(s(state, "value").is_empty());
+                d.sent(json!({"cmd":stop}));
+                assert!(d.cleanup().next().is_none());
+                d.event(&Context::default(), json!({"action":&stop[6..]}));
+                assert!(d.idle());
+            }
+        }
     }
 
     #[test]

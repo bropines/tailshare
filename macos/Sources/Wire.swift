@@ -428,10 +428,17 @@ final class PipeClient {
         reads.async {
             defer { handle(nil) }
             var buffer = Data()
+            // Read one pipe fragment. Foundation's read(upToCount:) may
+            // wait for the full count on Linux. availableData can raise
+            // an Objective-C exception on a failed read.
+            var chunk = [UInt8](repeating: 0, count: 65536)
             while true {
-                let part = stream.availableData
-                if part.isEmpty { return }
-                buffer.append(part)
+                let count = chunk.withUnsafeMutableBytes { bytes in
+                    read(stream.fileDescriptor, bytes.baseAddress!, bytes.count)
+                }
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { return }
+                buffer.append(contentsOf: chunk.prefix(count))
                 while let end = buffer.firstIndex(of: 10) {
                     let line = buffer[..<end]
                     guard line.count <= 4_194_304, let message = try? JSONDecoder().decode(Message.self, from: line) else { return }

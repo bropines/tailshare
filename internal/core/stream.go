@@ -142,7 +142,7 @@ func (e *Engine) receiveStream(peer, id string, r io.Reader, n int64, c net.Conn
 	defer stop()
 	defer interrupt()
 	h := sha256.New()
-	raw := idleReader{r, c}
+	raw := &idleReader{r: r, c: c}
 	data := &io.LimitedReader{R: io.TeeReader(&streamReader{ctx: ctx, e: e, src: raw, pin: o.pin, ev: o.event("progress")}, h), N: o.meta.Total}
 	err := e.cfg.ConsumeStream(ctx, o.event("stream"), data)
 	if err == nil && data.N == 0 {

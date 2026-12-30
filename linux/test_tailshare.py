@@ -124,6 +124,12 @@ class AppTest(unittest.TestCase):
         for field, widget in t.inputs:
             if field["key"] != "limit":
                 widget.set_text(options[field["key"]])
+        for i, bad in [(0,"https://relay.example/private"), (0,"https://user@relay.example"),
+                       (3,"bad-id"), (4,"f"*63), (6,"../name")]:
+            field, widget = t.inputs[i]
+            widget.set_text(bad)
+            self.assertIsNone(t.request())
+            widget.set_text(options[field["key"]])
         self.pipe.post.reset_mock()
         with patch.object(self.w, "confirm") as ask:
             t.run.emit("clicked")
@@ -225,7 +231,7 @@ class AppTest(unittest.TestCase):
             if ending == "switch":
                 self.w.event(READY)
             else:
-                self.w.event(dict(type="tool", id="guest", action=ending, value=""))
+                self.w.event(dict(type="tool", id="guest", action=ending, value="https://guest/#secret"))
             self.assertFalse(t.guest_qr.get_visible())
             self.assertIsNone(t.guest_qr.get_paintable())
             self.assertFalse(buf.get_char_count())
@@ -336,6 +342,26 @@ class AppTest(unittest.TestCase):
             self.w.event(dict(type="drive", action="mount", peer="nOne", value="http://127.0.0.1:80@other/key/"))
             self.pipe.post.assert_called_with("drive-unmount")
             self.assertEqual(d.url, "")
+
+    def test_drive_session_revocation(self):
+        d = self.enable_drive()
+        d.request("mount", **d.peer())
+        self.w.event(dict(type="drive", action="mount", peer="nOne", value="http://127.0.0.1:4433/secret/"))
+        d.reveal.set_active(True)
+        self.w.set_peers([dict(PEERS["peers"][0], fp="2"*64)])
+        self.pipe.post.assert_called_with("drive-unmount")
+        self.assertEqual(d.address.get_text(), "")
+        self.w.event(dict(type="drive", action="unmount"))
+        d.request("share", **d.peer(), value="/tmp/folder")
+        self.w.set_peers([])
+        self.w.event(dict(type="drive", action="share", peer="nOne"))
+        self.pipe.post.assert_called_with("drive-stop")
+        self.assertFalse(d.sharing.get_visible())
+
+    def test_malformed_events(self):
+        for event in ([], {}, {"type":"ready"}, {"type":"pair"}, {"type":"interfaces"},
+                      {"type":"drive"}, {"type":"peers","peers":[{}]}, {"type":"progress"}):
+            self.w.event(event)
 
     def test_drive_preview_and_cancel_preparation(self):
         d = self.enable_drive()
@@ -912,6 +938,16 @@ class AppTest(unittest.TestCase):
 
 
 class BridgeTest(unittest.TestCase):
+    def test_invalid_frame(self):
+        import io
+        for line in (b"[]\n", b'{"ok":1}', b"x" * (Bridge.MAX_FRAME + 2)):
+            pipe = Bridge.__new__(Bridge)
+            pipe.closed = False
+            pipe.proc = Mock(stdout=io.BytesIO(line))
+            with patch("tailshare.GLib.idle_add") as callback:
+                pipe.read()
+                callback.assert_called_once_with(pipe.dispatch, {"type": "closed"})
+
     def test_stdio(self):
         events = []
         with tempfile.TemporaryDirectory() as root:

@@ -49,7 +49,8 @@ type Config struct {
 	// without new events. LowPower always uses at most one worker.
 	BatchHashWorkers int
 	// ParallelSync overlaps the file flush with the mandatory full SHA-256
-	// reread after the final block of a large single file. Ignored in eco mode.
+	// reread of a large single file. Batches can verify two files at a time
+	// when MarkFile is nil. Ignored in eco mode.
 	ParallelSync bool
 	// DisableFastFiles forces the legacy pre-hash offer for outgoing single files.
 	DisableFastFiles bool

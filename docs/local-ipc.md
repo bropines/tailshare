@@ -52,8 +52,12 @@ defer secure.Close()
 // Exchange bounded NDJSON through secure. Never write commands to raw.
 ```
 
-ListenIPC accepts up to 16 simultaneous connections and passes them to
-ServeIPC for mutual TLS and role checks. Cancel the parent context or close
+ListenIPC bounds the listener to 32 simultaneous handlers. ServeIPC allows
+up to 16 concurrent TLS handshakes separately from authenticated sessions.
+A verified controller can replace a lone observer in exclusive mode. With
+AllowObservers, 15 slots are available to observers, at most two per
+certificate, leaving one slot for the controller. A busy handshake pool can
+still delay any new connection until a handshake completes or times out. Cancel the parent context or close
 the service to stop accepting clients and close their streams. For a manually
 managed accept loop, apply a concurrency limit and call ServeIPC on each
 accepted stream. Use a single private endpoint per profile.

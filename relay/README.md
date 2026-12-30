@@ -25,7 +25,7 @@ and hard links. Keep tokens, keys and output files outside the spool.
 ## Configure the server
 
 Provide a TLS certificate chain for the server DNS name and its private key
-(mode 0600). Restrict access to a private interface, for example a Tailscale
+(regular file, mode 0600, no symlink at the final path component). Restrict access to a private interface, for example a Tailscale
 address. The default listener is HTTPS on 127.0.0.1:8443. Replace the example
 address with your own.
 
@@ -90,16 +90,21 @@ the output directory. Review and remove those manually.
   A download credential grants read access to any known ID in this spool.
   There is no per-sender revocation, bandwidth control or built-in rate limit.
 - POST /objects returns 201 and a random ID. GET /objects/{id} returns 200
-  and ciphertext. Reads may repeat until expiry. The server closes excess TCP
-  connections above 32 before TLS. It allows one deposit and eight downloads
-  at a time (503 when busy), at most 4096 objects and by default
-  1 GiB total ciphertext including age overhead (413 on overflow). Allow extra
-  disk space for filesystem overhead. Transfers have a 30-minute timeout.
-  Retrying a deposit creates another object.
+  and ciphertext. Reads may repeat until expiry. The server uses one HTTP/1.1
+  request per TLS connection. It caps connections at 32 total, 20 awaiting
+  authentication and four per source IP. Users behind the same NAT or proxy
+  share that IP allowance. Keep the network firewall in place.
+- Up to four deposits and eight downloads can run concurrently (503 when
+  busy). The 4096-object limit counts active deposits. The default 1 GiB
+  quota covers ciphertext including age overhead and charges in-flight
+  bytes before each write (413 on overflow). Concurrent deposits can run
+  out of space mid-transfer. Allow extra disk space for filesystem overhead.
+  Transfers have a 30-minute limit. Every 32 KiB of progress renews a
+  30-second network deadline. Retrying a deposit creates another object.
 - TTL applies to the last file modification time and defaults to 24 hours.
   Changing TTL also affects existing files. New reads stop at expiry. Active
   downloads may finish. Cleanup runs at startup, before deposits and once
-  per minute when no deposit is active. The server removes interrupted
+  per minute, including during uploads. The server removes interrupted
   uploads, including leftovers at restart. Expiry cannot erase backups,
   copies or storage controlled by a hostile operator.
 

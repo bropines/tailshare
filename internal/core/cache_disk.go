@@ -2,6 +2,7 @@ package core
 
 import (
 	"container/list"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -214,8 +215,13 @@ func (c *SmartReader) initDisk() error {
 	return c.disk.reserve(0, c.dir)
 }
 
-func (c *SmartReader) loadDisk(k cacheKey) []byte {
-	if c.disk.touch(k) == nil {
+func (c *SmartReader) loadDisk(ctx context.Context, k cacheKey) []byte {
+	if c.dir == "" {
+		return nil
+	}
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
+	if ctx.Err() != nil || c.disk.touch(k) == nil {
 		return nil
 	}
 	path := filepath.Join(c.dir, k.name())
@@ -223,28 +229,41 @@ func (c *SmartReader) loadDisk(k cacheKey) []byte {
 	if err == nil && len(b) == k.size && sha256.Sum256(b) == k.hash {
 		return b
 	}
-	cacheLock.Lock()
-	defer cacheLock.Unlock()
 	if removeCacheFile(path) == nil {
+		c.pool.mu.Lock()
 		c.disk.remove(k)
+		c.pool.mu.Unlock()
 	}
 	return nil
 }
-func (c *SmartReader) storeDisk(k cacheKey, b []byte) error {
-	cacheLock.Lock()
-	defer cacheLock.Unlock()
+func (c *SmartReader) storeDisk(ctx context.Context, k cacheKey, b []byte) error {
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if int64(k.size) > c.disk.limit {
 		return ErrFile
 	}
 	if c.disk.touch(k) != nil {
 		return ErrFile
 	}
-	if err := c.makeRoom(int64(k.size)); err != nil {
+	// Charge the extent while writing, then commit or refund under the
+	// root lock. Only this snapshot's disk queue waits on the actual write.
+	n := int64(k.size)
+	c.pool.mu.Lock()
+	if err := c.makeRoom(n); err != nil {
+		c.pool.mu.Unlock()
 		return err
 	}
-	if err := writeCacheFile(filepath.Join(c.dir, k.name()), b); err != nil {
-		return err
+	c.disk.used += n
+	c.pool.mu.Unlock()
+	err := writeCacheFile(filepath.Join(c.dir, k.name()), b)
+	c.pool.mu.Lock()
+	c.disk.used -= n
+	if err == nil {
+		c.disk.add(k, nil)
 	}
-	c.disk.add(k, nil)
-	return nil
+	c.pool.mu.Unlock()
+	return err
 }

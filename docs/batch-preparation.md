@@ -33,7 +33,8 @@ one every 200 ms. Diagnostics.Prepare, when enabled, is elapsed wall time
 since preparation began. Transfer progress has independent counters and may
 cover only the subset accepted by the receiver.
 
-Files of up to one 4 MiB block can reuse their manifest digest for a fresh PUT.
+Files of up to one 4 MiB block can reuse their manifest digest for a fresh PUT,
+including when BatchHashWorkers is zero.
 The sender checks the open file identity and metadata, and still rereads
 resume candidates. The receiver verifies each transmitted block, followed
 by a full SHA-256 readback. A changed source can fail the transfer.

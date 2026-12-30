@@ -67,3 +67,25 @@ func BenchmarkVerifyReadback(b *testing.B) {
 		})
 	}
 }
+
+func TestParallelBatchReadback(t *testing.T) {
+	e := &Engine{ctx: context.Background(), cfg: Config{ParallelSync: true}}
+	r := &reception{ctx: e.ctx, batch: true, targets: []target{{}, {}, {}}}
+	for _, i := range []int{0, 1} {
+		p := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(p, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		r.targets[i] = target{path: p, total: 1, hash: digest([]byte("x"))}
+	}
+	if !e.verify(r) {
+		t.Fatal("valid batch")
+	}
+	for _, i := range []int{0, 1} {
+		r.targets[i].hash = digest([]byte("y"))
+		if e.verify(r) {
+			t.Fatalf("missed corruption in lane %d", i)
+		}
+		r.targets[i].hash = digest([]byte("x"))
+	}
+}

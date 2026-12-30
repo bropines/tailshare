@@ -8,6 +8,8 @@ mod drive;
 mod locale;
 mod material;
 #[cfg(any(windows, test))]
+mod picker;
+#[cfg(any(windows, test))]
 mod quickdrop;
 mod review;
 mod setup;
@@ -365,6 +367,10 @@ impl App {
         self.send(json!({"cmd":"previewed","id":v["id"],"accepted":accepted}));
     }
     fn event(&mut self, ctx: &Context, mut v: Value) {
+        #[cfg(windows)]
+        if matches!(s(&v, "type"), "ready" | "disconnected" | "backend-exit") {
+            picker::invalidate(ctx);
+        }
         self.setup.update(ctx, &v);
         if s(&v, "type") != "progress" {
             self.direct_event(&v);
@@ -392,7 +398,10 @@ impl App {
             "resumable" => self.resumable = v["items"].as_array().cloned().unwrap_or_default(),
             "web" => self.web = yes(&v, "running"),
             "shell" => self.shell_request(ctx, &v),
-            "drive" => self.drive.event(ctx, v),
+            "drive" => {
+                self.drive.event(ctx, v);
+                self.stop_stale_drive();
+            }
             "tool" => self.tools.event(ctx, &v),
             "ready" => {
                 self.tools = tools::Tools::new(v["tools"].take());
@@ -425,6 +434,7 @@ impl App {
                     self.confirm = None;
                 }
                 self.drive.validate(&self.peers);
+                self.stop_stale_drive();
                 self.direct_ready();
             }
             "disconnected" => {
@@ -849,19 +859,19 @@ impl App {
                         .button(tr("\u{e8b7}   Папка", "\u{e8b7}   Folder"))
                         .clicked()
                     {
-                        self.choose(true)
+                        self.choose(ui.ctx(), true)
                     }
                     if ui
                         .button(tr("\u{e710}   Добавить файлы", "\u{e710}   Add files"))
                         .clicked()
                     {
-                        self.choose(false)
+                        self.choose(ui.ctx(), false)
                     }
                 });
             });
             if self.draft.paths.is_empty() {
                 if drop_target(ui).clicked() {
-                    self.choose(false)
+                    self.choose(ui.ctx(), false)
                 }
             } else {
                 let mut remove = None;
@@ -942,21 +952,30 @@ impl App {
         });
     }
     #[cfg(windows)]
-    fn choose(&mut self, folder: bool) {
-        let pick = rfd::FileDialog::new();
-        let paths = if folder {
-            pick.pick_folder().map(|p| vec![p])
-        } else {
-            pick.pick_files()
-        };
-        if let Some(paths) = paths {
-            if let Err(e) = self.draft.add(paths) {
-                self.warn(e)
-            }
-        }
+    fn choose(&mut self, ctx: &Context, folder: bool) {
+        let selected = self.selected.clone();
+        let draft = self.draft.clone();
+        picker::open(
+            ctx,
+            move || {
+                let pick = rfd::FileDialog::new();
+                if folder {
+                    pick.pick_folder().map(|p| vec![p])
+                } else {
+                    pick.pick_files()
+                }
+            },
+            move |app, paths| {
+                if selected == app.selected && draft == app.draft {
+                    if let Err(e) = app.draft.add(paths) {
+                        app.warn(e)
+                    }
+                }
+            },
+        );
     }
     #[cfg(not(windows))]
-    fn choose(&mut self, _: bool) {}
+    fn choose(&mut self, _: &Context, _: bool) {}
     fn activity(&mut self, ui: &mut Ui, inbox: bool) {
         let c = palette(ui.ctx());
         let list = if inbox {
@@ -1095,14 +1114,15 @@ impl App {
                                     }
                                     #[cfg(windows)]
                                     if ui.button(tr("Назначить приложение…","Choose app…")).clicked() {
-                                        if let Some(path) = rfd::FileDialog::new().add_filter(tr("Программа","Application"), &["exe"]).pick_file() {
-                                            self.ask(
+                                        let (id, value) = (id.to_owned(), value.to_owned());
+                                        picker::open(ui.ctx(), || rfd::FileDialog::new().add_filter(tr("Программа","Application"), &["exe"]).pick_file(), move |app, path| {
+                                            app.ask(
                                                 tr("Назначить приложение для этой схемы?","Set an app for this link scheme?"),
                                                 local_format!("{}\n\nТолько в TailShare. Выбирайте доверенную программу.\n{}","{}\n\nApplies only to TailShare. Choose an app you trust.\n{}", value, path.display()),
                                                 json!({"cmd":"handler","id":id,"value":path,"accepted":true}),
                                                 false,
                                             )
-                                        }
+                                        });
                                     }
                                     if ui.button(tr("По умолчанию","Use default")).clicked() {
                                         self.ask(tr("Вернуть приложение Windows?","Use the Windows default app?"), value.into(), json!({"cmd":"handler","id":id,"accepted":true}), false);
@@ -1113,9 +1133,10 @@ impl App {
                             #[cfg(windows)]
                             if ui.button(tr("Сохранить копию…","Save a copy…")).clicked() {
                                 let name = if s(&v, "kind") == "batch" { "TailShare" } else { s(&v, "name") };
-                                if let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() {
-                                    self.send(json!({"cmd":"save","id":id,"value":path}));
-                                }
+                                let (id, name) = (id.to_owned(), name.to_owned());
+                                picker::open(ui.ctx(), move || rfd::FileDialog::new().set_file_name(name).save_file(), move |app, path| {
+                                    app.send(json!({"cmd":"save","id":id,"value":path}));
+                                });
                             }
                         }
                     } else {
@@ -1347,6 +1368,8 @@ impl eframe::App for App {
             });
         });
         self.dialog(ctx);
+        #[cfg(windows)]
+        picker::update(ctx, self);
     }
 }
 fn main() -> eframe::Result {

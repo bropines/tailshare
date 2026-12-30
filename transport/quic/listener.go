@@ -43,6 +43,10 @@ func (l *listener) Addr() net.Addr { return l.udp.Addr() }
 func (l *listener) Accept() (net.Conn, error) {
 	select {
 	case c := <-l.in:
+		if l.ctx.Err() != nil {
+			c.Close()
+			return nil, l.err
+		}
 		return c, nil
 	case <-l.ctx.Done():
 		return nil, l.err

@@ -9,7 +9,7 @@ addresses or expose the daemon's private key.
 
 ## Build and run
 
-Use Go 1.23 or later, cgo and a C compiler matching the target architecture.
+Use Go 1.27.5 or later, cgo and a C compiler matching the target architecture.
 Build from a complete checkout so the SDK and local transport replacements
 resolve to the same revision. On Linux, from the repository root:
 
@@ -74,8 +74,11 @@ also has a five-second ceiling. The client serializes writes and routes
 concurrent responses by ID. One outstanding watch does not prevent other
 calls. Up to 34 requests can await a reply per handle. Server limits apply
 independently. A call that times out after dispatch may still complete.
-Late replies are drained and discarded. Its slot stays reserved until the
-reply arrives or the session closes. A failed write closes the session.
+A response timeout frees the client slot immediately. The session keeps
+up to 256 timed-out IDs to drain and discard late replies. Exceeding that
+limit or failing a write closes the connection. Timeouts do not request
+server-side cancellation. While earlier operations run, the daemon can
+still return a busy response.
 Never replay a command automatically after an ambiguous failure. Inspect
 the daemon's jobs and reconcile uncertain deliveries first.
 

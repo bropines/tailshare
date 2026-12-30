@@ -11,16 +11,41 @@ import (
 	"time"
 )
 
-// Lock order is reader.mu then cacheLock. A pool tracks one private
-// directory from the first lease until the last reader closes.
+// The global registry protects only references. A reference covers either a
+// reader lease or an operation waiting for this root. Never enter a pool or
+// do filesystem work while holding cacheLock. A reader takes diskMu before
+// pool.mu, never the other way round.
 var cacheLock sync.Mutex
 var cachePools = map[string]*cachePool{}
 
 type cachePool struct {
+	refs   int        // cacheLock
+	mu     sync.Mutex // root leases and disk byte accounting
 	active map[string]*SmartReader
 	idle   []idleCache
 	limit  int64
 }
+
+func retainPool(root string) *cachePool {
+	cacheLock.Lock()
+	defer cacheLock.Unlock()
+	p := cachePools[root]
+	if p == nil {
+		p = &cachePool{active: make(map[string]*SmartReader)}
+		cachePools[root] = p
+	}
+	p.refs++
+	return p
+}
+func (p *cachePool) drop(root string) {
+	cacheLock.Lock()
+	defer cacheLock.Unlock()
+	p.refs--
+	if p.refs == 0 {
+		delete(cachePools, root)
+	}
+}
+
 type idleCache struct {
 	path     string
 	size     int64
@@ -138,9 +163,11 @@ func ClearDriveCache(dir string) error {
 	if err != nil {
 		return err
 	}
-	cacheLock.Lock()
-	defer cacheLock.Unlock()
-	if cachePools[root] != nil {
+	p := retainPool(root)
+	defer p.drop(root)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.active) != 0 {
 		return ErrBusy
 	}
 	ids, err := cacheDirs(root)
@@ -192,12 +219,18 @@ func (p *cachePool) scan(root string) error {
 	return nil
 }
 func (c *SmartReader) acquireDisk() error {
-	cacheLock.Lock()
-	defer cacheLock.Unlock()
 	root := filepath.Dir(c.dir)
-	p := cachePools[root]
-	if p == nil {
-		p = &cachePool{active: make(map[string]*SmartReader), limit: c.disk.limit}
+	p := retainPool(root)
+	defer func() {
+		if c.pool == nil {
+			p.drop(root)
+		}
+	}()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.active) == 0 {
+		p.limit = c.disk.limit
+		p.idle = nil
 		if err := p.scan(root); err != nil {
 			return err
 		}
@@ -221,7 +254,6 @@ func (c *SmartReader) acquireDisk() error {
 	}
 	c.pool = p
 	p.active[c.dir] = c
-	cachePools[root] = p
 	if err := c.makeRoom(0); err != nil {
 		c.releaseLocked()
 		return err
@@ -229,10 +261,11 @@ func (c *SmartReader) acquireDisk() error {
 	return nil
 }
 func (c *SmartReader) releaseDisk() {
-	cacheLock.Lock()
-	defer cacheLock.Unlock()
-	if c.pool != nil {
+	if p := c.pool; p != nil {
+		p.mu.Lock()
 		c.releaseLocked()
+		p.mu.Unlock()
+		p.drop(filepath.Dir(c.dir))
 	}
 }
 func (c *SmartReader) releaseLocked() {
@@ -240,7 +273,6 @@ func (c *SmartReader) releaseLocked() {
 	delete(p.active, c.dir)
 	c.pool = nil
 	if len(p.active) == 0 {
-		delete(cachePools, filepath.Dir(c.dir))
 		return
 	}
 	_, err := os.Lstat(filepath.Join(c.dir, "index"))
@@ -253,7 +285,7 @@ func (c *SmartReader) makeRoom(n int64) error {
 	p := c.pool
 	available := p.limit
 	for _, r := range p.active {
-		if r != c && r.pinning {
+		if r != c && r.reservingPin {
 			available -= r.unique
 		} else {
 			available -= r.disk.used
@@ -280,7 +312,7 @@ func (c *SmartReader) makeRoom(n int64) error {
 	if available >= n {
 		return nil
 	}
-	if c.pinning || available+c.disk.used < n {
+	if c.reservingPin || available+c.disk.used < n {
 		return ErrBusy
 	}
 	if _, err := os.Lstat(filepath.Join(c.dir, "index")); !errors.Is(err, os.ErrNotExist) {

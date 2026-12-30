@@ -67,7 +67,7 @@ printf 'Hello from the laptop!\n' | tailshare send --peer "$PEER" text -
 
 ## Go SDK
 
-Try a text transfer between two local endpoints with Go 1.23 or later. No account or other device is required.
+Try a text transfer between two local endpoints with Go 1.27.5 or later. No account or other device is required.
 
 ```sh
 git clone https://github.com/bropines/tailshare.git

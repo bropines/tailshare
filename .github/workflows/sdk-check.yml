@@ -2,7 +2,7 @@ name: SDK and private IPC
 on:
   workflow_dispatch:
   push:
-    branches: ['feat/**']
+    branches: ['feat/**', 'fix/**']
     paths:
       - '**.go'
       - '**/go.mod'
@@ -41,9 +41,28 @@ jobs:
         run: go -C transport/local test ./...
       - name: Two-process daemon
         run: go -C experiments/daemon test ./...
+      - name: macOS client and Share extension
+        if: runner.os == 'macOS'
+        run: sh macos/test.sh
       - name: Data races
         if: runner.os == 'Linux'
         run: go test -race -timeout 8m ./...
-      - name: C client
-        if: runner.os == 'Linux'
-        run: go -C bindings/c test -race ./...
+  modules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [desktop, relay, fuse, transport/quic, android/bridge, transport/local, experiments/daemon, bindings/c]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go vet ./...
+        working-directory: ${{ matrix.module }}
+      - run: go test -race -count=1 -timeout 8m ./...
+        working-directory: ${{ matrix.module }}

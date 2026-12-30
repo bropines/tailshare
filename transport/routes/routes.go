@@ -230,10 +230,13 @@ type connection struct {
 // errors, but leave all authentication, request retry and consent to the SDK.
 func (c *connection) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	if err != nil && !c.closed.Load() && networkError(err) {
+	// A peer may close a healthy idle socket after a reply. EOF before
+	// any response and truncated reads still count against this path.
+	orderly := err == io.EOF && (n > 0 || c.responsive.Load())
+	if err != nil && !orderly && !c.closed.Load() && networkError(err) {
 		c.failed.Store(true)
 	}
-	if n > 0 && err == nil && !c.responsive.Load() && c.responsive.CompareAndSwap(false, true) {
+	if n > 0 && (err == nil || orderly) && !c.responsive.Load() && c.responsive.CompareAndSwap(false, true) {
 		c.s.mu.Lock()
 		if c.r.generation == c.generation {
 			c.r.stats.Failures = 0

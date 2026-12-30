@@ -286,3 +286,26 @@ func TestRecreatedPipeSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestEventPressure(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	s := &Session{ctx: ctx, stop: stop, events: make(chan ts.Event, 128), overflow: make(chan struct{}, 1)}
+	for i := range 256 {
+		s.event(ts.Event{ID: fmt.Sprint(i), Type: "received"})
+	}
+	if ctx.Err() != nil || len(s.overflow) != 1 {
+		t.Fatal("listener stopped or overflow not signalled")
+	}
+	s.event(ts.Event{Type: "offer", ID: "latest"})
+	for range 130 {
+		raw, err := s.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(raw, "latest") {
+			return
+		}
+	}
+	t.Fatal("missed new offer")
+}

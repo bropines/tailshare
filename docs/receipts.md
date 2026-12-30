@@ -54,13 +54,15 @@ trusted local state. Their checksums detect accidents and do not authenticate
 an attacker-controlled directory.
 
 The limit is 512 files of at most 256 bytes each plus filesystem overhead.
-After 24 hours records stop answering queries. Startup, access and capacity
+After 24 hours records stop answering queries. A clock correction of up to
+five minutes backwards is tolerated. More distant future timestamps fail validation. Startup, access and capacity
 pressure clean up expired records. At capacity the oldest records may be
 evicted earlier to free a page of slots. No background timer runs.
 
 A staged record is synced before publishing. A staging error prevents
-publication. A rename promotes the record before the host receives the
-payload event. If the process crashes between renames, the next lookup checks
+publication. After publishing the payload, the SDK tries to flush the inbox
+directory, promote the record and flush the journal directory before sending
+the payload event. Close waits for this callback to return. If the process crashes between renames, the next lookup checks
 for the original, previously absent local destination. A pending record alone
 cannot prove delivery. If promotion fails and the destination has already
 been moved or deleted, the outcome can remain unknown. Directory flushes are
@@ -70,7 +72,8 @@ exactly-once delivery across arbitrary storage failures or loss of the journal.
 ## Optional readback scheduling
 
 Config.ParallelSync overlaps File.Sync with the full final SHA-256 pass for
-single files of 16 MiB or more. Default off. LowPower, an eco profile and
+single files of 16 MiB or more. For batches it can verify two files at a
+time when MaxStreams permits and MarkFile is unset. Default off. LowPower, an eco profile and
 hot-device resource limits keep sequential operation. A receiver always
 waits for all PUTs and both operations before publishing. Hashing an earlier
 prefix and trusting file timestamps could miss an intervening modification.

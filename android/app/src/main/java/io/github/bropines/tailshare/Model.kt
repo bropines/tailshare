@@ -364,6 +364,10 @@ internal class Model(app: Application) : AndroidViewModel(app) {
                 offers = offers.filterNot { it.id == id }
                 status = l("Transfer interrupted or declined.", "Передача прервана или отклонена.")
             }
+            "events-overflow" -> {
+                scan()
+                status = l("Some notifications were missed. Check your inbox.", "Часть уведомлений пропущена. Проверьте входящие.")
+            }
             "discovery-error" ->
                 status =
                     l(

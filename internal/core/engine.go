@@ -62,8 +62,9 @@ type Engine struct {
 	mu        sync.Mutex
 	listener  net.Listener
 
-	pending map[string]*offer
-	seen    map[string]time.Time
+	finalizers sync.WaitGroup
+	pending    map[string]*offer
+	seen       map[string]time.Time
 }
 
 func New(cfg Config) (*Engine, error) {
@@ -102,7 +103,7 @@ func New(cfg Config) (*Engine, error) {
 // Each outstanding incoming offer emits cancelled before Close returns.
 func (e *Engine) Close() error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer func() { e.mu.Unlock(); e.finalizers.Wait() }()
 	e.stop()
 	for id, o := range e.pending {
 		e.expireLocked(id, o, "cancelled")
@@ -209,6 +210,10 @@ func (e *Engine) expireLocked(id string, o *offer, kind string) {
 	o.timer.Stop()
 	if !o.accepted {
 		close(o.decision)
+	}
+	if o.session != nil {
+		o.session.eventMu.Lock()
+		defer o.session.eventMu.Unlock()
 	}
 	e.cfg.Event(o.event(kind))
 }

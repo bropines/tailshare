@@ -459,7 +459,7 @@ func (q *Outbox) run(ctx context.Context, id string) (Job, error) {
 		case !offered:
 			j.State = "review"
 			var ne net.Error
-			if j.Attempts < 8 && (errors.As(err, &ne) || errors.Is(err, ErrBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			if j.Attempts < 8 && !terminalTransferError(err) && (errors.As(err, &ne) || staleSocket(err) || errors.Is(err, ErrBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 				j.State = "pending"
 				j.Due = time.Now().UTC().Add(time.Minute << (j.Attempts - 1))
 			}

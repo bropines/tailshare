@@ -202,3 +202,19 @@ func TestOneShotReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAcceptAfterStopWithQueuedConnection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 64 {
+		a, b := net.Pipe()
+		l := &listener{ctx: ctx, err: net.ErrClosed, in: make(chan net.Conn, 1)}
+		l.in <- a
+		c, err := l.Accept()
+		a.Close()
+		b.Close()
+		if c != nil || err != net.ErrClosed {
+			t.Fatalf("connection after stop: %v, %v", c, err)
+		}
+	}
+}

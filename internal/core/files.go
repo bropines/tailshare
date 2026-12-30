@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -47,7 +48,7 @@ func prepareStorage(c *Config) error {
 		return err
 	}
 	d, err := os.Lstat(c.ReceiveDir)
-	if err != nil || !d.IsDir() {
+	if err != nil || !d.IsDir() || (runtime.GOOS != "windows" && d.Mode().Perm()&0022 != 0) {
 		return ErrFile
 	}
 	// Normalize aliases before indexing active writes and reservations.
@@ -115,9 +116,9 @@ func prepareStorage(c *Config) error {
 // the same budget and keep it private to the process.
 var inboxBudget = struct {
 	sync.Mutex
-	written map[string]int64
+	written sync.Map // part path -> confirmed bytes, independent of directory scans
 	byDir   map[string]map[string]int64
-}{written: map[string]int64{}, byDir: make(map[string]map[string]int64)}
+}{byDir: make(map[string]map[string]int64)}
 
 func (e *Engine) reserve(part string, total int64) bool {
 	inboxBudget.Lock()
@@ -132,13 +133,17 @@ func (e *Engine) reserve(part string, total int64) bool {
 	if _, ok := active[key]; ok {
 		return false
 	}
+	// Snapshot progress before free space. Writes during the scan may
+	// temporarily reduce admission, but cannot create extra credit.
+	var outstanding int64
+	for k, n := range active {
+		written, _ := inboxBudget.written.Load(filepath.Join(dir, k))
+		done, _ := written.(int64)
+		outstanding += max(0, n-done)
+	}
 	free := freeSpace(dir)
 	if free >= 0 {
-		// Account for concurrent, not-yet-written data. Leave space for metadata.
-		free -= 16 << 20
-		for k, n := range active {
-			free -= max(0, n-inboxBudget.written[filepath.Join(dir, k)])
-		}
+		free -= (16 << 20) + outstanding
 		need := total
 		if piecesName(key) {
 			// Sparse length includes holes and a directory's size is unrelated
@@ -186,13 +191,19 @@ func (e *Engine) reserve(part string, total int64) bool {
 		if _, ok := active[de.Name()]; ok {
 			continue
 		}
-		count++
 		st, err := de.Info()
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
 			return false
 		}
+		count++
 		if st.IsDir() {
 			err = filepath.WalkDir(filepath.Join(dir, de.Name()), func(_ string, d os.DirEntry, err error) error {
+				if os.IsNotExist(err) {
+					return nil
+				}
 				if err != nil {
 					return err
 				}
@@ -200,6 +211,9 @@ func (e *Engine) reserve(part string, total int64) bool {
 					return nil
 				}
 				info, err := d.Info()
+				if os.IsNotExist(err) {
+					return nil
+				}
 				if err != nil || !info.Mode().IsRegular() || info.Size() > left {
 					return ErrFile
 				}
@@ -232,7 +246,7 @@ func (e *Engine) release(part string) {
 	defer inboxBudget.Unlock()
 	active := inboxBudget.byDir[e.cfg.ReceiveDir]
 	delete(active, filepath.Base(part))
-	delete(inboxBudget.written, part)
+	inboxBudget.written.Delete(part)
 	if len(active) == 0 {
 		delete(inboxBudget.byDir, e.cfg.ReceiveDir)
 	}
@@ -667,11 +681,25 @@ func (e *Engine) receiveFile(peer, id string, r io.Reader, length int64, c net.C
 		}
 		flags |= os.O_CREATE | os.O_EXCL
 	}
+	var prior os.FileInfo
+	var err error
+	if offset > 0 {
+		prior, err = os.Lstat(part)
+		if err != nil || !prior.Mode().IsRegular() || prior.Size() != offset {
+			return ErrFile
+		}
+	}
 	f, err := os.OpenFile(part, flags, 0600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	if prior != nil {
+		actual, statErr := f.Stat()
+		if statErr != nil || !os.SameFile(prior, actual) || actual.Size() != offset {
+			return ErrFile
+		}
+	}
 	if _, err = f.Seek(offset, io.SeekStart); err != nil {
 		return err
 	}

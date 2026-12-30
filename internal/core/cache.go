@@ -10,8 +10,10 @@ import (
 	"sync"
 )
 
-// CacheConfig limits retained payloads. Zero disables a tier. Dir must
-// be an application-private directory managed by one process.
+// CacheConfig limits retained payloads. Zero disables a tier. A positive
+// RAMBytes also bounds the reader's separate in-flight byte window. One
+// oversize extent may load alone. Dir must be application-private and
+// managed by one process.
 type CacheConfig struct {
 	RAMBytes, DiskBytes int64
 	Dir                 string
@@ -34,6 +36,11 @@ type SmartReader struct {
 	ctx                          context.Context
 	cancel                       context.CancelFunc
 	mu                           sync.Mutex
+	diskMu                       sync.Mutex
+	reservingPin                 bool // pool.mu
+	flights                      cacheGate
+	active                       int
+	clearing                     bool
 	wg                           sync.WaitGroup
 	once                         sync.Once
 	ram                          *ramTier
@@ -108,48 +115,72 @@ func (c *SmartReader) start(i int) *cacheFlight {
 	ctx, cancel := context.WithCancel(c.ctx)
 	f := &cacheFlight{done: make(chan struct{}), cancel: cancel}
 	c.pending[k] = f
+	c.active++
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
 		defer cancel()
+		// Hold both reservations until the completed flight has been
+		// published to its waiters and retained in RAM where possible.
+		engine := c.ctx
+		if c.drive.e != nil {
+			engine = c.drive.e.ctx
+		}
+		n := int64(k.size)
+		if f.err = c.flights.acquire(ctx, engine, n, c.flightLimit); f.err == nil {
+			defer c.flights.release(n)
+			if r := c.resources; r != nil {
+				if f.err = r.driveFlight.acquire(ctx, engine, n, r.cacheLimit); f.err == nil {
+					defer r.driveFlight.release(n)
+				}
+			}
+			if f.err == nil {
+				c.fill(ctx, i, k, f)
+			}
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		defer close(f.done)
-		defer func() {
-			if c.speculative == f {
-				c.speculative = nil
-			}
-		}()
+		c.active--
+		if c.speculative == f {
+			c.speculative = nil
+		}
 		if c.pending[k] != f {
 			f.err = context.Canceled
-			return
-		}
-		f.data = c.loadDisk(k)
-		if f.data == nil {
-			if hit := c.ram.lookup(k); hit != nil {
-				f.data = hit.data
-			} else if c.drive.e == nil {
-				f.err = ErrFile
-			} else {
-				c.mu.Unlock()
-				f.remote = true
-				f.data, f.err = c.drive.block(ctx, i)
-				c.mu.Lock()
-			}
-			if c.pending[k] != f {
-				f.err = context.Canceled
-				return
-			}
-			if f.err == nil && ctx.Err() == nil && c.dir != "" {
-				f.storeErr = c.storeDisk(k, f.data)
+		} else {
+			delete(c.pending, k)
+			if f.err == nil && ctx.Err() == nil {
+				c.ram.retain(k, f.data)
 			}
 		}
-		delete(c.pending, k)
-		if f.err == nil && ctx.Err() == nil {
-			c.ram.retain(k, f.data)
-		}
+		close(f.done)
 	}()
 	return f
+}
+
+// Reserve before reading disk or network. A coalesced request reserves once.
+// Never wait for disk, hash, quota or a remote peer with reader.mu held.
+func (c *SmartReader) fill(ctx context.Context, i int, k cacheKey, f *cacheFlight) {
+	if f.err = c.status(ctx); f.err != nil {
+		return
+	}
+	f.data = c.loadDisk(ctx, k)
+	if f.data != nil {
+		return
+	}
+	c.mu.Lock()
+	hit := c.ram.lookup(k)
+	c.mu.Unlock()
+	if hit != nil {
+		f.data = hit.data
+	} else if c.drive.e == nil {
+		f.err = ErrFile
+	} else {
+		f.remote = true
+		f.data, f.err = c.drive.block(ctx, i)
+	}
+	if f.err == nil && ctx.Err() == nil && c.dir != "" {
+		f.storeErr = c.storeDisk(ctx, k, f.data)
+	}
 }
 
 func (c *SmartReader) block(ctx context.Context, i int, pin bool) ([]byte, error) {
@@ -166,15 +197,22 @@ func (c *SmartReader) readBlock(ctx context.Context, i int, pin bool, reused *bo
 		c.mu.Unlock()
 		return nil, err
 	}
+	if c.clearing {
+		c.mu.Unlock()
+		return nil, ErrBusy
+	}
 	if !pin {
 		if hit := c.ram.lookup(k); hit != nil {
-			if reused != nil {
-				*reused = true
-				c.disk.touch(k)
-			} else {
+			if reused == nil {
 				c.ahead(i)
 			}
 			c.mu.Unlock()
+			if reused != nil {
+				*reused = true
+				c.diskMu.Lock()
+				c.disk.touch(k)
+				c.diskMu.Unlock()
+			}
 			return hit.data, nil
 		}
 	}
@@ -225,7 +263,7 @@ func (c *SmartReader) readBlock(ctx context.Context, i int, pin bool, reused *bo
 func (c *SmartReader) ahead(i int) {
 	prev := c.last
 	c.last = i
-	if !c.prefetch || prev < 0 || prev+1 != i || i+1 >= len(c.drive.parts) || c.speculative != nil || c.ctx.Err() != nil {
+	if c.clearing || !c.prefetch || prev < 0 || prev+1 != i || i+1 >= len(c.drive.parts) || c.speculative != nil || c.ctx.Err() != nil {
 		return
 	}
 	if c.drive.e != nil && c.drive.e.cfg.LowPower {
@@ -238,7 +276,15 @@ func (c *SmartReader) ahead(i int) {
 		}
 	}
 	k := keyOf(c.drive.parts[i+1])
-	if c.pending[k] != nil || c.ram.lookup(k) != nil || c.disk.entries[k] != nil || int64(k.size+c.drive.parts[i].size) > max(c.ram.capacity(), c.disk.limit) {
+	if c.pending[k] != nil || c.ram.lookup(k) != nil || int64(k.size+c.drive.parts[i].size) > max(c.ram.capacity(), c.disk.limit) {
+		return
+	}
+	if !c.diskMu.TryLock() {
+		return
+	}
+	present := c.disk.entries[k] != nil
+	c.diskMu.Unlock()
+	if present {
 		return
 	}
 	f := c.start(i + 1)
@@ -286,7 +332,7 @@ func (c *SmartReader) WriteRange(ctx context.Context, w io.Writer, offset, lengt
 // an interruption. Only one Fetch or Pin can run per reader at a time.
 func (c *SmartReader) Fetch(ctx context.Context, w io.Writer, basis *os.File) (int64, error) {
 	c.mu.Lock()
-	if c.pinning || c.exporting {
+	if c.pinning || c.exporting || c.clearing {
 		c.mu.Unlock()
 		return 0, ErrBusy
 	}
@@ -295,11 +341,15 @@ func (c *SmartReader) Fetch(ctx context.Context, w io.Writer, basis *os.File) (i
 		return 0, err
 	}
 	c.exporting = true
-	c.disk.hold()
 	c.mu.Unlock()
+	c.diskMu.Lock()
+	c.disk.hold()
+	c.diskMu.Unlock()
 	defer func() {
-		c.mu.Lock()
+		c.diskMu.Lock()
 		c.disk.release()
+		c.diskMu.Unlock()
+		c.mu.Lock()
 		c.exporting = false
 		c.mu.Unlock()
 	}()
@@ -321,7 +371,7 @@ func (c *SmartReader) PinNamed(ctx context.Context, name string) error {
 		return ErrFile
 	}
 	c.mu.Lock()
-	if c.pinning || c.exporting {
+	if c.pinning || c.exporting || c.clearing {
 		c.mu.Unlock()
 		return ErrBusy
 	}
@@ -333,16 +383,23 @@ func (c *SmartReader) PinNamed(ctx context.Context, name string) error {
 		c.mu.Unlock()
 		return err
 	}
-	cacheLock.Lock()
-	if err := c.makeRoom(c.unique - c.disk.used); err != nil {
-		cacheLock.Unlock()
-		c.mu.Unlock()
+	c.pinning = true
+	c.wg.Add(1)
+	c.mu.Unlock()
+	defer c.wg.Done()
+	defer func() { c.mu.Lock(); c.pinning = false; c.mu.Unlock() }()
+	c.diskMu.Lock()
+	c.pool.mu.Lock()
+	err := c.makeRoom(c.unique - c.disk.used)
+	if err == nil {
+		c.reservingPin = true
+	}
+	c.pool.mu.Unlock()
+	c.diskMu.Unlock()
+	if err != nil {
 		return err
 	}
-	c.pinning = true
-	cacheLock.Unlock()
-	c.mu.Unlock()
-	defer func() { c.mu.Lock(); cacheLock.Lock(); c.pinning = false; cacheLock.Unlock(); c.mu.Unlock() }()
+	defer func() { c.pool.mu.Lock(); c.reservingPin = false; c.pool.mu.Unlock() }()
 	h := sha256.New()
 	for i := range c.drive.parts {
 		b, err := c.block(ctx, i, true)
@@ -354,8 +411,8 @@ func (c *SmartReader) PinNamed(ctx context.Context, name string) error {
 	if !c.drive.canRead() {
 		return ErrRejected
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
 	if err := c.status(ctx); err != nil {
 		return err
 	}
@@ -373,23 +430,31 @@ func (c *SmartReader) PinNamed(ctx context.Context, name string) error {
 // Clear removes this reader's cached data, including its offline pin.
 func (c *SmartReader) Clear() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.exporting || c.pinning || len(c.pending) != 0 {
+	if c.exporting || c.pinning || c.clearing || c.active != 0 {
+		c.mu.Unlock()
 		return ErrBusy
 	}
 	if c.ctx.Err() != nil {
+		c.mu.Unlock()
 		return ErrClosed
 	}
 	c.ram.clear()
 	c.last = -1
+	c.clearing = true
+	c.wg.Add(1)
+	c.mu.Unlock()
+	defer c.wg.Done()
+	defer func() { c.mu.Lock(); c.clearing = false; c.mu.Unlock() }()
 	if c.dir == "" {
 		return nil
 	}
+	c.diskMu.Lock()
+	defer c.diskMu.Unlock()
 	if err := removeCacheFile(filepath.Join(c.dir, "index")); err != nil {
 		return err
 	}
-	cacheLock.Lock()
-	defer cacheLock.Unlock()
+	c.pool.mu.Lock()
+	defer c.pool.mu.Unlock()
 	if err := removeCacheFile(filepath.Join(c.dir, "label")); err != nil {
 		return err
 	}

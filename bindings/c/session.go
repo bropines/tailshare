@@ -31,13 +31,14 @@ const (
 const maxID = 1<<53 - 1
 
 type session struct {
-	conn     net.Conn
-	send     chan struct{}
-	mu       sync.Mutex
-	sequence uint64
-	pending  map[uint64]chan []byte
-	done     chan struct{}
-	once     sync.Once
+	conn      net.Conn
+	send      chan struct{}
+	mu        sync.Mutex
+	sequence  uint64
+	pending   map[uint64]chan []byte
+	abandoned map[uint64]struct{} // expired calls awaiting late replies
+	done      chan struct{}
+	once      sync.Once
 }
 
 // Numeric handles never expose Go pointers to C. A closed handle cannot
@@ -124,7 +125,12 @@ func (s *session) receive() {
 		s.mu.Lock()
 		ch := s.pending[envelope.ID]
 		delete(s.pending, envelope.ID)
+		_, expired := s.abandoned[envelope.ID]
+		delete(s.abandoned, envelope.ID)
 		s.mu.Unlock()
+		if expired {
+			continue
+		}
 		if ch == nil {
 			return
 		}
@@ -228,6 +234,7 @@ func (s *session) call(ctx context.Context, raw []byte) ([]byte, int) {
 	case s.send <- struct{}{}:
 	}
 	ch, status := s.dispatch(ctx, args)
+	id := s.sequence // captured while the wire-order token is still ours
 	<-s.send
 	if status != ok {
 		return nil, status
@@ -243,8 +250,23 @@ func (s *session) call(ctx context.Context, raw []byte) ([]byte, int) {
 			return nil, closed
 		}
 	case <-ctx.Done():
-		// Leave the bounded one-shot channel in the map. A late reply must
-		// still be consumed and can never be mistaken for another caller's.
+		// Retain just the ID so one late response is accepted and drained.
+		// Release the call slot now. A broken server that never responds
+		// cannot grow this set indefinitely.
+		s.mu.Lock()
+		if s.pending[id] == ch {
+			delete(s.pending, id)
+			if s.abandoned == nil {
+				s.abandoned = make(map[uint64]struct{})
+			}
+			if len(s.abandoned) >= 256 {
+				s.mu.Unlock()
+				s.stop()
+				return nil, timeout
+			}
+			s.abandoned[id] = struct{}{}
+		}
+		s.mu.Unlock()
 		return nil, timeout
 	}
 }

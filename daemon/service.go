@@ -44,24 +44,25 @@ type attempt struct {
 	remove, pause bool
 }
 type Service struct {
-	lease   *profileLease
-	check   chan struct{}
-	in      incoming
-	auth    *authority
-	engine  *ts.Engine
-	queue   *ts.Outbox
-	cfg     Config
-	ctx     context.Context
-	stop    context.CancelFunc
-	jobs    ipc.Jobs
-	diag    ipc.Diagnostics
-	started atomic.Bool
-	wake    chan struct{}
-	mu      sync.Mutex
-	active  map[string]*attempt
-	history []string
-	offline bool
-	workers sync.WaitGroup
+	lease    *profileLease
+	check    chan struct{}
+	in       incoming
+	auth     *authority
+	engine   *ts.Engine
+	queue    *ts.Outbox
+	cfg      Config
+	ctx      context.Context
+	stop     context.CancelFunc
+	jobs     ipc.Jobs
+	diag     ipc.Diagnostics
+	started  atomic.Bool
+	wake     chan struct{}
+	mu       sync.Mutex
+	active   map[string]*attempt
+	statusMu sync.Mutex // never held over queue I/O
+	history  []string
+	offline  bool
+	workers  sync.WaitGroup
 }
 
 var aliasPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
@@ -189,10 +190,21 @@ func (s *Service) publish(j ts.Job) {
 	if j.State == "delivered" {
 		v.Done = j.Size
 	}
-	if err := s.jobs.Set(v); err != nil && len(s.history) > 0 {
+	s.setStatus(v)
+}
+
+// Incoming events can arrive under engine locks. Use only a short status
+// lock, independent of scheduler and filesystem work. Evict history only.
+func (s *Service) setStatus(v ipc.Job) error {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
+	for {
+		err := s.jobs.Set(v)
+		if err != ts.ErrBusy || len(s.history) == 0 {
+			return err
+		}
 		s.jobs.Remove(s.history[0])
 		s.history = s.history[1:]
-		_ = s.jobs.Set(v)
 	}
 }
 
@@ -306,8 +318,21 @@ func (s *Service) execute(ctx context.Context, initial ts.Job, a *attempt, failu
 	defer s.workers.Done()
 	defer a.stop()
 	j, err := s.queue.RunJob(ctx, initial.ID)
+	// RunJob returns an empty job after a clock step or lost claim.
+	// Keep the worker slot until the durable state has been rechecked,
+	// without blocking scheduler commands during queue I/O.
+	lost := j.ID == "" && ctx.Err() == nil && (err == nil || err == ts.ErrBusy || err == ts.ErrOffer)
+	if lost {
+		j, err = s.recheckClaim(ctx, initial)
+	}
 	s.mu.Lock()
 	delete(s.active, initial.ID)
+	if lost && err == nil && j.ID == "" {
+		s.jobs.Remove(initial.ID)
+		s.mu.Unlock()
+		s.signal()
+		return
+	}
 	if j.ID == "" && ctx.Err() != nil {
 		if !a.remove && !a.pause {
 			s.mu.Unlock()
@@ -355,7 +380,32 @@ func (s *Service) execute(ctx context.Context, initial ts.Job, a *attempt, failu
 	}
 	s.signal()
 }
+
+func (s *Service) recheckClaim(ctx context.Context, initial ts.Job) (ts.Job, error) {
+	jobs, err := s.queue.Jobs()
+	if err != nil {
+		return ts.Job{}, err
+	}
+	for _, current := range jobs {
+		if current.ID != initial.ID || current.Peer != initial.Peer {
+			continue
+		}
+		if current.State == "pending" && !current.Due.After(time.Now()) {
+			// A second claimant may not have committed its state yet.
+			// Avoid a tight loop if its claim is still held.
+			select {
+			case <-ctx.Done():
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		return current, nil
+	}
+	return ts.Job{}, nil
+}
+
 func (s *Service) remember(id string) {
+	s.statusMu.Lock()
+	defer s.statusMu.Unlock()
 	if len(s.history) >= 64 {
 		s.jobs.Remove(s.history[0])
 		s.history = s.history[1:]

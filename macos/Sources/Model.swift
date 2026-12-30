@@ -128,6 +128,8 @@ final class Model: ObservableObject {
     @Published var prefetch = false
     @Published private(set) var pinEnabled = false
     private var staged = [String: URL]()
+    private var preparingImage = false
+    private let imageQueue = DispatchQueue(label: "TailShare.clipboard")
     private var session = UUID()
     private var generation = UUID()
     private var client: PipeClient?
@@ -324,6 +326,7 @@ final class Model: ObservableObject {
         case "drive":
             drive.receive(event)
             if drive.needsUnmount { driveSend(Command("drive-unmount")) }
+            if drive.needsStop { driveSend(Command("drive-stop")) }
         case "partials": partials = event.items ?? []
         case "resumable": resumable = event.items ?? []
         case "ready":
@@ -352,6 +355,7 @@ final class Model: ObservableObject {
             peers = event.peers ?? []
             drive.validate(peers)
             if drive.needsUnmount { driveSend(Command("drive-unmount")) }
+            if drive.needsStop { driveSend(Command("drive-stop")) }
             if selected == nil || selected?.fp != previous?.fp {
                 if !recipient.isEmpty { draft = "" }
                 recipient = ""
@@ -520,15 +524,13 @@ final class Model: ObservableObject {
         guard let peer = selected else { return }
         let current = session
         let board = NSPasteboard.general
-        guard staged.count < 4,
+        guard staged.count < 4, !preparingImage,
               let data = board.data(forType: .png) ?? board.data(forType: .tiff), data.count <= 64 << 20,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = info[kCGImagePropertyPixelWidth] as? Int, w > 0, w <= 32768,
               let h = info[kCGImagePropertyPixelHeight] as? Int, h > 0, h <= 32768, w <= (32 << 20) / h,
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]),
-              png.count <= 64 << 20 else {
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             failed = true
             note = Notice("Copy an image up to 32 megapixels and 64 MiB to the clipboard.", "Нужно изображение до 32 мегапикселей и 64 МиБ в буфере.")
             return
@@ -544,18 +546,49 @@ final class Model: ObservableObject {
         prompt.addButton(withTitle: L("Send", "Отправить"))
         guard prompt.runModal() == .alertSecondButtonReturn, current == session,
               selected?.id == peer.id, selected?.fp == peer.fp else { return }
-        let files = FileManager.default
-        let folder = files.temporaryDirectory.appendingPathComponent("TailShare-" + UUID().uuidString)
-        let path = folder.appendingPathComponent("Clipboard.png")
-        do {
-            try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            staged[path.path] = folder
-            try png.write(to: path, options: .withoutOverwriting)
-            send(Command("clipboard-image", id: peer.id, fp: peer.fp, value: path.path))
-        } catch {
-            if let own = staged.removeValue(forKey: path.path) { try? files.removeItem(at: own) }
-            failed = true
-            note = Notice("Couldn’t prepare the image.", "Не удалось подготовить изображение.")
+        preparingImage = true
+        imageQueue.async { [weak self] in
+            let files = FileManager.default
+            let folder = files.temporaryDirectory.appendingPathComponent("TailShare-" + UUID().uuidString)
+            let path = folder.appendingPathComponent("Clipboard.png")
+            do {
+                let png = NSMutableData()
+                guard let target = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                CGImageDestinationAddImage(target, image, nil)
+                guard CGImageDestinationFinalize(target), png.length <= 64 << 20 else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                do { try (png as Data).write(to: path, options: .withoutOverwriting) }
+                catch { try? files.removeItem(at: folder); throw error }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    self?.preparingImage = false
+                    guard let self, self.session == current else { return }
+                    self.failed = true
+                    self.note = Notice("Couldn’t prepare the image.", "Не удалось подготовить изображение.")
+                }
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.preparingImage = false
+                guard let self, self.session == current, self.selected?.id == peer.id,
+                      self.selected?.fp == peer.fp, !self.tools.exclusive else {
+                    try? files.removeItem(at: folder)
+                    return
+                }
+                self.staged[path.path] = folder
+                let writeFailed = { [weak self] in
+                    guard let self, let own = self.staged.removeValue(forKey: path.path) else { return }
+                    try? files.removeItem(at: own)
+                    self.failed = true
+                    self.note = Notice("Couldn’t queue the image.", "Не удалось поставить изображение в очередь.")
+                }
+                let command = Command("clipboard-image", id: peer.id, fp: peer.fp, value: path.path)
+                if self.client?.send(command, onFailure: writeFailed) != true { writeFailed() }
+            }
         }
     }
 

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,12 +25,13 @@ type target struct {
 	status     []byte // 0 missing, 1 writing, 2 verified
 }
 type reception struct {
+	eventMu       sync.Mutex // acquired under Engine.mu, released without it
 	basis         *os.File
 	basisHints    []bool
 	sparse, codec bool
 	pieces        *pieceMap
 	available     []byte
-	updated       int
+	updated       int64
 	final         string
 	reuse         bool
 	ctx           context.Context
@@ -198,17 +200,13 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 	}
 	dst := filepath.Join(e.cfg.ReceiveDir, o.localID+".bin")
 	var journal string
-	var published, promoted bool
+	var published bool
 	var journalErr error
 	if success && e.cfg.ReceiptDir != "" {
 		journal, journalErr = e.stageReceipt(o, s.final, dst)
-		if journalErr == nil {
-			defer func() { e.finishReceipt(journal, published, promoted) }()
-		}
 	}
 	allowed := success && journalErr == nil && e.admits(o)
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if s.pieces != nil && (o.discard || (!success && s.commit && s.ctx.Err() == nil)) {
 		e.mu.Unlock()
 		_, _ = removePieces(s.part)
@@ -218,8 +216,15 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 		_, _ = removePartial(s.part)
 	}
 	if e.pending[id] != o {
+		e.mu.Unlock()
+		if journal != "" {
+			e.finishReceipt(journal, false)
+		}
 		return
 	}
+	// Close removes all remaining offers under the same lock before waiting.
+	e.finalizers.Add(1)
+	defer e.finalizers.Done()
 	delete(e.pending, id)
 	state := "failed"
 	ev := o.event(state)
@@ -227,11 +232,6 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 		ev.Type = "cancelled"
 	} else if allowed && s.ctx.Err() == nil && o.pin == e.cfg.Pin(o.peer) && os.Rename(s.part, dst) == nil {
 		published = true
-		if journal != "" {
-			// Publish the receipt before the host may move the payload.
-			// Recovery also understands an unpromoted journal.
-			promoted = os.Rename(journal+".pending", journal) == nil
-		}
 		if s.pieces != nil {
 			_ = os.Remove(s.part + ".map")
 		}
@@ -239,6 +239,14 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 		ev.Path = dst
 		ev.Done = ev.Total
 		state = "delivered"
+	}
+	if journal != "" {
+		// During the flush duplicate finish calls must wait, and a host
+		// must not yet see a receipt or move the payload.
+		e.completed[id] = receipt{o.peer, o.pin, "verifying", s.final, time.Now().Add(2 * time.Minute)}
+		e.mu.Unlock()
+		e.finishReceipt(journal, published)
+		e.mu.Lock()
 	}
 	now := time.Now()
 	for k, r := range e.completed {
@@ -249,7 +257,10 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 	e.completed[id] = receipt{o.peer, o.pin, state, s.final, now.Add(2 * time.Minute)}
 	writing.Delete(s.part)
 	owned = false
+	s.eventMu.Lock()
+	e.mu.Unlock()
 	e.cfg.Event(ev)
+	s.eventMu.Unlock()
 }
 
 // The reception owner is the only journal writer. Chunk workers can
@@ -259,10 +270,12 @@ func (e *Engine) waitForChunks(s *reception, save func(string, int64) error) {
 	timer := time.NewTimer(3 * time.Minute)
 	defer timer.Stop()
 	var checkpointed int64
+	lastSave := time.Now()
 	for {
 		e.mu.Lock()
 		stopped := s.ctx.Err() != nil
-		if s.pieces != nil && !stopped && s.updated >= 16 {
+		if s.pieces != nil && !stopped && s.updated > 0 && (s.updated >= 64<<20 || time.Since(lastSave) >= 4*time.Second) {
+			lastSave = time.Now()
 			p := s.snapshot()
 			s.updated = 0
 			e.mu.Unlock()
@@ -279,6 +292,9 @@ func (e *Engine) waitForChunks(s *reception, save func(string, int64) error) {
 			continue
 		}
 		left := 3*time.Minute - time.Since(s.last)
+		if s.updated > 0 {
+			left = min(left, max(time.Second, 4*time.Second-time.Since(lastSave)))
+		}
 		if s.active == 0 && (stopped || s.commit || left <= 0) {
 			s.closed = true
 			e.mu.Unlock()
@@ -299,6 +315,25 @@ func (e *Engine) waitForChunks(s *reception, save func(string, int64) error) {
 }
 
 func (e *Engine) verify(s *reception) bool {
+	// Keep host callbacks serial. Two lanes bound outstanding disk flushes.
+	if s.batch && len(s.targets) > 1 && e.cfg.ParallelSync && e.cfg.MarkFile == nil && !e.cfg.LowPower && e.cfg.Resources.streamLimit() > 2 && e.cfg.MaxStreams != 1 {
+		ctx, cancel := context.WithCancel(s.ctx)
+		defer cancel()
+		lane := func(start int) bool {
+			for i := start; i < len(s.targets); i += 2 {
+				t := s.targets[i]
+				if ctx.Err() != nil || (t.hash != "" && !e.verifyTarget(ctx, t, false)) {
+					cancel()
+					return false
+				}
+			}
+			return true
+		}
+		done := make(chan bool, 1)
+		go func() { done <- lane(1) }()
+		ok := lane(0)
+		return <-done && ok
+	}
 	for _, t := range s.targets {
 		if t.hash == "" {
 			if !s.batch {
@@ -410,12 +445,16 @@ func (e *Engine) requestPinnedCommit(peer, pin, id string, cancel bool, final st
 }
 
 type idleReader struct {
-	r io.Reader
-	c net.Conn
+	r       io.Reader
+	c       net.Conn
+	refresh time.Time
 }
 
-func (i idleReader) Read(b []byte) (int, error) {
-	i.c.SetDeadline(time.Now().Add(25 * time.Second))
+func (i *idleReader) Read(b []byte) (int, error) {
+	if now := time.Now(); !now.Before(i.refresh) {
+		i.c.SetDeadline(now.Add(25 * time.Second))
+		i.refresh = now.Add(time.Second)
+	}
 	return i.r.Read(b)
 }
 
@@ -510,9 +549,9 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 		} else if coding == "zero" {
 			written, err = storeZeroBlock(f, off, n, args[3])
 		} else if coding == "deflate" {
-			written, err = inflateChunk(dst, idleReader{r, c}, wireSize, n)
+			written, err = inflateChunk(dst, &idleReader{r: r, c: c}, wireSize, n)
 		} else {
-			written, err = copyBlock(dst, idleReader{r, c}, n)
+			written, err = copyBlock(dst, &idleReader{r: r, c: c}, n)
 		}
 		if f != nil {
 			if ce := f.Close(); err == nil {
@@ -522,7 +561,17 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	}
 	validHash := basisProbe || coding == "zero" || hex.EncodeToString(h.Sum(nil)) == args[3]
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	var progress Event
+	defer func() {
+		if progress.Type == "" {
+			e.mu.Unlock()
+			return
+		}
+		s.eventMu.Lock()
+		e.mu.Unlock()
+		defer s.eventMu.Unlock()
+		e.cfg.Event(progress)
+	}()
 	s.active--
 	e.receiving--
 	s.last = time.Now()
@@ -547,7 +596,7 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 			if !p.has(i) {
 				p.mark(i)
 				p.Done += n
-				s.updated++
+				s.updated += n
 			}
 		}
 		s.ev.Done += n
@@ -556,16 +605,14 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 		} else {
 			s.ev.PayloadBytes += wireSize
 		}
-		inboxBudget.Lock()
-		inboxBudget.written[s.part] = s.ev.Done
-		inboxBudget.Unlock()
+		inboxBudget.written.Store(s.part, s.ev.Done)
 		if !s.batch {
 			for s.prefix < int64(len(t.status)) && t.status[s.prefix] == 2 {
 				s.prefix++
 			}
 		}
 		if s.sample.update(&s.ev) {
-			e.cfg.Event(s.ev)
+			progress = s.ev
 		}
 	}
 	return "stored"

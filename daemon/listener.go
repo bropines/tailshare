@@ -25,7 +25,9 @@ func (s *Service) ListenIPC(parent context.Context, l net.Listener) error {
 	defer wg.Wait()
 	defer cancel()
 	context.AfterFunc(ctx, func() { l.Close() })
-	slots := make(chan struct{}, 16)
+	// Bound goroutines even when Accept returns faster than TLS starts.
+	// An authenticated session must leave room for new handshakes.
+	slots := make(chan struct{}, maxHandshakes+maxSessions)
 	for {
 		c, err := l.Accept()
 		if err != nil {

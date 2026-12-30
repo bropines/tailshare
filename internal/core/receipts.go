@@ -65,6 +65,9 @@ func (e *Engine) deliveryState(peer, pin, id string, final *string) string {
 		return "busy"
 	}
 	if ok && r.peer == peer && r.pin == pin && r.until.After(time.Now()) {
+		if r.state == "verifying" {
+			return "busy"
+		}
 		if r.state == "delivered" && (final == nil || *final == r.final) {
 			return "confirmed"
 		}
@@ -227,7 +230,8 @@ func (e *Engine) readReceipt(path string) (string, bool, error) {
 	}
 	sec, err := strconv.ParseInt(p[0], 10, 64)
 	age := time.Since(time.Unix(sec, 0))
-	if err != nil || age < 0 {
+	// Tolerate a small NTP correction without accepting arbitrary future dates.
+	if err != nil || age < -5*time.Minute {
 		return "", false, ErrFile
 	}
 	if age >= receiptTTL {
@@ -298,15 +302,13 @@ func syncReceiptDir(dir string) {
 	}
 }
 
-func (e *Engine) finishReceipt(path string, published, promoted bool) {
+func (e *Engine) finishReceipt(path string, published bool) {
 	receiptFiles.Lock()
 	defer receiptFiles.Unlock()
 	defer writing.Delete(path)
 	if published {
 		syncReceiptDir(e.cfg.ReceiveDir)
-		if !promoted {
-			_ = os.Rename(path+".pending", path)
-		}
+		_ = os.Rename(path+".pending", path)
 		syncReceiptDir(e.cfg.ReceiptDir)
 	} else {
 		_ = os.Remove(path + ".pending")

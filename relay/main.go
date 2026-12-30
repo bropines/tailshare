@@ -9,16 +9,54 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/bropines/tailshare/relay/client"
 )
 
 const timeout = 30 * time.Minute
+
+func loadTLSKey(path string) ([]byte, error) {
+	// Check and read the same open descriptor. Do not follow a final symlink
+	// or wait on a FIFO supplied in place of a private key.
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	info, err := f.Stat()
+	const maxKey = 1 << 20
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxKey {
+		return nil, errors.New("expected private TLS key file (0600)")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxKey+1))
+	if err != nil || len(b) > maxKey {
+		return nil, errors.New("cannot read private TLS key")
+	}
+	return b, nil
+}
+
+func relayServer(addr string, s *spool, pair tls.Certificate) *http.Server {
+	// One request per connection. Disable multiplexing as well as keep-alive
+	// so deadlines and authentication account for exactly one transfer.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	server := &http.Server{
+		Addr: addr, Handler: s, ReadHeaderTimeout: 10 * time.Second, Protocols: protocols, ConnContext: relayContext,
+		ReadTimeout: timeout, WriteTimeout: timeout,
+		MaxHeaderBytes: 16384, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}},
+	}
+	server.SetKeepAlivesEnabled(false)
+	return server
+}
 
 func run() error {
 	if len(os.Args) < 2 {
@@ -56,11 +94,15 @@ func run() error {
 		if *addr == "" || *dir == "" || *cert == "" || *key == "" {
 			return errors.New("need listener, spool, TLS certificate and private key")
 		}
-		info, err := os.Stat(*key)
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-			return errors.New("expected private TLS key file (0600)")
+		keyPEM, err := loadTLSKey(*key)
+		if err != nil {
+			return err
 		}
-		pair, err := tls.LoadX509KeyPair(*cert, *key)
+		certPEM, err := os.ReadFile(*cert)
+		if err != nil {
+			return err
+		}
+		pair, err := tls.X509KeyPair(certPEM, keyPEM)
 		if err != nil {
 			return err
 		}
@@ -78,21 +120,28 @@ func run() error {
 			return err
 		}
 		defer lock.Close()
-		go func() {
-			for range time.Tick(time.Minute) {
-				s.cleanup()
-			}
-		}()
-		server := &http.Server{
-			Addr: *addr, Handler: s, ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout: timeout, WriteTimeout: timeout, IdleTimeout: 30 * time.Second,
-			MaxHeaderBytes: 16384, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}},
-		}
+		server := relayServer(*addr, s, pair)
 		ln, err := net.Listen("tcp", server.Addr)
 		if err != nil {
 			return err
 		}
-		return server.ServeTLS(&boundedListener{ln, make(chan struct{}, maxConnections)}, "", "")
+		stop := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+					s.cleanup()
+				}
+			}
+		}()
+		defer func() { close(stop); <-done }()
+		return server.ServeTLS(&boundedListener{Listener: ln}, "", "")
 	case "send", "receive":
 		secret, err := client.Token(*auth)
 		if err != nil {

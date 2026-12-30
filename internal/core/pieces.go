@@ -25,8 +25,8 @@ type pieceMap struct {
 func (p *pieceMap) has(i int) bool {
 	return i >= 0 && i/8 < len(p.Bits) && p.Bits[i/8]&(1<<uint(i%8)) != 0
 }
-func (p *pieceMap) mark(i int)    { p.Bits[i/8] |= 1 << uint(i%8) }
-func pieceCount(list []entry) int { return piecesFor(list, chunkSize) }
+func (p *pieceMap) mark(i int) { p.Bits[i/8] |= 1 << uint(i%8) }
+
 func piecesFor(list []entry, unit int64) int {
 	count := 0
 	for _, en := range list {
@@ -216,11 +216,11 @@ func (s *reception) snapshot() pieceMap {
 	return p
 }
 
-var discardCause = errors.New("explicit remote discard")
+var errDiscardCause = errors.New("explicit remote discard")
 
 func WithDiscardOnCancel(parent context.Context) (context.Context, context.CancelFunc) {
 	ctx, stop := context.WithCancelCause(parent)
-	return ctx, func() { stop(discardCause) }
+	return ctx, func() { stop(errDiscardCause) }
 }
 func (e *Engine) discardUpload(peer, id string) string {
 	e.mu.Lock()

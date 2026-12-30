@@ -404,15 +404,36 @@ impl Tools {
                             ui.horizontal_wrapped(|ui| {
                                 #[cfg(windows)]
                                 if ui.button(tr("Выбрать…", "Choose…")).clicked() {
-                                    let dialog = rfd::FileDialog::new();
-                                    let path = if kind == "file" {
-                                        dialog.pick_file()
-                                    } else {
-                                        dialog.pick_folder()
-                                    };
-                                    if let Some(path) = path {
-                                        *val = path.to_str().unwrap_or_default().into();
-                                    }
+                                    let file = kind == "file";
+                                    let selected = self.selected;
+                                    let key = s(field, "key").to_owned();
+                                    picker::open(
+                                        ui.ctx(),
+                                        move || {
+                                            let dialog = rfd::FileDialog::new();
+                                            if file {
+                                                dialog.pick_file()
+                                            } else {
+                                                dialog.pick_folder()
+                                            }
+                                        },
+                                        move |app, path| {
+                                            let tools = &mut app.tools;
+                                            if tools.running || selected != tools.selected {
+                                                return;
+                                            }
+                                            if let Some(i) =
+                                                tools.catalog.get(selected).and_then(|t| {
+                                                    fields(t)
+                                                        .iter()
+                                                        .position(|f| s(f, "key") == key)
+                                                })
+                                            {
+                                                tools.values[i] =
+                                                    path.to_str().unwrap_or_default().into();
+                                            }
+                                        },
+                                    );
                                 }
                                 if !val.is_empty() && ui.button(tr("Сбросить", "Clear")).clicked()
                                 {

@@ -405,7 +405,7 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 			r = e.uploadReader(parent, conn, file, peer, *body)
 		}
 	} else if body != nil && body.payload != nil {
-		r = idleReader{body.payload, conn}
+		r = &idleReader{r: body.payload, c: conn}
 		conn.SetDeadline(time.Now().Add(streamTimeout))
 	} else if body != nil {
 		if offerPath(path) && body.Chunks {

@@ -35,7 +35,12 @@ type Access struct {
 	Clients        map[string]Role
 }
 
-const protocol = "tailshare-local/1"
+const (
+	protocol           = "tailshare-local/1"
+	maxHandshakes      = 16
+	maxSessions        = 16
+	maxObserversPerPin = 2
+)
 
 type authority struct {
 	sessionInfo, idempotentEnqueue bool
@@ -66,7 +71,7 @@ func newAuthority(c Config) (*authority, error) {
 	if forbidden[server] {
 		return nil, ts.ErrUntrusted
 	}
-	a := &authority{sessionInfo: cfg.SessionInfo, idempotentEnqueue: cfg.IdempotentEnqueue, allowObservers: cfg.AllowObservers, identity: cfg.Certificate, grants: map[string]Role{}, sessions: map[*session]bool{}, slots: make(chan struct{}, 16)}
+	a := &authority{sessionInfo: cfg.SessionInfo, idempotentEnqueue: cfg.IdempotentEnqueue, allowObservers: cfg.AllowObservers, identity: cfg.Certificate, grants: map[string]Role{}, sessions: map[*session]bool{}, slots: make(chan struct{}, maxHandshakes)}
 	for pin, role := range cfg.Clients {
 		if !validPin(pin) || forbidden[pin] || pin == server || role != Control && role != Observe {
 			return nil, ts.ErrUntrusted
@@ -99,12 +104,13 @@ func (a *authority) accept(ctx context.Context, conn net.Conn, cancel context.Ca
 	default:
 		return nil, 0, nil, ts.ErrBusy
 	}
+	// A connected observer no longer consumes the handshake budget.
+	defer func() { <-a.slots }()
 	s := &session{raw: conn, cancel: cancel}
 	release := func() {
 		a.mu.Lock()
 		delete(a.sessions, s)
 		a.mu.Unlock()
-		<-a.slots
 	}
 	cfg := config(a.identity, func(cs tls.ConnectionState) error {
 		pin := remote(cs)
@@ -124,31 +130,61 @@ func (a *authority) accept(ctx context.Context, conn net.Conn, cancel context.Ca
 		release()
 		return nil, 0, nil, err
 	}
-	a.mu.Lock()
-	role, ok := a.grants[s.pin]
-	if ok {
-		for connected := range a.sessions {
-			if !a.allowObservers || role == Control && connected.role == Control {
-				a.mu.Unlock()
-				release()
-				return nil, 0, nil, ts.ErrBusy
-			}
-		}
-		s.role = role
-		a.sessions[s] = true
+	displaced, err := a.admit(s)
+	if err != nil {
+		return nil, 0, nil, err
 	}
-	a.mu.Unlock()
-	if !ok {
-		release()
-		return nil, 0, nil, ts.ErrUntrusted
+	if displaced != nil {
+		displaced.cancel()
+		displaced.raw.Close()
 	}
 	expire := context.AfterFunc(handshake, func() { conn.Close() })
-	_, err := secure.Write([]byte{1})
+	_, err = secure.Write([]byte{1})
 	if !expire() || err != nil {
 		release()
 		return nil, 0, nil, ts.ErrUntrusted
 	}
-	return &localConn{secure, conn, s.pin}, role, release, nil
+	return &localConn{secure, conn, s.pin}, s.role, release, nil
+}
+
+// admit checks the grant again after TLS verification in case of revocation.
+// In exclusive mode a verified controller can replace a read-only session,
+// but another controller can never evict it. Close sockets outside the lock.
+func (a *authority) admit(s *session) (*session, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	role, ok := a.grants[s.pin]
+	if !ok {
+		return nil, ts.ErrUntrusted
+	}
+	var displaced *session
+	observers, samePin := 0, 0
+	for connected := range a.sessions {
+		if connected.role == Control {
+			if role == Control || !a.allowObservers {
+				return nil, ts.ErrBusy
+			}
+			continue
+		}
+		observers++
+		if connected.pin == s.pin {
+			samePin++
+		}
+		if !a.allowObservers {
+			if role == Observe {
+				return nil, ts.ErrBusy
+			}
+			displaced = connected
+		}
+	}
+	// Always leave room for the sole controller.
+	if role == Observe && (observers >= maxSessions-1 || samePin >= maxObserversPerPin) {
+		return nil, ts.ErrBusy
+	}
+	delete(a.sessions, displaced)
+	s.role = role
+	a.sessions[s] = true
+	return displaced, nil
 }
 
 // Close the underlying private channel promptly even if a reader stops draining.

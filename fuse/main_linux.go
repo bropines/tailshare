@@ -172,6 +172,7 @@ func run() error {
 		if err := server.Unmount(); err != nil {
 			return fmt.Errorf("close open files and unmount %q with fusermount3 -u", dir)
 		}
+		<-done
 	case <-done:
 	}
 	return nil

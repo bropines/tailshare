@@ -2,6 +2,12 @@
 
 ## 1.0.0 development preview · unpublished
 
+- Building the SDK and its companion Go modules now requires Go 1.27.5 or later. Unix inboxes must deny write access to group and other users.
+- Keep the daemon running across clock changes and lost job claims. Reserve room for control sessions and evict completed history before dropping offers.
+- Limit relay connections and concurrent transfers. Bound Drive cache reads and reuse smaller buffers for adaptive file transfers.
+- Flush delivery journals before notifying the host, retry transient disconnects before an offer and preserve healthy routes after clean connection shutdown.
+- Unmount stale Windows Drive projections and run file dialogs outside the render loop. Improve handling of client event backlogs and helper shutdown.
+
 - Add optional outbox ownership, IPC feature discovery and durable operation IDs for queue admission.
 - Add adaptive path weights, network withdrawal and metered path controls. Receivers can opt into coarse concurrency hints on authenticated block acknowledgements.
 - Extend BSD-3-Clause to the daemon library, IPC including local transports, Multipath routing and the C IPC client ABI. See [component boundaries](LICENSE).

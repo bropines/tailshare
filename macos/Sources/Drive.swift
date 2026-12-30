@@ -3,6 +3,7 @@ import Foundation
 struct Drive {
     private(set) var pending: Command?
     private(set) var share: Command?
+    private(set) var needsStop = false
     private(set) var mount: Command?
     private var finderURL: String?
     private(set) var revealedURL: String?
@@ -55,6 +56,7 @@ struct Drive {
             command.id != nil && !peers.contains { Drive.matches(command, $0) }
         }
         if let mount, missing(mount) { forgetURL() }
+        if let share, missing(share) { needsStop = true }
         if let source, missing(source) { clearFiles() }
         if let pending, missing(pending) { stale = true }
     }
@@ -79,7 +81,8 @@ struct Drive {
             forgetURL()
             stopping = true
             return
-        case "drive-stop", "drive-cancel": return
+        case "drive-stop": needsStop = false; return
+        case "drive-cancel": return
         case "drive-list", "drive-pins": clearFiles()
         case "drive-preview", "drive-thumbnail":
             preview = nil
@@ -114,6 +117,8 @@ struct Drive {
             return
         }
         if action == "stop" {
+            if pending?.cmd == "drive-share" { pending = nil }
+            needsStop = false
             share = nil
             status = Notice("Sharing stopped", "Доступ закрыт")
             return
@@ -143,7 +148,9 @@ struct Drive {
             return
         }
         switch action {
-        case "share": share = command
+        case "share":
+            share = command
+            needsStop = stale || event.peer != command.id
         case "list", "pins":
             source = command
             files = event.items ?? []

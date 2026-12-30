@@ -221,12 +221,18 @@ func TestConnectionLimit(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	check(t, err)
 	defer ln.Close()
-	l := &boundedListener{ln, make(chan struct{}, 1)}
+	l := &boundedListener{Listener: ln}
 	dial := func() net.Conn {
 		c, err := net.DialTimeout("tcp4", ln.Addr().String(), 3*time.Second)
 		check(t, err)
 		t.Cleanup(func() { c.Close() })
 		return c
+	}
+	for range maxPerIP - 1 {
+		dial()
+		extra, err := l.Accept()
+		check(t, err)
+		defer extra.Close()
 	}
 	dial()
 	first, err := l.Accept()
@@ -251,7 +257,9 @@ func TestConnectionLimit(t *testing.T) {
 		}
 		defer c.Close()
 		first.Close()
-		if len(l.slots) != 1 {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.active != maxPerIP {
 			t.Fatal("double close released another slot")
 		}
 	case <-time.After(3 * time.Second):

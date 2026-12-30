@@ -276,14 +276,19 @@ class Bridge:
             except OSError:
                 pass
 
+    MAX_FRAME = 4 << 20
+
     def read(self):
         try:
-            for line in self.proc.stdout:
+            while not self.closed:
+                line = self.proc.stdout.readline(self.MAX_FRAME + 2)
+                if not line.endswith(b"\n") or len(line) > self.MAX_FRAME + 1:
+                    break
                 event = json.loads(line)
-                if self.closed:
+                if not isinstance(event, dict):
                     break
                 GLib.idle_add(self.dispatch, event)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             pass
         finally:
             self.proc.stdout.close()
@@ -295,12 +300,20 @@ class Bridge:
             self.deliver(event)
         return GLib.SOURCE_REMOVE
 
-    def close(self):
+    def close(self, *, background=False):
+        if self.closed:
+            return
         self.closed = True
         try:
             self.pipe.put_nowait(None)
         except queue.Full:
             pass
+        if background:
+            threading.Thread(target=self.reap, daemon=False).start()
+        else:
+            self.reap()
+
+    def reap(self):
         try:
             self.proc.wait(timeout=1)
         except subprocess.TimeoutExpired:
@@ -423,6 +436,7 @@ class Drive:
     def reset(self):
         self.pending = None
         self.hide_mount()
+        self.share_peer = None
         self.sharing.set_visible(False)
         self.sharing.set_subtitle("")
         self.status.set_text("")
@@ -470,6 +484,17 @@ class Drive:
         self.device.set_model(Gtk.StringList.new(labels or [tr("No paired devices")]))
         self.device.set_selected(entries.index(old) if old in entries else 0)
         self.peers = entries
+        if self.mount_peer and self.mount_peer not in entries:
+            self.hide_mount()
+            self.request("unmount")
+        if self.share_peer and self.share_peer not in entries:
+            self.share_peer = None
+            self.sharing.set_subtitle("")
+            self.request("stop")
+        if self.pending and self.pending[0] in ("mount", "share"):
+            fields = self.pending[1]
+            if dict(id=fields.get("id"), fp=fields.get("fp")) not in entries:
+                fields["stale"] = True
         self.replacing = False
         self.selected()
 
@@ -516,6 +541,7 @@ class Drive:
 
     def hide_mount(self):
         self.url = ""
+        self.mount_peer = None
         self.reveal.set_active(False)
         self.toggle_address()
         self.reveal.set_visible(False)
@@ -615,7 +641,9 @@ class Drive:
             self.listbox.append(entry)
 
     def event(self, event):
-        action = event["action"]
+        action = event.get("action")
+        if not isinstance(action, str) or not isinstance(event.get("value", ""), str):
+            return
         value = event.get("value", "")
         if action == "unmount":
             if self.pending and self.pending[0] == "mount":
@@ -631,6 +659,7 @@ class Drive:
             if self.pending and self.pending[0] == "share":
                 self.pending = None
                 self.status.set_text("")
+            self.share_peer = None
             self.sharing.set_visible(False)
             self.sharing.set_subtitle("")
             self.update()
@@ -654,12 +683,19 @@ class Drive:
                 self.request("unmount")
                 self.status.set_text(tr("Cannot verify WebDAV connection"))
             else:
+                self.mount_peer = fields
                 self.url = "dav://" + value.removeprefix("http://")
                 self.mounted.set_subtitle(plain(fields["id"]) + " · " + tr("Read-only for one hour"))
                 self.mounted.set_visible(True)
                 self.reveal.set_visible(True)
                 self.status.set_text(tr("In Files, press Ctrl+L and enter the secret address."))
         elif action == "share":
+            peer = dict(id=fields["id"], fp=fields["fp"])
+            if fields.get("stale") or peer not in self.peers or event.get("peer") != fields["id"]:
+                self.request("stop")
+                self.update()
+                return
+            self.share_peer = peer
             self.sharing.set_subtitle(plain(fields["id"] + " · " + fields["value"]))
             self.sharing.set_visible(True)
         elif action == "cancel":
@@ -867,7 +903,7 @@ class Tools:
             if value:
                 valid = bool(value.strip()) and len(value.encode()) <= 4096 and not re.search(r"[\r\n\x00]", value)
             if valid and value and kind == "number":
-                maximum = (1 << 20) if field["key"] == "limit" else (1 << 40) - 1
+                maximum = {"limit": 1 << 20, "index": 10, "count": 100}.get(field["key"], (1 << 40) - 1)
                 valid = re.fullmatch(r"[0-9]+", value) and 0 < int(value) <= maximum
             if valid and value and kind in ("file", "folder"):
                 valid = os.path.isabs(value)
@@ -876,6 +912,21 @@ class Tools:
                     valid = any(ipaddress.IPv4Address(value) in subnet for subnet in PRIVATE_LAN)
                 except ValueError:
                     valid = False
+            if valid and value and self.tool["id"].startswith("relay-") and field["key"] == "url":
+                try:
+                    origin = urlsplit(value)
+                    valid = (origin.scheme == "https" and origin.hostname and origin.port != 0
+                             and origin.path in ("", "/") and not re.search(r"[?#@\\\s]", value))
+                except ValueError:
+                    valid = False
+            if valid and value and self.tool["id"] == "relay-receive":
+                if field["key"] == "id":
+                    valid = re.fullmatch(r"[a-f0-9]{32}", value)
+                elif field["key"] == "sha256":
+                    valid = re.fullmatch(r"[a-fA-F0-9]{64}", value)
+                elif field["key"] == "name":
+                    valid = (value == value.strip() and not value.endswith(".")
+                             and not re.search(r'[/\\:<>"|?*]', value))
             if not valid:
                 self.status.set_label(tr("Check {field}", field=widget.get_title()))
                 widget.grab_focus()
@@ -929,7 +980,9 @@ class Tools:
     def event(self, event):
         if not self.running or event.get("id") != self.running:
             return
-        action = event["action"]
+        action = event.get("action")
+        if not isinstance(action, str) or not isinstance(event.get("value", ""), str):
+            return
         if self.running == "guest":
             if action in ("done", "error"):
                 self.clear_output()
@@ -940,7 +993,9 @@ class Tools:
                     show_qr(self.guest_qr, event["qr"])
         if action == "started" and self.stop.get_sensitive():
             self.status.set_label(tr("Running…"))
-        if value := event.get("value"):
+        # A terminal error can echo the entire guest URL. Never render it.
+        value = event.get("value")
+        if value and (self.running != "guest" or action == "output"):
             buf = self.output.get_buffer()
             buf.insert(buf.get_end_iter(), value[-self.OUTPUT_LIMIT:])
             excess = buf.get_char_count() - self.OUTPUT_LIMIT
@@ -973,6 +1028,7 @@ class Window(Adw.ApplicationWindow):
         self.progress_timer = None
         self.outgoing = {}
         self.staged = {}
+        self.encoding_image = False
         self.addresses = []
         self.lan_actions = []
         self.stack = Adw.ViewStack()
@@ -1308,9 +1364,10 @@ class Window(Adw.ApplicationWindow):
                                                     prehash=self.prehash.get_active(), **self.drive.settings()))
 
     def close_bridge(self, *_):
+        self.generation += 1
         self.stop_timer()
         if self.bridge:
-            self.bridge.close()
+            self.bridge.close(background=True)
             self.bridge = None
         self.cleanup_images()
         return False
@@ -1576,24 +1633,41 @@ class Window(Adw.ApplicationWindow):
         def submit(_, response):
             if response != "yes" or version != self.generation or self.recipient() != peer:
                 return
-            if len(self.staged) >= 4:
+            if self.encoding_image or len(self.staged) >= 4:
                 self.toast(tr("Wait for the previous images to finish processing"))
                 return
-            try:
-                data = texture.save_to_png_bytes()
-                if not data or data.get_size() > 64 << 20:
-                    raise ValueError()
-                folder = tempfile.TemporaryDirectory(prefix="TailShare-")
-                path = Path(folder.name) / "Clipboard.png"
+            self.encoding_image = True
+
+            def ready(folder):
+                self.encoding_image = False
+                if folder is None:
+                    if version == self.generation:
+                        self.toast(tr("Could not prepare a PNG of up to 64 MiB"))
+                    return GLib.SOURCE_REMOVE
+                path = str(Path(folder.name) / "Clipboard.png")
+                if (version == self.generation and self.recipient() == peer and
+                        self.post("clipboard-image", value=path, **peer)):
+                    self.staged[path] = folder
+                else:
+                    folder.cleanup()
+                return GLib.SOURCE_REMOVE
+
+            def encode():
+                # Gdk.Texture is immutable. Keep widgets and consent checks on the GTK loop.
+                folder = None
                 try:
-                    path.write_bytes(data.get_data())
-                    if self.post("clipboard-image", value=str(path), **peer):
-                        self.staged[str(path)] = folder
-                finally:
-                    if str(path) not in self.staged:
+                    data = texture.save_to_png_bytes()
+                    if not data or data.get_size() > 64 << 20:
+                        raise ValueError()
+                    folder = tempfile.TemporaryDirectory(prefix="TailShare-")
+                    (Path(folder.name) / "Clipboard.png").write_bytes(data.get_data())
+                except (OSError, ValueError, GLib.Error):
+                    if folder:
                         folder.cleanup()
-            except (OSError, ValueError, GLib.Error):
-                self.toast(tr("Could not prepare a PNG of up to 64 MiB"))
+                    folder = None
+                GLib.idle_add(ready, folder)
+
+            threading.Thread(target=encode, daemon=False).start()
         dialog.connect("response", submit)
         dialog.present(self)
 
@@ -1946,7 +2020,21 @@ class Window(Adw.ApplicationWindow):
             self.inbox.append(group)
 
     def event(self, e):
+        if not isinstance(e, dict) or not isinstance(e.get("type"), str):
+            return
         kind = e["type"]
+        if any(not isinstance(e[k], str) for k in ("value", "id", "fp", "qr", "self", "ip", "peer") if k in e):
+            return
+        if kind in ("pair", "offer", "received", "progress", "expired", "cancelled", "failed",
+                    "started", "hashing", "finished") and not e.get("id"):
+            return
+        if kind == "pair" and not e.get("fp"):
+            return
+        if kind == "ready" and not all(k in e for k in ("self", "fp", "qr")):
+            return
+        if any(not isinstance(e[k], list) or not all(isinstance(item, dict) for item in e[k])
+               for k in ("items", "tools", "peers") if e.get(k) is not None):
+            return
         if kind == "clipboard-imported":
             # Never remove a path provided by the helper. Only close our own temp dirs.
             folder = self.staged.pop(e.get("value"), None)
@@ -1957,6 +2045,8 @@ class Window(Adw.ApplicationWindow):
             self.connection.set_subtitle("Tailscale")
             self.update_network()
         elif kind == "interfaces":
+            if not isinstance(e.get("ips"), list) or not all(isinstance(ip, str) for ip in e["ips"]):
+                return
             for item in self.addresses:
                 self.lan.remove(item)
             self.addresses = []
@@ -2009,7 +2099,11 @@ class Window(Adw.ApplicationWindow):
             self.stack.set_visible_child_name("send")
         elif kind == "peers":
             if self.session:
-                self.set_peers(e["peers"])
+                peers = e.get("peers") or []
+                if all(isinstance(p.get("id"), str) and isinstance(p.get("name"), str)
+                       and isinstance(p.get("trusted"), bool) and isinstance(p.get("online"), bool)
+                       and isinstance(p.get("fp", ""), str) for p in peers):
+                    self.set_peers(peers)
         elif kind == "pair" and self.session:
             self.confirm_pin(e["id"], e["fp"])
         elif kind in ("error", "status"):

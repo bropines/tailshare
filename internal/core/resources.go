@@ -56,6 +56,7 @@ type ResourceStats struct {
 // ResourceBudget coordinates file work across engines. Its zero value is
 // ready for use. Share by pointer and do not copy after first use.
 type ResourceBudget struct {
+	driveFlight           cacheGate // shared in-flight SmartReader bytes
 	mu                    sync.Mutex
 	limits                ResourceLimits
 	thermal               ThermalLevel
@@ -63,6 +64,7 @@ type ResourceBudget struct {
 	idle                  [][]byte
 	idleBytes             int64
 	timer                 *time.Timer
+	idleUntil             time.Time
 	driveOrder            list.List
 	driveUsed             int64
 }
@@ -344,11 +346,25 @@ func (r *ResourceBudget) put(b []byte) {
 		r.idleBytes += int64(n)
 		r.idle = append(r.idle, b)
 		const keep = 10 * time.Second
+		r.idleUntil = time.Now().Add(keep)
 		if r.timer == nil {
-			r.timer = time.AfterFunc(keep, func() { r.mu.Lock(); r.trimBuffersLocked(); r.mu.Unlock() })
-		} else {
-			r.timer.Reset(keep)
+			r.timer = time.AfterFunc(keep, r.expireBuffers)
 		}
 	}
 	r.updateLocked()
+}
+
+// A callback may already be waiting for mu when a buffer is returned.
+// Check the newest deadline while holding the same lock as put.
+func (r *ResourceBudget) expireBuffers() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.timer == nil {
+		return
+	}
+	if left := time.Until(r.idleUntil); left > 0 {
+		r.timer.Reset(left)
+		return
+	}
+	r.trimBuffersLocked()
 }

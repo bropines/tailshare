@@ -37,7 +37,7 @@ func (s *Service) incomingEvent(ev ts.Event) {
 		if alias == "" {
 			return
 		}
-		if err := s.jobs.Set(ipc.Job{Handle: ev.ID, State: "offer", Peer: alias, Kind: ev.Kind, Total: ev.Total}); err != nil {
+		if err := s.setStatus(ipc.Job{Handle: ev.ID, State: "offer", Peer: alias, Kind: ev.Kind, Total: ev.Total}); err != nil {
 			return
 		}
 		s.in.offers[ev.ID] = ev
@@ -45,7 +45,7 @@ func (s *Service) incomingEvent(ev ts.Event) {
 		if _, ok := s.in.offers[ev.ID]; ok {
 			ev.Type = "running"
 			s.in.offers[ev.ID] = ev
-			_ = s.jobs.Set(ipc.Job{Handle: ev.ID, State: "running", Peer: s.alias(ev.PeerID), Kind: ev.Kind, Total: ev.Total})
+			_ = s.setStatus(ipc.Job{Handle: ev.ID, State: "running", Peer: s.alias(ev.PeerID), Kind: ev.Kind, Total: ev.Total})
 		}
 	} else if _, ok := s.in.offers[ev.ID]; ok {
 		delete(s.in.offers, ev.ID)

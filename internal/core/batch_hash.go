@@ -67,7 +67,7 @@ func (e *Engine) hashBatchFile(ctx context.Context, s *source, en *entry, progre
 		return ErrFile
 	}
 	en.SHA256 = sum
-	if progress != nil && en.Total <= chunkSize {
+	if en.Total <= chunkSize {
 		s.batchHash = sum
 	}
 	return nil

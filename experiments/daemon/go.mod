@@ -1,6 +1,6 @@
 module github.com/bropines/tailshare/experiments/daemon
 
-go 1.23.0
+go 1.27.5
 
 require (
 	github.com/bropines/tailshare v0.0.0

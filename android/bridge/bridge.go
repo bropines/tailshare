@@ -100,6 +100,8 @@ type Session struct {
 	route      *route
 	fp         string
 	events     chan ts.Event
+	eventMu    sync.Mutex
+	overflow   chan struct{}
 	mu         sync.Mutex
 	outgoing   context.CancelFunc
 	generation int64
@@ -134,7 +136,7 @@ func Open(root, prefix, self, pins, policy string, quota, rate, streams int64, e
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	s := &Session{ctx: ctx, stop: stop, fp: fp, route: r, events: make(chan ts.Event, 128)}
+	s := &Session{ctx: ctx, stop: stop, fp: fp, route: r, events: make(chan ts.Event, 128), overflow: make(chan struct{}, 1)}
 	s.engine, err = ts.New(ts.Config{
 		Authorize: auth, Certificate: cert, ReceiveDir: filepath.Join(root, "inbox"), MaxInboxBytes: quota, BytesPerSecond: rate, MaxStreams: int(streams), LowPower: eco, Compression: compress, DisableFastFiles: prehash,
 		Dial: r.dial, Identify: r.identify, Pin: func(id string) string {
@@ -169,14 +171,40 @@ func Open(root, prefix, self, pins, policy string, quota, rate, streams int64, e
 	return s, nil
 }
 func (s *Session) event(e ts.Event) {
-	if e.Type == "progress" && len(s.events) > 32 {
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	if (e.Type == "progress" || e.Outgoing) && len(s.events) > 32 {
 		return
 	}
 	select {
 	case s.events <- e:
+		return
 	default:
-		s.stop()
 	}
+	// A suspended UI cannot drain events. Keep the listener alive and
+	// replace a stale offer or progress record before dropping history.
+	var pending []ts.Event
+	for n := len(s.events); n > 0; n-- {
+		select {
+		case old := <-s.events:
+			if old.Outgoing || old.Type == "progress" || old.Type == "offer" && old.ID == e.ID && e.Type != "offer" {
+				continue
+			}
+			pending = append(pending, old)
+		default:
+		}
+	}
+	if len(pending) == cap(s.events) {
+		pending = pending[1:]
+		select {
+		case s.overflow <- struct{}{}:
+		default:
+		}
+	}
+	for _, old := range pending {
+		s.events <- old
+	}
+	s.events <- e
 }
 func (s *Session) Close()              { s.stop(); s.engine.Close() }
 func (s *Session) Fingerprint() string { return s.fp }
@@ -185,6 +213,8 @@ func (s *Session) Next() (string, error) {
 	select {
 	case <-s.ctx.Done():
 		return "", ts.ErrClosed
+	case <-s.overflow:
+		return encode(ts.Event{Type: "events-overflow"})
 	case ev := <-s.events:
 		return encode(ev)
 	}

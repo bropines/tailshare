@@ -106,6 +106,10 @@ func (s *speedSample) update(ev *Event) bool {
 	return true
 }
 
+func terminalTransferError(err error) bool {
+	return errors.Is(err, ErrFile) || errors.Is(err, ErrClosed) || errors.Is(err, ErrRejected) || errors.Is(err, ErrUntrusted) || errors.Is(err, ErrProtocol) || errors.Is(err, ErrExpired)
+}
+
 func retry(ctx context.Context, fn func() error) error {
 	delay := 250 * time.Millisecond
 	var lost, verified time.Time
@@ -114,10 +118,10 @@ func retry(ctx context.Context, fn func() error) error {
 			return ctx.Err()
 		}
 		err := fn()
-		switch err {
-		case nil, ErrFile, ErrClosed, ErrRejected, ErrUntrusted, ErrProtocol, ErrExpired:
+		switch {
+		case err == nil || terminalTransferError(err):
 			return err
-		case errVerifying:
+		case errors.Is(err, errVerifying):
 			lost = time.Time{}
 			if verified.IsZero() {
 				verified = time.Now()
@@ -207,6 +211,24 @@ func (c *streamController) observe(epoch int, n int64, t blockTiming) {
 
 func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src source, failed func()) (blockTiming, error) {
 	var timing blockTiming
+	// Workers hash immutable buffers in parallel with the next ordered
+	// whole-file read. Reuse this sum across attempts and resume probes.
+	var hashCost, hashQueue time.Duration
+	if src.buffer != nil && src.inlineHash == "" {
+		before := time.Now()
+		if r := e.cfg.Resources; r != nil {
+			if err := r.hash(ctx, e.ctx); err != nil {
+				return timing, err
+			}
+			hashQueue = time.Since(before)
+		}
+		started := time.Now()
+		src.inlineHash = digest(src.buffer)
+		hashCost = time.Since(started)
+		if r := e.cfg.Resources; r != nil {
+			r.releaseHash()
+		}
+	}
 	first := time.Now()
 	attempt := func(req *message) error {
 		queued := time.Now()
@@ -319,15 +341,15 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 		err := attempt(&req)
 		// An idle socket can expire between checkout and the PUT. Repeat
 		// this idempotent block once with a new reader and a fresh dial.
-		if req.reused && staleSocket(err) && ctx.Err() == nil && e.ctx.Err() == nil {
+		if req.reused && !terminalTransferError(err) && staleSocket(err) && ctx.Err() == nil && e.ctx.Err() == nil {
 			timing.retries++
 			err = attempt(&message{fresh: true})
 		}
-		switch err {
-		case ErrBusy:
-			timing.busy++
+		if err == nil || terminalTransferError(err) {
 			return err
-		case nil, ErrFile, ErrClosed, ErrRejected, ErrUntrusted, ErrProtocol, ErrExpired:
+		}
+		if errors.Is(err, ErrBusy) {
+			timing.busy++
 			return err
 		}
 		// A rejected PUT may close TCP before the sender finishes writing.
@@ -345,6 +367,8 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 		}
 		return err
 	})
+	timing.hash += hashCost
+	timing.queue += hashQueue
 	return timing, err
 }
 
@@ -361,7 +385,7 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 	defer stop()
 	defer func() {
 		if result != nil && e.ctx.Err() == nil {
-			if m.sparse && context.Cause(parent) == discardCause {
+			if m.sparse && context.Cause(parent) == errDiscardCause {
 				short, stop := context.WithTimeout(context.WithoutCancel(parent), 2*time.Second)
 				defer stop()
 				_ = e.exchange(short, peer, "POST", discard+m.ID, nil, "cancelled")
