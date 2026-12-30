@@ -2,7 +2,7 @@
 use super::*;
 
 #[cfg(windows)]
-fn local_path(path: &std::path::Path) -> bool {
+pub(super) fn local_path(path: &std::path::Path) -> bool {
     use std::{
         os::windows::fs::MetadataExt,
         path::{Component, Prefix},

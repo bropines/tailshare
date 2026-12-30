@@ -1,5 +1,11 @@
 # TailShare changelog
 
+## 1.0.0 development preview · unpublished
+
+- Add opt-in read-only Drive catalogs, bounded block caching, offline pins and desktop browsing.
+- Add two-way folder exchange with explicit deletion policy, local history and conflict copies.
+- Add optional local projection adapters, separate encrypted relay, delivery queues and transport controls. See [feature status](docs/one.md).
+
 ## [v0.3.7](https://github.com/bropines/tailshare/releases/tag/v0.3.7)
 
 - Offer individual files and images before reading the entire source. Compute SHA-256 during transmission and verify the complete file before publication. Batches keep the existing manifest.

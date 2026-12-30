@@ -6,6 +6,13 @@ use eframe::egui::{self, RichText, TextEdit, Ui};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 
+#[derive(Default, Copy, Clone, PartialEq)]
+struct Cache {
+    ram: u64,
+    disk: u64,
+    prefetch: bool,
+}
+
 #[derive(Default)]
 pub struct Setup {
     local: String,
@@ -23,6 +30,8 @@ pub struct Setup {
     saved_eco: bool,
     compression: bool,
     saved_compression: bool,
+    cache: Cache,
+    saved_cache: Cache,
 }
 
 fn qr_texture(ctx: &egui::Context, encoded: &str) -> Option<egui::TextureHandle> {
@@ -101,6 +110,12 @@ impl Setup {
                 self.saved_eco = self.eco;
                 self.compression = event["compression"] == true;
                 self.saved_compression = self.compression;
+                self.cache = Cache {
+                    ram: event["ram"].as_u64().unwrap_or_default(),
+                    disk: event["disk"].as_u64().unwrap_or_default(),
+                    prefetch: event["prefetch"] == true,
+                };
+                self.saved_cache = self.cache;
                 self.saved =
                     ["quota", "rate", "streams"].map(|k| event[k].as_u64().unwrap_or_default());
                 let units = self.units();
@@ -363,11 +378,15 @@ impl Setup {
             return None;
         }
         Some(
-            json!({"cmd":"settings","quota":quota,"rate":rate,"streams":streams,"eco":self.eco,"compression":self.compression}),
+            json!({"cmd":"settings","quota":quota,"rate":rate,"streams":streams,"eco":self.eco,"compression":self.compression, "ram": self.cache.ram, "disk": self.cache.disk, "prefetch": self.cache.prefetch}),
         )
     }
 
-    pub fn network(&mut self, ui: &mut Ui) -> Option<Value> {
+    pub fn disk_enabled(&self) -> bool {
+        self.saved_cache.disk > 0
+    }
+
+    pub fn network(&mut self, ui: &mut Ui, drive: bool) -> Option<Value> {
         let mut cmd = None;
         let connected = !self.local.is_empty();
         style::card(ui).show(ui, |ui| {
@@ -480,6 +499,23 @@ impl Setup {
                     "До двух потоков, без дополнительного сжатия.",
                     "Up to two streams, with optional compression disabled.",
                 ));
+                if drive {
+                    ui.separator();
+                    ui.horizontal(|ui| style::section(ui, "\u{e8b7}", tr("Кеш Drive", "Drive cache")));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(tr("ОЗУ, МиБ", "RAM, MiB"));
+                        ui.add(egui::DragValue::new(&mut self.cache.ram).range(0..=512));
+                        ui.label(tr("Диск, МиБ", "Disk, MiB"));
+                        ui.add(egui::DragValue::new(&mut self.cache.disk).range(0..=65536));
+                    });
+                    ui.checkbox(&mut self.cache.prefetch, tr("Читать блоки заранее", "Prefetch blocks"));
+                    ui.colored_label(style::palette(ui.ctx()).muted, tr(
+                        "0 отключает кеш. Для закрепления нужен дисковый кеш.",
+                        "0 disables caching. Pinning requires a disk cache.",
+                    ));
+                } else {
+                    self.cache = self.saved_cache;
+                }
                 let settings = self.settings();
                 if settings.is_none() {
                     ui.colored_label(
@@ -489,7 +525,7 @@ impl Setup {
                 }
                 let [quota, rate, streams] = self.saved;
                 let changed = settings.as_ref().is_some_and(|s| {
-                    s["quota"] != quota || s["rate"] != rate || s["streams"] != streams || self.eco != self.saved_eco || self.compression != self.saved_compression
+                    s["quota"] != quota || s["rate"] != rate || s["streams"] != streams || self.eco != self.saved_eco || self.compression != self.saved_compression || self.cache != self.saved_cache
                 });
                 if ui
                     .add_enabled_ui(changed, |ui| style::primary(ui, tr("Сохранить лимиты","Save limits")))
@@ -609,12 +645,33 @@ mod tests {
     }
 
     #[test]
+    fn drive_cache_defaults_and_roundtrip() {
+        let ctx = egui::Context::default();
+        let mut form = ready(&ctx);
+        assert!(!form.disk_enabled());
+        form.cache = Cache {
+            ram: 512,
+            disk: 65536,
+            prefetch: true,
+        };
+        assert!(!form.disk_enabled());
+        let mut cmd = form.settings().unwrap();
+        cmd["type"] = json!("ready");
+        cmd["self"] = json!("this");
+        form.update(&ctx, &cmd);
+        assert!(form.disk_enabled());
+        assert_eq!(form.settings().unwrap()["disk"], 65536);
+        assert_eq!(form.settings().unwrap()["ram"], 512);
+        assert_eq!(form.settings().unwrap()["prefetch"], true);
+    }
+
+    #[test]
     fn settings_bounds_and_roundtrip() {
         let ctx = egui::Context::default();
         let mut form = ready(&ctx);
         assert_eq!(
             form.settings().unwrap(),
-            json!({"cmd":"settings","quota":8388609,"rate":65537,"streams":12,"eco":false,"compression":false})
+            json!({"cmd":"settings","quota":8388609,"rate":65537,"streams":12,"eco":false,"compression":false,"ram":0,"disk":0,"prefetch":false})
         );
         form.update(
             &ctx,
@@ -624,7 +681,7 @@ mod tests {
         form.limits = ["8388608", "1073741824", "32"].map(str::to_string);
         assert_eq!(
             form.settings().unwrap(),
-            json!({"cmd":"settings","quota":8u64<<40,"rate":1u64<<40,"streams":32,"eco":false,"compression":false})
+            json!({"cmd":"settings","quota":8u64<<40,"rate":1u64<<40,"streams":32,"eco":false,"compression":false,"ram":0,"disk":0,"prefetch":false})
         );
         for limits in [
             ["0", "0", "0"],
@@ -647,7 +704,7 @@ mod tests {
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.set_width(620.);
-                    form.network(ui);
+                    form.network(ui, false);
                 });
             });
         }
@@ -685,7 +742,7 @@ mod tests {
                         let cmd = if pairing {
                             form.pairing(ui)
                         } else {
-                            form.network(ui)
+                            form.network(ui, false)
                         };
                         assert!(cmd.is_none());
                         assert!(ui.min_rect().width() <= 621., "{}", ui.min_rect().width());

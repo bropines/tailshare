@@ -47,8 +47,19 @@ const programHelp = `Usage:
   tailshare nearby bluetooth | advertise | usb [PRIVATE_IPV4]
   tailshare guest PRIVATE_IPV4 FILE
   tailshare clip send|paste|open PEER | history
-  tailshare sync push --peer ID [--full] [--dry-run] DIR
+  tailshare sync push --peer ID [--ac] [--network UUID] [--full] [--dry-run] DIR
   tailshare sync inbox --peer ID --accept --max-bytes N [--output NEW_DIR]
+  tailshare sync exchange --peer ID [--ac] [--network UUID] --share NAME --accept --max-bytes N [--listen] [--delete] DIR
+  tailshare sync history DIR
+  tailshare sync restore --version ID DIR
+  tailshare drive share --peers ID [--ttl 1h] DIR
+  tailshare drive ls --peers ID
+  tailshare drive dav --peers ID [--ttl 1h]
+  tailshare drive project-folder --peers ID [--ttl 1h]
+  tailshare drive pin --peers IDs --disk MiB SNAPSHOT
+  tailshare drive offline PROFILE list|clear
+  tailshare drive offline PROFILE remove SNAPSHOT
+  tailshare drive offline PROFILE get SNAPSHOT NEW_PATH
   tailshare drive serve --peers IDs [--ttl 1h] FILE
   tailshare drive get --peers IDs [--basis OLD] SNAPSHOT NEW_PATH
   tailshare drive cat --peers IDs [--offset N --length N] SNAPSHOT

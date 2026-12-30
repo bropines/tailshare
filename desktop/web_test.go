@@ -167,3 +167,95 @@ func TestWebStandaloneLifecycle(t *testing.T) {
 		t.Fatal("shutdown hung")
 	}
 }
+
+func TestWebDriveScopedResults(t *testing.T) {
+	for _, hosted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hosted=%t", hosted), func(t *testing.T) {
+			var cmd uiCommand
+			w := &webSession{host: "127.0.0.1:1234", token: "test", hosted: hosted, submit: func(c uiCommand) bool { cmd = c; return true }}
+			emit := func(m uiMsg) {
+				if hosted {
+					(&hostedWeb{session: w}).Broadcast(m)
+					return
+				}
+				var e webEvent
+				data, _ := json.Marshal(m)
+				if err := json.Unmarshal(data, &e); err != nil {
+					t.Fatal(err)
+				}
+				w.apply(e)
+			}
+			post := func(r webRequest, status int) string {
+				t.Helper()
+				b, _ := json.Marshal(r)
+				res := webPost(w, string(b), nil)
+				if res.Code != status || strings.Contains(res.Body.String(), "PRIVATE") {
+					t.Fatal(res.Code, res.Body.String())
+				}
+				return res.Body.String()
+			}
+			fp, id := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+			emit(uiMsg{"type": "ready", "self": "self"})
+			peers := func(online, trusted bool) {
+				emit(uiMsg{"type": "peers", "peers": []webPeer{{ID: "peer", FP: fp, Trusted: trusted, Online: online}}})
+			}
+			list := webRequest{Cmd: "drive-list", ID: "peer", FP: fp, Confirm: true}
+			peers(true, false)
+			post(list, 400)
+			peers(false, true)
+			post(list, 400)
+			peers(true, true)
+			for _, r := range []webRequest{
+				{Cmd: "drive-list", ID: "peer", FP: fp},
+				{Cmd: "drive-list", ID: "peer", FP: id, Confirm: true},
+				{Cmd: "drive-preview", ID: "peer", FP: fp, Value: id, Confirm: true},
+				{Cmd: "drive-preview", Value: id, Confirm: true},
+				{Cmd: "drive-get", ID: "peer", FP: fp, Value: id, Confirm: true},
+				{Cmd: "drive-share", ID: "peer", FP: fp, Value: "/private", Confirm: true},
+			} {
+				post(r, 400)
+			}
+			submit := func(r webRequest) string {
+				var request string
+				if json.Unmarshal([]byte(post(r, 202)), &request) != nil || !requestID.MatchString(request) || request != cmd.Request || cmd.ID != r.ID || cmd.FP != r.FP || cmd.Cmd != r.Cmd || cmd.Value != r.Value || len(cmd.Paths) > 0 {
+					t.Fatal(cmd)
+				}
+				return request
+			}
+			state := webRequest{Cmd: "state", ID: "peer", FP: fp, Request: submit(list)}
+			emit(uiMsg{"type": "drive", "peer": "peer", "action": "list", "items": []uiMsg{{"name": "PRIVATE", "id": id}}})
+			post(state, 200)
+			emit(uiMsg{"type": "drive", "peer": "peer", "action": "list", "request": state.Request, "items": []uiMsg{{"name": "notes", "id": id, "path": "PRIVATE"}, {"name": "folder", "id": fp, "dir": true}}})
+			if !strings.Contains(post(state, 200), "notes") {
+				t.Fatal("missing catalog")
+			}
+			preview := webRequest{Cmd: "drive-preview", ID: "peer", FP: fp, Request: state.Request, Value: fp, Confirm: true}
+			post(preview, 400)
+			preview.Value = strings.Repeat("de", 32)
+			post(preview, 400)
+			preview.Value = id
+			state.Request = submit(preview)
+			post(preview, 400)
+			emit(uiMsg{"type": "drive", "peer": "peer", "action": "preview", "request": preview.Request, "value": "PRIVATE"})
+			emit(uiMsg{"type": "drive", "peer": "other", "action": "preview", "request": state.Request, "value": "PRIVATE"})
+			post(state, 200)
+			emit(uiMsg{"type": "drive", "peer": "peer", "action": "preview", "request": state.Request, "value": "<script>notes</script>"})
+			if result := post(state, 200); !strings.Contains(result, "notes") || strings.Contains(result, "<script>") {
+				t.Fatal(result)
+			}
+			if strings.Contains(post(webRequest{Cmd: "state"}, 200), "notes") {
+				t.Fatal("content leaked to general state")
+			}
+			preview.Request = state.Request
+			state.Request = submit(preview)
+			emit(uiMsg{"type": "drive", "peer": "peer", "action": "error", "request": state.Request, "value": "PRIVATE"})
+			if !strings.Contains(post(state, 200), "error") {
+				t.Fatal("missing error")
+			}
+			peers(false, true)
+			peers(true, true)
+			preview.Request = state.Request
+			post(preview, 400)
+		})
+	}
+}

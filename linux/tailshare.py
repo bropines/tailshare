@@ -15,7 +15,7 @@ import time
 from urllib.parse import urlsplit
 import unicodedata
 
-from tailshare_i18n import LANGUAGE, OPTIONS, load_choice, save_choice, service_message, size_text, tr
+from tailshare_i18n import LANGUAGE, OPTIONS, load_choice, save_choice, load_drive, save_drive, service_message, size_text, tr
 
 # Set the language of in-process GTK controls before the toolkit starts.
 # Applications launched for links keep the desktop's own language preference.
@@ -310,6 +310,356 @@ class Bridge:
                 self.proc.wait()
 
 
+class Drive:
+    """The local opt-in only shows the page. A share requires fresh consent."""
+    PAGE_SIZE = 30
+
+    def __init__(self, window):
+        self.window = window
+        self.toggle = Adw.SwitchRow(title=tr("Show Drive"), active=load_drive(),
+                                    subtitle=tr("Browse paired devices. Sharing a folder requires confirmation."))
+        self.ram = Adw.SpinRow.new_with_range(0, 512, 1)
+        self.ram.set_title(tr("Drive memory cache, MiB"))
+        self.disk = Adw.SpinRow.new_with_range(0, 65536, 1)
+        self.disk.set_title(tr("Drive disk cache, MiB"))
+        self.disk.set_subtitle(tr("0 disables caching. Pinning requires a disk cache."))
+        self.prefetch = Adw.SwitchRow(title=tr("Prefetch Drive blocks"))
+        self.controls = (self.ram, self.disk, self.prefetch)
+        for spin in (self.ram, self.disk):
+            spin.connect("notify::value", window.update_limits)
+        self.prefetch.connect("notify::active", window.update_limits)
+        self.toggle.connect("notify::active", self.changed)
+        self.page, page = window.page("drive", "Drive", "drive-harddisk-symbolic")
+        page.set_spacing(12)
+        top = Adw.PreferencesGroup()
+        page.append(top)
+        self.sharing = row(tr("Read-only for one hour"), icon="folder-publicshare-symbolic")
+        self.sharing.add_suffix(button(lambda: self.request("stop"), label=tr("Stop sharing")))
+        top.add(self.sharing)
+        self.mounted = row("WebDAV", icon="folder-remote-symbolic")
+        self.mounted.add_suffix(button(lambda: self.request("unmount"), label=tr("Disconnect")))
+        top.add(self.mounted)
+        self.reveal = Gtk.ToggleButton(label=tr("Show secret address"))
+        self.address = Gtk.Label(selectable=True, wrap=True, wrap_mode=Pango.WrapMode.CHAR)
+        self.reveal.connect("toggled", self.toggle_address)
+        window.stack.connect("notify::visible-child", lambda *_: self.reveal.set_active(False))
+        page.append(self.reveal)
+        page.append(self.address)
+        self.device = Adw.ComboRow(title=tr("Trusted device"), use_subtitle=True, use_markup=False)
+        self.device.connect("notify::selected", self.selected)
+        top.add(self.device)
+        self.remote = Gtk.Box(spacing=8, homogeneous=True)
+        self.browse = button(lambda: self.request("list", **self.peer()), label=tr("Browse files"),
+                             style="suggested-action")
+        self.share = button(self.choose_share, label=tr("Share folder…"))
+        self.remote.append(self.browse)
+        self.remote.append(self.share)
+        page.append(self.remote)
+        self.mount = button(self.ask_mount, label=tr("Connect WebDAV…"))
+        page.append(self.mount)
+        self.local = Gtk.Box(spacing=8, homogeneous=True)
+        self.pins = button(lambda: self.request("pins"), label=tr("Pinned files"))
+        self.local.append(self.pins)
+        self.local.append(button(self.clear, label=tr("Clear cache…")))
+        page.append(self.local)
+        progress = Gtk.Box(spacing=8)
+        self.spinner = Gtk.Spinner()
+        progress.append(self.spinner)
+        self.status = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, xalign=0, hexpand=True)
+        progress.append(self.status)
+        self.cancel = button(self.cancel_request, label=tr("Cancel"))
+        progress.append(self.cancel)
+        page.append(progress)
+        self.results = Gtk.Box(orientation=V, spacing=8)
+        page.append(self.results)
+        self.search = Gtk.SearchEntry(placeholder_text=tr("Search by name or path"))
+        self.search.connect("search-changed", lambda *_: self.render(0))
+        self.results.append(self.search)
+        self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.listbox.add_css_class("boxed-list")
+        self.results.append(self.listbox)
+        pager = Gtk.Box(spacing=8)
+        self.previous = button(lambda: self.render(self.offset - self.PAGE_SIZE),
+                               icon="go-previous-symbolic", tip=tr("Previous page"))
+        self.count = Gtk.Label(hexpand=True)
+        self.next = button(lambda: self.render(self.offset + self.PAGE_SIZE),
+                           icon="go-next-symbolic", tip=tr("Next page"))
+        for widget in (self.previous, self.count, self.next):
+            pager.append(widget)
+        self.results.append(pager)
+        self.peers = []
+        self.show_controls()
+        self.reset()
+
+    def settings(self):
+        return dict(ram=int(self.ram.get_value()), disk=int(self.disk.get_value()),
+                    prefetch=self.prefetch.get_active())
+
+    def restore(self):
+        session = self.window.session or {}
+        self.ram.set_value(session.get("ram", 0))
+        self.disk.set_value(session.get("disk", 0))
+        self.prefetch.set_active(session.get("prefetch", False))
+        self.update()
+
+    def show_controls(self):
+        enabled = self.toggle.get_active()
+        self.page.set_visible(enabled)
+        for control in self.controls:
+            control.set_visible(enabled)
+
+    def changed(self, *_):
+        self.show_controls()
+        if not self.toggle.get_active():
+            self.reset()
+            self.restore()
+        try:
+            save_drive(self.toggle.get_active())
+        except OSError:
+            self.window.toast(tr("Could not save the Drive preference"))
+
+    def reset(self):
+        self.pending = None
+        self.hide_mount()
+        self.sharing.set_visible(False)
+        self.sharing.set_subtitle("")
+        self.status.set_text("")
+        self.clear_list()
+        self.update()
+
+    def clear_list(self):
+        self.source = None
+        self.items = []
+        self.search.set_text("")
+        self.results.set_visible(False)
+        self.render(0)
+
+    def update(self):
+        busy = bool(self.pending)
+        sharing = self.sharing.get_visible()
+        mounted = self.mounted.get_visible()
+        self.toggle.set_sensitive(not busy and not sharing and not mounted)
+        self.mount.set_visible(not mounted)
+        self.mount.set_sensitive(bool(self.peer()) and not busy)
+        self.device.set_sensitive(bool(self.peers) and not busy)
+        self.remote.set_sensitive(bool(self.peer()) and not busy)
+        self.share.set_sensitive(not sharing)
+        self.local.set_sensitive(bool(self.window.session) and not busy)
+        self.results.set_sensitive(not busy)
+        self.spinner.set_visible(busy)
+        self.spinner.set_spinning(busy)
+        self.cancel.set_visible(busy and self.pending[0] != "clear")
+
+    def cancel_request(self):
+        if self.pending:
+            self.request({"share": "stop", "mount": "unmount"}.get(self.pending[0], "cancel"))
+
+    def peer(self):
+        i = self.device.get_selected()
+        return self.peers[i] if i < len(self.peers) else {}
+
+    def set_peers(self, peers):
+        old = self.peer()
+        trusted = [p for p in peers if p.get("trusted") and PIN.fullmatch(p.get("fp", ""))]
+        entries = [dict(id=p["id"], fp=p["fp"]) for p in trusted]
+        # ComboRow may briefly select the first element while replacing its model.
+        self.replacing = True
+        labels = [plain(p.get("name") or p["id"]) + " · " + plain(p["id"]) for p in trusted]
+        self.device.set_model(Gtk.StringList.new(labels or [tr("No paired devices")]))
+        self.device.set_selected(entries.index(old) if old in entries else 0)
+        self.peers = entries
+        self.replacing = False
+        self.selected()
+
+    def selected(self, *_):
+        if getattr(self, "replacing", False):
+            return
+        self.update()
+        if self.source and self.source != self.peer():
+            self.clear_list()
+            self.status.set_text("")
+
+    def request(self, action, **fields):
+        if not self.toggle.get_active() or not self.window.session:
+            return
+        if self.pending and action not in ("stop", "cancel", "unmount"):
+            return
+        if action in ("list", "share", "pin", "mount") or "id" in fields:
+            if not self.peer() or any(fields.get(k) != v for k, v in self.peer().items()):
+                self.window.toast(tr("Device changed. Refresh the list."))
+                return
+        if not self.window.post("drive-" + action, **fields):
+            return
+        if action in ("list", "pins"):
+            self.clear_list()
+        if action not in ("stop", "cancel", "unmount"):
+            self.pending = (action, fields)
+            self.status.remove_css_class("error")
+            self.status.set_text(tr("Saving…") if action in ("get", "pin") else tr("Working…"))
+            self.update()
+
+    def ask_mount(self):
+        peer = self.peer()
+        if peer:
+            self.window.confirm(tr("Connect WebDAV for one hour?"),
+                                tr("Read files from {peer} in Files. Read files may remain on this computer. Anyone with the secret address on this computer can access the folder. Keep the address private.",
+                                   peer=plain(peer["id"])), tr("Connect"),
+                                lambda: self.request("mount", **peer), preview=fp_display(peer["fp"]))
+
+    def toggle_address(self, *_):
+        show = bool(self.url and self.reveal.get_active())
+        self.address.set_text(self.url if show else "")
+        self.address.set_visible(show)
+        self.reveal.set_label(tr("Hide secret address") if show else tr("Show secret address"))
+
+    def hide_mount(self):
+        self.url = ""
+        self.reveal.set_active(False)
+        self.toggle_address()
+        self.reveal.set_visible(False)
+        self.mounted.set_visible(False)
+        self.mounted.set_subtitle("")
+
+    def choose_share(self):
+        peer = self.peer()
+
+        def review(paths):
+            folder = Path(paths[0])
+            if not folder.is_absolute() or folder.parent == folder or not str(folder).isprintable():
+                self.window.toast(tr("Choose a local folder below the filesystem root"))
+                return
+            self.window.confirm(tr("Allow reading for one hour?"),
+                                tr("{peer} can read and copy all files, including hidden files, in this folder and every subfolder. Stop sharing earlier in Drive.",
+                                   peer=plain(peer["id"])),
+                                tr("Share"), lambda: self.request("share", **peer, value=str(folder)),
+                                preview=str(folder) + "\n\n" + fp_display(peer["fp"]))
+
+        if peer:
+            self.window.choose("select_folder", review)
+
+    def clear(self):
+        self.window.confirm(tr("Clear Drive cache?"), tr("This also deletes pinned copies on this computer."),
+                            tr("Clear"), lambda: self.request("clear"))
+
+    def save(self, request):
+        def output(paths):
+            if Path(paths[0]).is_absolute() and not os.path.lexists(paths[0]):
+                self.request("get", paths=paths, **request)
+            else:
+                self.window.toast(tr("Choose a new local file"))
+
+        self.window.choose("save", output)
+
+    def render(self, offset):
+        while self.listbox.get_first_child():
+            self.listbox.remove(self.listbox.get_first_child())
+        query = self.search.get_text().strip().casefold()
+        matches = [item for item in self.items if query in item["name"].casefold()]
+        self.offset = max(0, offset) if offset < len(matches) else 0
+        end = min(len(matches), self.offset + self.PAGE_SIZE)
+        self.previous.set_sensitive(self.offset > 0)
+        self.next.set_sensitive(end < len(matches))
+        self.count.set_text(f"{self.offset+1}–{end} / {len(matches)}" if end else tr("No files"))
+        for item in matches[self.offset:end]:
+            if item.get("dir"):
+                self.listbox.append(row(item["name"], tr("Folder"), "folder-symbolic"))
+                continue
+            entry = row(item["name"], size_text(item.get("size", 0)))
+            entry.set_title_lines(2)
+            entry.set_tooltip_text(plain(item["name"]))
+            fields = dict(self.source, value=item["id"])
+            entry.add_suffix(button(lambda q=fields: self.request("preview", **q),
+                                    icon="view-reveal-symbolic", tip=tr("Text preview"), style="flat"))
+            if self.source:
+                pin = button(lambda q=fields: self.request("pin", **q), icon="starred-symbolic",
+                             tip=tr("Pin offline"), style="flat")
+                if not self.window.session.get("disk"):
+                    pin.set_sensitive(False)
+                    pin.set_tooltip_text(tr("Enable disk caching in Network"))
+                entry.add_suffix(pin)
+            entry.add_suffix(button(lambda q=fields: self.save(q), icon="document-save-as-symbolic",
+                                    tip=tr("Save a copy…")))
+            self.listbox.append(entry)
+
+    def event(self, event):
+        action = event["action"]
+        value = event.get("value", "")
+        if action == "unmount":
+            if self.pending and self.pending[0] == "mount":
+                self.pending = None
+                self.status.set_text("")
+            self.hide_mount()
+            if not self.pending:
+                self.status.set_text("")
+            self.update()
+            self.window.toast(tr("WebDAV disconnected"))
+            return
+        if action == "stop":
+            if self.pending and self.pending[0] == "share":
+                self.pending = None
+                self.status.set_text("")
+            self.sharing.set_visible(False)
+            self.sharing.set_subtitle("")
+            self.update()
+            self.window.toast(tr("Sharing stopped"))
+            return
+        if action == "error":
+            self.pending = None
+            self.status.add_css_class("error")
+            self.status.set_text(tr("Drive operation failed · {reason}", reason=plain(value)))
+            self.update()
+            return
+        if not self.pending or action not in ("cancel", self.pending[0]):
+            return
+        _, fields = self.pending
+        self.pending = None
+        self.status.set_text("")
+        if action == "mount":
+            match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/[A-Za-z0-9_-]+/", value)
+            if (not match or int(match[1]) > 65535 or fields != self.peer()
+                    or event.get("peer") != fields["id"]):
+                self.request("unmount")
+                self.status.set_text(tr("Cannot verify WebDAV connection"))
+            else:
+                self.url = "dav://" + value.removeprefix("http://")
+                self.mounted.set_subtitle(plain(fields["id"]) + " · " + tr("Read-only for one hour"))
+                self.mounted.set_visible(True)
+                self.reveal.set_visible(True)
+                self.status.set_text(tr("In Files, press Ctrl+L and enter the secret address."))
+        elif action == "share":
+            self.sharing.set_subtitle(plain(fields["id"] + " · " + fields["value"]))
+            self.sharing.set_visible(True)
+        elif action == "cancel":
+            self.status.set_text(tr("Operation cancelled"))
+        elif "id" in fields and (event.get("peer") not in (None, "", fields["id"]) or
+                                 any(self.peer().get(k) != fields[k] for k in ("id", "fp"))):
+            self.status.set_text(tr("Device changed. Refresh the list."))
+        elif action in ("list", "pins"):
+            self.source = fields
+            self.items = event.get("items") or []
+            self.status.set_text(tr("Pinned files") if action == "pins" else tr("Files"))
+            self.render(0)
+            self.results.set_visible(True)
+        elif action == "preview":
+            dialog = Adw.AlertDialog(heading=tr("Text preview"))
+            text = Gtk.Label(label=value.replace("\0", "�"), selectable=True, wrap=True,
+                             wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=48, xalign=0)
+            dialog.set_extra_child(Gtk.ScrolledWindow(child=text, max_content_height=300,
+                                                       propagate_natural_height=True,
+                                                       hscrollbar_policy=Gtk.PolicyType.NEVER))
+            dialog.add_response("close", tr("Close"))
+            dialog.present(self.window)
+        elif action == "get":
+            self.status.set_text(tr("Saved · {path}", path=plain(fields["paths"][0])))
+        elif action == "pin":
+            self.status.set_text(tr("Available offline"))
+        elif action == "clear":
+            if self.source == {}:
+                self.clear_list()
+            self.status.set_text(tr("Cache cleared"))
+        self.update()
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, backend):
         super().__init__(application=app, title="TailShare", default_width=820, default_height=710)
@@ -354,6 +704,7 @@ class Window(Adw.ApplicationWindow):
         self.inbox = Gtk.Box(orientation=V, spacing=12)
         inbox.append(self.inbox)
         self.pair_ui()
+        self.drive = Drive(self)
         self.network_ui()
         self.connect("close-request", self.close_bridge)
         self.disconnected()
@@ -537,6 +888,9 @@ class Window(Adw.ApplicationWindow):
             description=tr("Choose a private IPv4 address. Devices on the subnet can discover your name and "
                            "LAN fingerprint. Uses TCP 28116 and UDP 28117."))
         page.append(self.lan)
+        features = Adw.PreferencesGroup()
+        features.add(self.drive.toggle)
+        page.append(features)
         limits = Adw.PreferencesGroup(title=tr("Profile limits"),
             description=tr("Applies to all outgoing files combined. Set to 0 for unlimited speed."))
         self.quota = Adw.SpinRow.new_with_range(1, 8 << 20, 1)
@@ -554,6 +908,8 @@ class Window(Adw.ApplicationWindow):
         limits.add(self.compression)
         self.compression.connect("notify::active", self.update_limits)
         limits.add(self.eco)
+        for setting in self.drive.controls:
+            limits.add(setting)
         self.apply = button(self.apply_limits, label=tr("Apply…"), style="suggested-action")
         limits.set_header_suffix(self.apply)
         self.eco.connect("notify::active", self.update_limits)
@@ -600,6 +956,8 @@ class Window(Adw.ApplicationWindow):
                                   or rate != self.session.get("rate", 0) >> 10
                                   or int(self.streams.get_value()) != self.session.get("streams", 0)
                                   or self.compression.get_active() != self.session.get("compression", False)
+                                  or any(self.session.get(key, 0) != value
+                                         for key, value in self.drive.settings().items())
                                   or self.eco.get_active() != self.session.get("eco", False))
         self.apply.set_sensitive(bool(dirty and valid))
 
@@ -630,7 +988,8 @@ class Window(Adw.ApplicationWindow):
                      tr("Applying these settings reconnects TailShare. Active transfers will stop, "
                         "and your draft and session history will be cleared."),
                      tr("Apply"), lambda: self.post("settings", quota=quota << 20, rate=rate << 10,
-                                                    streams=streams, eco=eco, compression=self.compression.get_active()))
+                                                    streams=streams, eco=eco, compression=self.compression.get_active(),
+                                                    **self.drive.settings()))
 
     def close_bridge(self, *_):
         self.stop_timer()
@@ -652,6 +1011,7 @@ class Window(Adw.ApplicationWindow):
     def disconnected(self):
         self.generation += 1
         self.session = None
+        self.drive.reset()
         self.self_row.set_title(tr("Device ID"))
         self.self_row.set_subtitle("")
         self.link.set_active(False)
@@ -722,6 +1082,7 @@ class Window(Adw.ApplicationWindow):
         dialog.present(self)
 
     def set_peers(self, peers):
+        self.drive.set_peers(peers)
         old = self.current()
         self.peers = peers
         labels = []
@@ -1281,9 +1642,12 @@ class Window(Adw.ApplicationWindow):
             self.update_network()
         elif kind in ("partials", "resumable") and self.session:
             self.recovery(e.get("items") or [], kind == "resumable")
+        elif kind == "drive" and self.session:
+            self.drive.event(e)
         elif kind == "ready":
             self.disconnected()
             self.session = e
+            self.drive.restore()
             self.selected()
             self.limits.set_sensitive(True)
             self.quota.set_value(e.get("quota", 8 << 30) >> 20)

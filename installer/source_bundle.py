@@ -24,6 +24,11 @@ def add(archive, name, data):
     archive.addfile(info, io.BytesIO(data))
 
 
+def escape_path(value):
+    # Go module proxy encodes uppercase ASCII letters with ! plus lowercase.
+    return "".join("!" + c.lower() if "A" <= c <= "Z" else c for c in value)
+
+
 def main(folder):
     if run("git", "status", "--porcelain"):
         raise SystemExit("Build from a clean checkout")
@@ -37,6 +42,14 @@ def main(folder):
     hashes = {(p["name"], p["version"]): p["checksum"] for p in lock["package"] if "checksum" in p}
     desktop = ROOT / "desktop"
     go_sums = set((desktop / "go.sum").read_text().splitlines())
+    optional = set()
+    for folder_name in ("relay", "fuse"):
+        sums = (ROOT / folder_name / "go.sum").read_text().splitlines()
+        go_sums.update(sums)
+        for line in sums:
+            name, version, _ = line.split()
+            if not version.endswith("/go.mod"):
+                optional.add(f"{name}@{version}")
     # Offline resolution needs manifests beyond packages linked in the binary.
     registry = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
                               "--filter-platform", "x86_64-pc-windows-gnu",
@@ -63,20 +76,20 @@ def main(folder):
             name, version, checksum = entry.split()
             if not version.endswith("/go.mod"):
                 continue
-            path = f"{name}/@v/{version.removesuffix('/go.mod')}.mod"
+            path = escape_path(f"{name}/@v/{version.removesuffix('/go.mod')}.mod")
             data = (proxy / path).read_bytes()
             digest = hashlib.sha256(data).hexdigest() + "  go.mod\n"
             if "h1:" + base64.b64encode(hashlib.sha256(digest.encode()).digest()).decode() != checksum:
                 raise ValueError(path)
             add(archive, "dependencies/go/" + path, data)
-        for module in (INVENTORY / "go-modules.txt").read_text().splitlines():
+        for module in sorted(optional.union((INVENTORY / "go-modules.txt").read_text().splitlines())):
             meta = json.loads(run("go", "mod", "download", "-json", module, cwd=desktop))
             name, version = module.split("@")
             for suffix, key in (("", "Sum"), ("/go.mod", "GoModSum")):
                 if f"{name} {version}{suffix} {meta[key]}" not in go_sums:
                     raise ValueError(module)
             for ext, key in (("zip", "Zip"), ("info", "Info")):
-                add(archive, f"dependencies/go/{name}/@v/{version}.{ext}", Path(meta[key]).read_bytes())
+                add(archive, escape_path(f"dependencies/go/{name}/@v/{version}.{ext}"), Path(meta[key]).read_bytes())
     print(output)
 
 

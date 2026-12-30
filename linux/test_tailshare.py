@@ -57,6 +57,139 @@ class AppTest(unittest.TestCase):
         self.w.close()
         self.pipe.close.assert_called_once()
 
+    def enable_drive(self):
+        drive = self.w.drive
+        with patch("tailshare.save_drive") as save:
+            drive.toggle.set_active(True)
+            save.assert_called_once_with(True)
+        self.w.stack.set_visible_child_name("drive")
+        return drive
+
+    def test_drive_share_requires_consent_and_matching_pin(self):
+        d = self.w.drive
+        self.assertFalse(d.page.get_visible())
+        self.assertFalse(d.ram.get_visible())
+        self.pipe.post.reset_mock()
+        d.request("list", id="nOne", fp=FP)
+        self.enable_drive()
+        self.assertTrue(d.page.get_visible())
+        with patch.object(self.w, "choose", side_effect=lambda mode, fn: fn(["/tmp/folder"])), \
+                patch.object(self.w, "confirm") as ask:
+            d.share.emit("clicked")
+            self.pipe.post.assert_not_called()
+            self.assertIn("/tmp/folder", ask.call_args.kwargs["preview"])
+            ask.call_args.args[3]()
+            self.pipe.post.assert_called_once_with("drive-share", id="nOne", fp=FP, value="/tmp/folder")
+            self.w.event(dict(type="drive", action="share", peer="nOne"))
+            self.assertTrue(d.sharing.get_visible())
+            self.assertFalse(d.toggle.get_sensitive())
+            d.browse.emit("clicked")
+            d.request("stop")
+            self.pipe.post.assert_called_with("drive-stop")
+            self.w.event(dict(type="drive", action="stop"))
+            self.assertFalse(d.sharing.get_visible())
+            self.assertTrue(d.cancel.get_visible())
+            d.cancel.emit("clicked")
+            self.pipe.post.assert_called_with("drive-cancel")
+            self.w.event(dict(type="drive", action="cancel"))
+            self.assertTrue(d.toggle.get_sensitive())
+            self.w.set_peers([dict(PEERS["peers"][0], fp="2"*64)])
+            self.pipe.post.reset_mock()
+            ask.call_args.args[3]()
+            self.pipe.post.assert_not_called()
+
+    def test_drive_webdav_secret_is_opt_in(self):
+        d = self.enable_drive()
+        self.pipe.post.reset_mock()
+        with patch.object(self.w, "confirm") as ask, patch.object(self.w, "copy") as copy:
+            d.mount.emit("clicked")
+            self.pipe.post.assert_not_called()
+            ask.call_args.args[3]()
+            self.pipe.post.assert_called_once_with("drive-mount", id="nOne", fp=FP)
+            self.w.event(dict(type="drive", action="mount", peer="nOne", value="http://127.0.0.1:4433/secret/"))
+            self.assertFalse(d.toggle.get_sensitive())
+            self.assertEqual(d.address.get_text(), "")
+            d.reveal.set_active(True)
+            self.assertEqual(d.address.get_text(), "dav://127.0.0.1:4433/secret/")
+            d.request("unmount")
+            self.pipe.post.assert_called_with("drive-unmount")
+            self.w.event(dict(type="drive", action="unmount"))
+            self.assertEqual(d.address.get_text(), "")
+            self.assertFalse(d.reveal.get_visible())
+            copy.assert_not_called()
+            d.request("mount", **d.peer())
+            self.w.event(dict(type="drive", action="mount", peer="nOne", value="http://127.0.0.1:80@other/key/"))
+            self.pipe.post.assert_called_with("drive-unmount")
+            self.assertEqual(d.url, "")
+
+    def test_drive_preview_and_cancel_preparation(self):
+        d = self.enable_drive()
+        d.request("share", **d.peer(), value="/tmp/folder")
+        d.cancel.emit("clicked")
+        self.pipe.post.assert_called_with("drive-stop")
+        self.w.event(dict(type="drive", action="cancel"))
+        self.assertTrue(d.toggle.get_sensitive())
+        d.request("preview", **d.peer(), value="item")
+        self.pipe.post.assert_called_with("drive-preview", id="nOne", fp=FP, value="item")
+        with patch("tailshare.Adw.AlertDialog") as dialog:
+            self.w.event(dict(type="drive", action="preview", peer="nOne", value="<b>plain text</b>"))
+            dialog.return_value.present.assert_called_once_with(self.w)
+
+    def test_drive_remote_search_paging_and_stale_results(self):
+        d = self.enable_drive()
+        self.w.set_default_size(360, 600)
+        d.browse.emit("clicked")
+        self.pipe.post.assert_called_with("drive-list", id="nOne", fp=FP)
+        items = [dict(name="dir/файл" + str(i), id=str(i), size=i) for i in range(44)]
+        self.w.event(dict(type="drive", action="list", peer="nOne", items=items))
+        self.assertTrue(d.next.get_sensitive())
+        d.next.emit("clicked")
+        self.assertTrue(d.previous.get_sensitive())
+        d.search.set_text("ФАЙЛ38")
+        d.search.emit("search-changed")
+        spin(.3)
+        self.assertLessEqual(self.w.get_width(), 380)
+        self.assertEqual(d.listbox.get_first_child().get_title(), "dir/файл38")
+        self.assertIsNone(d.listbox.get_first_child().get_next_sibling())
+        self.w.event(PEERS)
+        self.assertTrue(d.results.get_visible())
+        self.w.set_peers([dict(PEERS["peers"][0], fp="2"*64)])
+        self.assertFalse(d.results.get_visible())
+        d.browse.emit("clicked")
+        self.w.event(PEERS)
+        self.w.event(dict(type="drive", action="list", peer="nOne", items=items))
+        self.assertFalse(d.results.get_visible())
+
+    def test_drive_offline_save_clear_and_settings(self):
+        d = self.enable_drive()
+        d.ram.set_value(512)
+        d.disk.set_value(65536)
+        d.prefetch.set_active(True)
+        self.assertTrue(self.w.apply.get_sensitive())
+        with patch.object(self.w, "confirm", side_effect=lambda title, details, yes, fn: fn()):
+            self.w.apply_limits()
+            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=0,
+                                              eco=False, compression=False, ram=512, disk=65536, prefetch=True)
+            self.w.event(dict(READY, ram=512, disk=65536, prefetch=True))
+            self.assertFalse(self.w.apply.get_sensitive())
+            d.pins.emit("clicked")
+            self.pipe.post.assert_called_with("drive-pins")
+            self.w.event(dict(type="drive", action="pins", items=[dict(id="snapshot", name="name")]))
+            with tempfile.TemporaryDirectory() as root:
+                output = str(Path(root) / "new")
+                with patch.object(self.w, "choose", side_effect=lambda mode, fn: fn([output])):
+                    d.save(dict(value="snapshot"))
+                    self.pipe.post.assert_called_with("drive-get", value="snapshot", paths=[output])
+                    self.w.event(dict(type="drive", action="get"))
+                    Path(output).touch()
+                    self.pipe.post.reset_mock()
+                    d.save(dict(value="snapshot"))
+                    self.pipe.post.assert_not_called()
+            d.clear()
+            self.pipe.post.assert_called_with("drive-clear")
+            self.w.event(dict(type="drive", action="clear"))
+            self.assertFalse(d.results.get_visible())
+
     def test_partial_manager(self):
         w = self.w
         w.event(dict(type="partials", items=[dict(id="p", name="a.bin", done=1 << 32, total=1 << 33)]))
@@ -535,7 +668,7 @@ class AppTest(unittest.TestCase):
             self.w.quota.set_value(1 << 20)
             self.w.rate.set_value(1234)
             self.w.apply_limits()
-            self.pipe.post.assert_called_with("settings", quota=1 << 40, rate=1234 << 10, streams=0, eco=False, compression=False)
+            self.pipe.post.assert_called_with("settings", quota=1 << 40, rate=1234 << 10, streams=0, eco=False, compression=False, ram=0, disk=0, prefetch=False)
 
     def test_streams_and_low_power(self):
         w = self.w
@@ -547,12 +680,12 @@ class AppTest(unittest.TestCase):
             w.eco.set_active(False)
             self.assertTrue(w.apply.get_sensitive())
             w.apply_limits()
-            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=32, eco=False, compression=False)
+            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=32, eco=False, compression=False, ram=0, disk=0, prefetch=False)
             w.eco.set_active(True)
             w.streams.set_value(0)
             self.assertTrue(w.apply.get_sensitive())
             w.apply_limits()
-            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=0, eco=True, compression=False)
+            self.pipe.post.assert_called_with("settings", quota=8 << 30, rate=0, streams=0, eco=True, compression=False, ram=0, disk=0, prefetch=False)
 
     def test_clipboard_manual(self):
         # No real clipboard reads in the test. Only use an isolated fake sink.

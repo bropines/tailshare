@@ -23,3 +23,12 @@ header span:first-of-type{margin-right:auto}
 .session div,article{overflow-wrap:anywhere;min-width:0}
 .columns>*{min-width:0}
 footer a { color: inherit; }
+.drive-switch{margin:0}
+.drive-switch span{font-size:17px;font-weight:600;color:var(--ink)}
+#browser{margin-top:12px}
+#list{margin-top:10px}
+#filter{width:100%;font:inherit;color:inherit;background:inherit;padding:10px;border:1px solid var(--edge);border-radius:9px}
+#files{margin:12px 0;max-height:320px;overflow:auto}
+#files article{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#files bdi{flex:1 1 200px}
+#files button{font-size:14px;padding:6px 10px}

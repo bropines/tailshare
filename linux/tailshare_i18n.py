@@ -34,7 +34,22 @@ def load_choice():
 def save_choice(choice):
     if choice not in OPTIONS:
         raise ValueError(choice)
-    path = language_path()
+    save_preference(language_path(), choice)
+
+
+def load_drive():
+    try:
+        with language_path().with_name("drive").open("rb") as f:
+            return f.read(3) == b"1\n"
+    except OSError:
+        return False
+
+
+def save_drive(enabled):
+    save_preference(language_path().with_name("drive"), "1" if enabled else "0")
+
+
+def save_preference(path, choice):
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     file = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     try:
@@ -69,6 +84,54 @@ def size_text(n):
 
 
 RU = {
+    "Disconnect": "Отключить",
+    "Show secret address": "Показать секретный адрес",
+    "Hide secret address": "Скрыть секретный адрес",
+    "Connect WebDAV…": "Подключить WebDAV…",
+    "Connect WebDAV for one hour?": "Подключить WebDAV на час?",
+    "Read files from {peer} in Files. Read files may remain on this computer. Anyone with the secret address on this computer can access the folder. Keep the address private.": "Папка устройства {peer} будет доступна в «Файлах». Прочитанные файлы могут остаться на компьютере. Секретный адрес даёт доступ к папке любому пользователю этого компьютера. Не передавайте его другим.",
+    "WebDAV disconnected": "WebDAV отключён",
+    "Cannot verify WebDAV connection": "Не удалось проверить подключение WebDAV",
+    "In Files, press Ctrl+L and enter the secret address.": "В «Файлах» нажмите Ctrl+L и введите секретный адрес.",
+    "Drive memory cache, MiB": "Кеш Drive в памяти, МиБ",
+    "Drive disk cache, MiB": "Кеш Drive на диске, МиБ",
+    "0 disables caching. Pinning requires a disk cache.": "0 отключает кеш. Для закрепления нужен дисковый кеш.",
+    "Read-only for one hour": "Чтение на один час",
+    "Clear Drive cache?": "Очистить кеш Drive?",
+    "This also deletes pinned copies on this computer.": "Будут удалены и закреплённые копии на этом компьютере.",
+    "Clear": "Очистить",
+    "Show Drive": "Показывать Drive",
+    "Browse paired devices. Sharing a folder requires confirmation.": "Просмотр файлов сопряжённых устройств. Для доступа к папке нужно подтверждение.",
+    "Prefetch Drive blocks": "Читать блоки Drive заранее",
+    "Browse files": "Открыть список",
+    "Share folder…": "Дать доступ…",
+    "Pinned files": "Закреплённые",
+    "Search by name or path": "Поиск по имени или пути",
+    "Previous page": "Предыдущая страница",
+    "Next page": "Следующая страница",
+    "Allow reading for one hour?": "Разрешить чтение на час?",
+    "{peer} can read and copy all files, including hidden files, in this folder and every subfolder. Stop sharing earlier in Drive.": "Устройство {peer} сможет читать и копировать все файлы, включая скрытые, в этой папке и всех вложенных папках. Доступ можно закрыть раньше во вкладке Drive.",
+    "Share": "Открыть доступ",
+    "No files": "Нет файлов",
+    "Sharing stopped": "Доступ закрыт",
+    "Drive operation failed · {reason}": "Ошибка Drive · {reason}",
+    "Stop sharing": "Закрыть доступ",
+    "Clear cache…": "Очистить кеш…",
+    "Could not save the Drive preference": "Не удалось сохранить настройку Drive",
+    "Device changed. Refresh the list.": "Устройство изменилось. Обновите список.",
+    "Saving…": "Сохраняем…",
+    "Working…": "Выполняется…",
+    "Choose a local folder below the filesystem root": "Выберите локальную папку ниже корня файловой системы",
+    "Choose a new local file": "Укажите новый локальный файл",
+    "Operation cancelled": "Операция отменена",
+    "No paired devices": "Нет сопряжённых устройств",
+    "Pin offline": "Закрепить для доступа без сети",
+    "Enable disk caching in Network": "Включите кеш на диске в разделе «Сеть»",
+    "Text preview": "Просмотр текста",
+    "Close": "Закрыть",
+    "Saved · {path}": "Сохранено · {path}",
+    "Available offline": "Доступно без сети",
+    "Cache cleared": "Кеш очищен",
     "File bundle": "Набор файлов",
     "File": "Файл",
     "Image": "Изображение",

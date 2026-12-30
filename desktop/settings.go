@@ -11,6 +11,9 @@ import (
 )
 
 type settings struct {
+	RAM         int64             `json:"ram,omitempty"`
+	Disk        int64             `json:"disk,omitempty"`
+	Prefetch    bool              `json:"prefetch,omitempty"`
 	Compression bool              `json:"compression,omitempty"`
 	Eco         bool              `json:"eco,omitempty"`
 	AutoNetwork string            `json:"autoNetwork,omitempty"`
@@ -21,6 +24,9 @@ type settings struct {
 }
 
 func (s settings) validate() error {
+	if s.RAM < 0 || s.RAM > 512 || s.Disk < 0 || s.Disk > 65536 {
+		return errors.New("invalid cache limits")
+	}
 	if s.Streams < 0 || s.Streams > tailshare.StreamLimit {
 		return fmt.Errorf("Укажите максимум от 1 до %d потоков или 0 для автоподбора", tailshare.StreamLimit)
 	}

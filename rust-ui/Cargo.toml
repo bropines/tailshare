@@ -1,6 +1,6 @@
 [package]
 name = "tailshare-ui"
-version = "0.3.7"
+version = "1.0.0-dev.1"
 edition = "2021"
 publish = false
 license = "AGPL-3.0-only"

@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bropines/tailshare"
 	"tailscale.com/client/local"
 )
 
@@ -68,9 +69,9 @@ func (h *hostedWeb) Close() {
 
 func (h *hostedWeb) Broadcast(m uiMsg) {
 	// Decode the same restricted event schema as the stdio frontend. Never
-	// expose previews, local paths, private settings or arbitrary error text.
+	// expose native previews, local paths, private settings or arbitrary error text.
 	switch m["type"] {
-	case "ready", "disconnected", "offer", "progress", "cancelled", "failed", "expired", "received", "peers", "status", "error":
+	case "drive", "ready", "disconnected", "offer", "progress", "cancelled", "failed", "expired", "received", "peers", "status", "error":
 	default:
 		return
 	}
@@ -154,7 +155,15 @@ type webPeer struct {
 	ID, Name, FP    string
 	Trusted, Online bool
 }
+type webDrive struct {
+	peer, fp, request, pending string
+	Action                     string
+	Items                      []tailshare.DriveEntry `json:",omitempty"`
+	Value                      string                 `json:",omitempty"`
+}
 type webEvent struct {
+	Action, Request                            string
+	Items                                      []tailshare.DriveEntry
 	Type, ID, Peer, Kind, Value, Self, Message string
 	Total                                      int64
 	Outgoing                                   bool
@@ -165,6 +174,7 @@ type webItem struct {
 	Total                 int64
 }
 type webState struct {
+	drive            *webDrive
 	Hosted           bool
 	Self, Status     string
 	Peers            []webPeer
@@ -201,6 +211,25 @@ func (w *webSession) apply(e webEvent) {
 				s.Peers = append(s.Peers, p)
 			}
 		}
+		if d := s.drive; d != nil && !s.drivePeer(d.peer, d.fp) {
+			s.drive = nil
+		}
+	case "drive":
+		d := s.drive
+		if d == nil || d.pending == "" || d.peer != e.Peer || d.request != e.Request || !s.drivePeer(d.peer, d.fp) {
+			return
+		}
+		switch {
+		case e.Action == "error" || e.Action == "cancel":
+			d.Action = "error" // Backend errors may include local paths.
+		case e.Action == "list" && d.pending == "list":
+			d.Action, d.Items = "list", e.Items
+		case e.Action == "preview" && d.pending == "preview" && len(e.Value) <= 65536:
+			d.Action, d.Value = "preview", e.Value
+		default:
+			return
+		}
+		d.pending = ""
 	case "error":
 		s.Status = "failed"
 	case "status":
@@ -236,13 +265,54 @@ func (w *webSession) apply(e webEvent) {
 // No uiCommand is ever decoded from HTTP. Even a valid bearer can only submit
 // these fields and must reference a live offer or an existing pinned peer.
 type webRequest struct {
-	Cmd, ID, FP, Value string
-	Confirm            bool
+	Cmd, ID, FP, Value, Request string
+	Confirm                     bool
+}
+
+func (s *webState) drivePeer(id, fp string) bool {
+	for _, p := range s.Peers {
+		if p.ID == id && p.FP == fp && p.Trusted && p.Online && s.Self != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *webDrive) matches(r webRequest) bool {
+	return d != nil && d.peer == r.ID && d.fp == r.FP && d.request == r.Request
 }
 
 func (w *webSession) allow(r webRequest) (uiCommand, bool) {
 	s := &w.state
 	switch r.Cmd {
+	case "drive-list", "drive-preview":
+		if !r.Confirm || !s.drivePeer(r.ID, r.FP) {
+			break
+		}
+		if r.Cmd == "drive-list" {
+			if r.Value != "" || r.Request != "" {
+				break
+			}
+		} else {
+			d := s.drive
+			if !d.matches(r) || d.pending != "" || !validPin(r.Value) {
+				break
+			}
+			found := false
+			for _, item := range d.Items {
+				if !item.Dir && item.ID == r.Value {
+					found = true
+					break
+				}
+			}
+			if !found {
+				break
+			}
+		}
+		var b [16]byte
+		rand.Read(b[:])
+		id := fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+		return uiCommand{Cmd: r.Cmd, ID: r.ID, FP: r.FP, Value: r.Value, Request: id}, true
 	case "connect":
 		return uiCommand{Cmd: "connect"}, !w.hosted && s.Self == "" && r.ID == "" && r.Value == "" && r.FP == ""
 	case "peers":
@@ -317,7 +387,23 @@ func (w *webSession) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	if req.Cmd == "state" {
 		w.state.Hosted = w.hosted
-		data, err := json.Marshal(w.state)
+		// Only the tab polling its explicit request sees Drive content.
+		response := struct {
+			webState
+			Drive *webDrive `json:",omitempty"`
+		}{webState: w.state}
+		if req.Request != "" {
+			d := w.state.drive
+			if d.matches(req) && w.state.drivePeer(req.ID, req.FP) {
+				response.Drive = &webDrive{Action: d.Action, Value: d.Value}
+				if d.Action == "list" {
+					response.Drive.Items = d.Items
+				}
+			} else {
+				response.Drive = &webDrive{Action: "error"}
+			}
+		}
+		data, err := json.Marshal(response)
 		w.mu.Unlock()
 		if err != nil {
 			out.WriteHeader(500)
@@ -335,10 +421,24 @@ func (w *webSession) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	}
 	status := http.StatusAccepted
 	if w.submit != nil && w.submit(c) {
-		w.state.Status = "sent"
+		if c.Request != "" {
+			d := &webDrive{peer: c.ID, fp: c.FP, request: c.Request, pending: strings.TrimPrefix(c.Cmd, "drive-")}
+			if c.Cmd == "drive-preview" {
+				d.Items = w.state.drive.Items
+			}
+			w.state.drive = d
+		} else {
+			w.state.Status = "sent"
+		}
 	} else {
 		status = http.StatusTooManyRequests
 	}
 	w.mu.Unlock()
+	if status == http.StatusAccepted && c.Request != "" {
+		h.Set("Content-Type", "application/json")
+		out.WriteHeader(status)
+		json.NewEncoder(out).Encode(c.Request)
+		return
+	}
 	out.WriteHeader(status)
 }

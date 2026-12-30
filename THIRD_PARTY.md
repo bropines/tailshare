@@ -19,3 +19,5 @@ The optional QUIC adapter in `transport/quic` is part of the AGPL desktop code. 
 From a clean checkout with Go, Cargo, the Windows GNU target and dependencies available, run `python3 installer/check_licenses.py`. Use `--write` to refresh both inventories, inspect the diff and review changed terms. Pass `--archive path/to/THIRD-PARTY-NOTICES.zip` to check the release notice index and file coverage. These checks do not determine license compatibility or verify that each notice is sufficient.
 
 For each release include the full applicable texts, copyright lines, required NOTICE files, font and generated-data notices, and third-party modifications. Keep corresponding dependency source available with the release where required. Preserve the archive when redistributing a client. A release manifest records checksums, not permission to use a component.
+
+The separate Linux tools have independent Go modules. See [FUSE notices](fuse/NOTICE) and [relay notices](relay/NOTICE). Neither tool is linked into the desktop or SDK binaries.

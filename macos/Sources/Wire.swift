@@ -16,20 +16,25 @@ struct Peer: Decodable, Identifiable {
     var usable: Bool { trusted && (fp?.count == 64) }
 }
 
-struct ResumeItem: Decodable, Identifiable {
+struct FileItem: Decodable, Identifiable {
     let id, name: String
+    let size: Int64?
+    let dir: Bool?
     let done, total: Int64?
     let peer: String?
 }
 
 struct Message: Decodable {
-    var items: [ResumeItem]? = nil
+    var items: [FileItem]? = nil
     let type: String
+    var action: String?
     var ips, auto: [String]?
     var route: String?
     var peers: [Peer]?
     var id, peer, kind, value, name, fp, ip, qr, message, messageEn: String?
     var total, done, count, speed, eta, quota, rate: Int64?
+    var ram, disk: Int?
+    var prefetch: Bool?
     var streams: Int?
     var eco: Bool?
     var compression: Bool?
@@ -39,7 +44,7 @@ struct Message: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case items, type, ips, auto, route, peers, id, peer, kind, value, name, fp, ip, qr, message, messageEn, total, done, outgoing, count, speed, eta, quota, rate
-        case request, streams, eco, compression
+        case request, streams, eco, compression, action, ram, disk, prefetch
         case node = "self"
     }
 
@@ -147,6 +152,8 @@ struct Command: Encodable {
     var paths: [String]?
     var parts: [DraftPart]?
     var quota, rate: Int64?
+    var ram, disk: Int?
+    var prefetch: Bool?
     var streams: Int?
     var eco: Bool?
     var compression: Bool?
@@ -190,10 +197,15 @@ func linkURL(_ value: String) -> URL? {
     return parts.url
 }
 
-func limits(quotaMiB: String, rateKiB: String, streams: Int, eco: Bool, compression: Bool = false) -> Command? {
-    guard (0...32).contains(streams), let quota = Int64(quotaMiB), (1...(8 << 20)).contains(quota),
+func limits(quotaMiB: String, rateKiB: String, streams: Int, eco: Bool, compression: Bool = false,
+            ram: String = "0", disk: String = "0", prefetch: Bool = false) -> Command? {
+    guard let ram = Int(ram), (0...512).contains(ram), let disk = Int(disk), (0...65536).contains(disk),
+          (0...32).contains(streams), let quota = Int64(quotaMiB), (1...(8 << 20)).contains(quota),
           let rate = Int64(rateKiB), rate == 0 || (64...(1 << 30)).contains(rate) else { return nil }
     var command = Command("settings", quota: quota << 20, rate: rate << 10)
+    command.ram = ram
+    command.disk = disk
+    command.prefetch = prefetch
     command.streams = streams
     command.eco = eco
     command.compression = compression

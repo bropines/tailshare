@@ -26,6 +26,7 @@ type autoLAN struct {
 	stop    context.CancelFunc
 	mu      sync.RWMutex
 	routes  map[string]string
+	slow    map[string]slowRoute
 	last    map[string]string
 	changed chan struct{}
 	dialLAN func(context.Context, string) (net.Conn, error)
@@ -168,24 +169,65 @@ func (r *autoLAN) scan() {
 	}
 	r.verify(found)
 }
+
+type slowRoute struct {
+	address string
+	strikes int
+}
+
+// Compare authenticated hello times only after a sluggish LAN handshake.
+// Two consecutive decisive wins are needed to prefer the overlay.
+func routeSample(prev slowRoute, addr string, local, overlay time.Duration) slowRoute {
+	if overlay <= 0 || local < 50*time.Millisecond || overlay*2 >= local {
+		return slowRoute{}
+	}
+	if prev.address != addr {
+		prev = slowRoute{address: addr}
+	}
+	prev.strikes = min(prev.strikes+1, 2)
+	return prev
+}
 func (r *autoLAN) verify(found []lan.Peer) {
+	slow := map[string]slowRoute{}
+	r.mu.RLock()
+	previous := r.slow
+	r.mu.RUnlock()
+	seen := map[string]bool{}
 	next := map[string]string{}
 	ctx, cancel := context.WithTimeout(r.ctx, 4*time.Second)
 	defer cancel()
 	for _, p := range found {
 		id := r.lookup(p.Fingerprint)
-		if id == "" || !r.a.ValidPeer(p.ID) || next[id] != "" {
+		if id == "" || !r.a.ValidPeer(p.ID) || seen[id] {
 			continue
 		}
+		seen[id] = true
+		start := time.Now()
 		check, stop := context.WithTimeout(context.WithValue(ctx, probeAddress{}, p.ID), 1500*time.Millisecond)
 		err := r.s.engine.Probe(check, id)
 		stop()
 		if err == nil {
+			local := time.Since(start)
+			if !r.s.prefs.Eco && local >= 50*time.Millisecond {
+				// Empty explicit probe address skips the LAN route even if one is active.
+				check, stop := context.WithTimeout(context.WithValue(ctx, probeAddress{}, ""), local/2)
+				begin := time.Now()
+				err := r.s.engine.Probe(check, id)
+				elapsed := time.Since(begin)
+				stop()
+				if err == nil {
+					slow[id] = routeSample(previous[id], p.ID, local, elapsed)
+					if slow[id].strikes >= 2 {
+						continue
+					}
+				}
+			}
 			next[id] = p.ID
 		}
 	}
 	r.mu.Lock()
 	changed := !maps.Equal(r.routes, next)
+	r.slow = slow
 	r.routes = next
 	r.mu.Unlock()
 	if changed {

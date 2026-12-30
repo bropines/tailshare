@@ -1,13 +1,13 @@
 version = 1
 
 [[annotations]]
-path = ["go.mod", "tailshare.go", "internal/**", "lan/**", "examples/**", "SDK.md"]
+path = ["go.mod", "tailshare.go", "internal/**", "lan/**", "examples/**", "apple/**", "SDK.md"]
 SPDX-FileCopyrightText = "2026 Bropines (TailShare Project)"
 SPDX-License-Identifier = "BSD-3-Clause"
 
 [[annotations]]
 path = [
-  "transport/**", "browser/**", "desktop/**", "rust-ui/**", "windows/**", "linux/**", "macos/**",
+  "transport/**", "relay/**", "fuse/**", "browser/**", "desktop/**", "rust-ui/**", "windows/**", "linux/**", "macos/**",
   "installer/**", "experiments/**", "tests/**", "docs/**", ".github/**",
   "README*.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md",
   "PRIVACY.md", "SUPPORT.md", "CHANGELOG.md", "LICENSING*.md",

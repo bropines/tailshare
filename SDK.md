@@ -250,3 +250,7 @@ Hosts may set Config.LowPower for a two-stream limit per class and Config.Compre
 [Drive](docs/drive.md) uses NewDrive(ctx, file, mapOfPeerIDsToPins) with an open descriptor. Set Config.Drive only on the explicit publisher. Give the reader the trusted ID via a private channel. Call engine.OpenDrive(ctx, id, peerIDs...) and use ReadAtContext, WriteRange or Fetch. CachedReader retains up to two verified extents in RAM. The caller supplies and protects output storage and discards failed staging writes. Stop the serving Engine to revoke future requests.
 
 Android hosts can keep importing the root BSD SDK with no new dependencies. Do not copy the AGPL desktop QUIC module into Android by default. Keep handle ownership through completion, honor cancellation, configure eco at engine creation, and prompt for any new sharing mode. No mobile radio, clipboard, directory or foreground service is accessed by the SDK itself.
+
+## Optional Drive catalogs
+
+Use `PublishDrive(ctx, peer, fingerprint, items, ttl)` only after local folder selection and approval. Keep the checked Item.Open callbacks available through revocation. Keep the engine serving. Cancellation, expiration, StopDrive or replacement closes the dynamic publication. A separately configured static Drive remains independent. ListDrive returns portable display paths and opaque content IDs. Treat paths as untrusted display text. Request bytes with OpenDrive and verify complete exports against SHA256. See [Drive](docs/drive.md), [SmartReader](docs/cache.md) and the [Apple bridge](apple/README.md).

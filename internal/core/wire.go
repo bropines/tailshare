@@ -144,7 +144,7 @@ func (e *Engine) handle(c net.Conn) {
 	var negotiated, reuse bool
 	var streams int
 	switch {
-	case e.cfg.Drive != nil && req.Method == "GET" && strings.HasPrefix(req.RequestURI, drivePath) && req.ContentLength == 0:
+	case req.Method == "GET" && strings.HasPrefix(req.RequestURI, drivePath) && req.ContentLength == 0:
 		e.serveDrive(conn, peer, digest(conn.ConnectionState().PeerCertificates[0].Raw), strings.TrimPrefix(req.RequestURI, drivePath))
 		return
 	case req.Method == "GET" && strings.HasPrefix(req.RequestURI, sessionStatus) && req.ContentLength == 0:

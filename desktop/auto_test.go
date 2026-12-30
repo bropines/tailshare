@@ -173,3 +173,14 @@ func TestAutoNetworkIdentity(t *testing.T) {
 		t.Fatal("enabled discovery on an unapproved network")
 	}
 }
+
+func TestRouteSample(t *testing.T) {
+	ms := time.Millisecond
+	first := routeSample(slowRoute{}, "A", 120*ms, 15*ms)
+	if first.strikes != 1 || routeSample(first, "A", 120*ms, 30*ms).strikes != 2 {
+		t.Fatal("hysteresis")
+	}
+	if routeSample(first, "B", 120*ms, 15*ms).strikes != 1 || routeSample(first, "A", 40*ms, 10*ms).strikes != 0 || routeSample(first, "A", 120*ms, 65*ms).strikes != 0 {
+		t.Fatal("did not reset")
+	}
+}

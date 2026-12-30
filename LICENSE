@@ -5,7 +5,7 @@ The following grants apply by component. Each covers the original TailShare
 material in its scope. Third-party material retains its own terms.
 
 BSD-3-Clause — Go SDK
-The Go SDK (go.mod, tailshare.go, internal/, lan/ and examples/) and SDK.md
+The Go SDK (go.mod, tailshare.go, internal/, lan/, apple/ and examples/) and SDK.md
 are licensed under the BSD 3-Clause License in LICENSES/BSD-3-Clause.txt.
 This grant expressly includes the SDK as distributed in v0.3.0
 (commit f0e7099993579f9ddd610fb47fbc622c13411543), v0.3.1 and v0.3.2,
@@ -14,7 +14,7 @@ permission for those copies without changing any existing tag.
 
 AGPL-3.0-only — applications and remaining project material
 All remaining original files in this tree, including desktop/ (CLI and web),
-rust-ui/, linux/, windows/, macos/, installer/, experiments/ and tests/,
+rust-ui/, linux/, windows/, macos/, installer/, relay/, experiments/ and tests/,
 are licensed under version 3 only of the GNU Affero General Public License
 in LICENSES/AGPL-3.0-only.txt, except where explicitly indicated otherwise.
 This application grant applies to this tree. The earlier SDK grant above

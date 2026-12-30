@@ -4,6 +4,7 @@ mod bridge;
 #[cfg(windows)]
 mod chrome;
 mod direct;
+mod drive;
 mod locale;
 mod material;
 #[cfg(any(windows, test))]
@@ -208,6 +209,7 @@ struct App {
     network: String,
     selected: String,
     direct: direct::Direct,
+    drive: drive::Drive,
     peers: Vec<Value>,
     status: Status,
     error: bool,
@@ -256,6 +258,7 @@ impl App {
             network: String::new(),
             selected: String::new(),
             direct: Default::default(),
+            drive: drive::Drive::new(),
             peers: vec![],
             status,
             error: bridge.is_err(),
@@ -293,6 +296,7 @@ impl App {
     fn reset(&mut self) {
         self.peers.clear();
         self.direct = Default::default();
+        self.drive.reset();
         self.selected.clear();
         self.me.clear();
         self.network.clear();
@@ -377,7 +381,9 @@ impl App {
             "resumable" => self.resumable = v["items"].as_array().cloned().unwrap_or_default(),
             "web" => self.web = yes(&v, "running"),
             "shell" => self.shell_request(ctx, &v),
+            "drive" => self.drive.event(v),
             "ready" => {
+                self.drive.reset();
                 self.me = s(&v, "self").into();
                 self.network = if s(&v, "ip") == "auto:" {
                     "Tailscale".into()
@@ -398,6 +404,7 @@ impl App {
                     self.selected.clear();
                     self.confirm = None;
                 }
+                self.drive.validate(&self.peers);
                 self.direct_ready();
             }
             "disconnected" => {
@@ -556,6 +563,8 @@ impl App {
                 if self.send(d.command) {
                     self.pending = Some((id, self.draft.clone()));
                 }
+            } else if ok && s(&d.command, "cmd").starts_with("drive-") {
+                self.drive_send(d.command);
             } else if ok {
                 self.send(d.command);
             }
@@ -594,10 +603,14 @@ impl App {
                     ("\u{e896}", tr("Входящие", "Inbox")),
                     ("\u{e8fa}", tr("Сопряжение", "Pairing")),
                     ("\u{e713}", tr("Настройки", "Settings")),
+                    ("\u{e8b7}", "Drive"),
                 ]
                 .iter()
                 .enumerate()
                 {
+                    if i == drive::TAB && !self.drive.enabled {
+                        continue;
+                    }
                     let text = if i == 1 && !self.history.is_empty() {
                         format!("{title}   {}", self.history.len())
                     } else {
@@ -726,7 +739,11 @@ impl App {
                                         format!("Selected device · {name}"),
                                     );
                                 }
-                                self.tab = if yes(p, "trusted") { 0 } else { 2 }
+                                if !yes(p, "trusted") {
+                                    self.tab = 2;
+                                } else if self.tab != drive::TAB {
+                                    self.tab = 0;
+                                }
                             }
                         }
                     });
@@ -1216,6 +1233,7 @@ impl eframe::App for App {
             tr("Входящие", "Inbox"),
             tr("Сопряжение", "Pairing"),
             tr("Настройки", "Settings"),
+            "Drive",
         ][self.tab];
         #[cfg(windows)]
         chrome::header(
@@ -1261,6 +1279,7 @@ impl eframe::App for App {
                 if self.tab == 3 {
                     #[cfg(windows)]
                     card(ui).show(ui,|ui|{self.startup.settings(ui);self.quick_drop.settings(ui);});
+                    if cfg!(windows) { self.drive_settings(ui); }
                     self.appearance.settings(ui);
                     self.material.settings(ui);
                     card(ui).show(ui, |ui| {
@@ -1289,7 +1308,8 @@ impl eframe::App for App {
                         None
                     }
                     2 => self.setup.pairing(ui),
-                    _ => self.setup.network(ui),
+                    drive::TAB => { self.drive_screen(ui); None }
+                    _ => self.setup.network(ui, self.drive.enabled),
                 };
                 if let Some(cmd) = cmd {
                     self.configure(cmd)

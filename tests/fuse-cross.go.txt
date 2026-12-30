@@ -1,0 +1,107 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	sdk "github.com/bropines/tailshare"
+	"io"
+	"math/rand"
+	"net"
+	"os"
+	"testing"
+	"time"
+)
+
+func TestFuseCross(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ca, err := sdk.LoadIdentity(t.TempDir() + "/id")
+	must(err)
+	cb, err := sdk.LoadIdentity(t.TempDir() + "/id")
+	must(err)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	must(err)
+	defer ln.Close()
+	cfg := sdk.Config{Certificate: ca, Pin: func(string) string { return sdk.Fingerprint(cb) }, Identify: func(context.Context, net.Conn) (string, error) { return "peer", nil }, Dial: func(c context.Context, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(c, "tcp4", ln.Addr().String())
+	}, Event: func(sdk.Event) {}, ReceiveDir: t.TempDir()}
+	a, err := sdk.New(cfg)
+	must(err)
+	defer a.Close()
+	cfg.Certificate = cb
+	cfg.Pin = func(string) string { return sdk.Fingerprint(ca) }
+	cfg.ReceiveDir = t.TempDir()
+	b, err := sdk.New(cfg)
+	must(err)
+	defer b.Close()
+	go b.Serve(ln)
+	data := make([]byte, 12<<20+79)
+	rand.New(rand.NewSource(42)).Read(data)
+	file := t.TempDir() + "/fixture"
+	must(os.WriteFile(file, data, 0600))
+	folder := "Ёж 🐾"
+	name := folder + "/東京 & #50% +.bin"
+	must(b.PublishDrive(ctx, "peer", sdk.Fingerprint(ca), []sdk.Item{{Name: folder, Dir: true}, {Name: name, Path: file}}, time.Minute))
+	rows, err := a.ListDrive(ctx, "peer")
+	must(err)
+	r, w := io.Pipe()
+	defer r.Close()
+	done := make(chan error, 1)
+	dir := t.TempDir()
+	go func() {
+		defer w.Close()
+		done <- serveCatalog(ctx, a, "peer", dir, settings{RAM: 32}, rows, time.Minute, w)
+	}()
+	br, closeBr, err := connect(context.Background(), bufio.NewReader(r))
+	must(err)
+	defer closeBr()
+	dirs, err := br.list(ctx, "")
+	must(err)
+	if len(dirs) != 1 || !dirs[0].dir || dirs[0].path != folder+"/" {
+		t.Fatal(dirs)
+	}
+	files, err := br.list(ctx, dirs[0].path)
+	must(err)
+	if len(files) != 1 || files[0].dir || files[0].path != name || files[0].size != int64(len(data)) {
+		t.Fatal(files)
+	}
+	t.Log("PROPFIND x2 passed", files)
+	buf := make([]byte, 131072)
+	for _, off := range []int{0, 1048575, 6123456, len(data) - 79, len(data)} {
+		n, err := br.read(ctx, files[0], buf, int64(off))
+		must(err)
+		if n != min(len(buf), len(data)-off) || !bytes.Equal(buf[:n], data[off:off+n]) {
+			t.Fatal(off, n)
+		}
+		t.Log("range", off, n)
+	}
+	b.StopDrive()
+	if _, err := a.ListDrive(ctx, "peer"); err == nil {
+		t.Fatal("SDK still lists")
+	}
+	n, err := br.read(ctx, files[0], buf, int64(len(data)-79))
+	t.Log("immediate cached read", n, err)
+	n, err = br.read(ctx, files[0], buf, 9000000)
+	t.Log("immediate cold read", n, err)
+	if n != 0 || err == nil {
+		t.Fatal("cold read after revocation")
+	}
+	time.Sleep(2200 * time.Millisecond)
+	if n, err := br.read(ctx, files[0], buf, int64(len(data)-79)); n != 0 || err == nil {
+		t.Fatal("revocation", n, err)
+	}
+	ls, err := br.list(ctx, folder+"/")
+	t.Log("after revocation metadata", len(ls), err)
+	cancel()
+	must(<-done)
+	if _, err := br.list(context.Background(), ""); err == nil {
+		t.Fatal("catalog survived bridge shutdown")
+	}
+}

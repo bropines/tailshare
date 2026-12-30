@@ -3,7 +3,7 @@ use crate::locale::tr;
 use eframe::egui::{self, Color32, Ui};
 pub use os::{read_colors, read_language, save_colors, save_language};
 #[cfg(windows)]
-pub use os::{read_quick_drop, save_quick_drop, window};
+pub use os::{read_drive, read_quick_drop, save_drive, save_quick_drop, window};
 use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -225,6 +225,12 @@ mod os {
     }
     pub fn read() -> u32 {
         load("WindowMaterial").unwrap_or(0)
+    }
+    pub fn read_drive() -> bool {
+        load("Drive") == Some(1)
+    }
+    pub fn save_drive(enabled: bool) -> bool {
+        write("Drive", u32::from(enabled))
     }
     pub fn read_quick_drop() -> bool {
         load("QuickDrop") == Some(1)

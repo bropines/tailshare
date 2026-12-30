@@ -4,10 +4,11 @@ import UniformTypeIdentifiers
 import ImageIO
 
 enum Page: Hashable, CaseIterable {
-    case send, inbox, pair, network
+    case send, inbox, drive, pair, network
 
     var title: String {
         switch self {
+        case .drive: return "Drive"
         case .send: return L("Send", "Отправить")
         case .inbox: return L("Inbox", "Входящие")
         case .pair: return L("Pairing", "Сопряжение")
@@ -17,6 +18,7 @@ enum Page: Hashable, CaseIterable {
 
     var icon: String {
         switch self {
+        case .drive: return "externaldrive"
         case .send: return "paperplane"
         case .inbox: return "tray"
         case .pair: return "qrcode"
@@ -48,8 +50,8 @@ final class Model: ObservableObject {
     @Published var fingerprint = ""
     @Published var pairCode = ""
     @Published var inbox = Inbox()
-    @Published var partials: [ResumeItem] = []
-    @Published var resumable: [ResumeItem] = []
+    @Published var partials: [FileItem] = []
+    @Published var resumable: [FileItem] = []
     @Published var finderSelection: FinderSelection?
     @Published var sharedDraft: SharedDraft?
     @Published var sharedIDs = [UUID]()
@@ -61,6 +63,17 @@ final class Model: ObservableObject {
     @Published var streams = 0
     @Published var eco = false
     @Published var compression = false
+    @Published var driveEnabled = UserDefaults.standard.bool(forKey: "TailShare.ShowDrive") {
+        didSet {
+            UserDefaults.standard.set(driveEnabled, forKey: "TailShare.ShowDrive")
+            if !driveEnabled { drive = Drive() }
+        }
+    }
+    @Published var drive = Drive()
+    @Published var ram = "0"
+    @Published var disk = "0"
+    @Published var prefetch = false
+    @Published private(set) var pinEnabled = false
     private var staged = [String: URL]()
     private var session = UUID()
     private var generation = UUID()
@@ -172,6 +185,8 @@ final class Model: ObservableObject {
         refreshShared()
         session = UUID()
         inbox = Inbox()
+        drive = Drive()
+        pinEnabled = false
         partials = []
         resumable = []
         node = ""
@@ -246,6 +261,9 @@ final class Model: ObservableObject {
             inbox.update(event)
             failed = !(event.message ?? "").isEmpty
             note = failed ? event.notice : Notice("Delivered", "Доставлено")
+        case "drive":
+            drive.receive(event)
+            if drive.needsUnmount { driveSend(Command("drive-unmount")) }
         case "partials": partials = event.items ?? []
         case "resumable": resumable = event.items ?? []
         case "ready":
@@ -258,12 +276,18 @@ final class Model: ObservableObject {
             streams = event.streams ?? 0
             eco = event.eco ?? false
             compression = event.compression ?? false
+            ram = String(event.ram ?? 0)
+            disk = String(event.disk ?? 0)
+            pinEnabled = (event.disk ?? 0) > 0
+            prefetch = event.prefetch ?? false
             qr = event.qr.flatMap { Data(base64Encoded: $0) }.flatMap { NSImage(data: $0) }
             note = Notice("Ready to share", "Готов к обмену")
             failed = false
         case "peers":
             let previous = selected
             peers = event.peers ?? []
+            drive.validate(peers)
+            if drive.needsUnmount { driveSend(Command("drive-unmount")) }
             if selected == nil || selected?.fp != previous?.fp {
                 if !recipient.isEmpty { draft = "" }
                 recipient = ""
@@ -417,8 +441,9 @@ final class Model: ObservableObject {
     }
 
     func applyLimits() {
-        guard let command = limits(quotaMiB: quotaMiB, rateKiB: rateKiB, streams: streams, eco: eco, compression: compression) else {
-            note = Notice("Enter 1 to 8,388,608 MiB for the quota and 64 to 1,073,741,824 KiB/s or 0 for the upload limit.", "Квота от 1 до 8 388 608 МиБ. Скорость от 64 до 1 073 741 824 КиБ/с или 0.")
+        guard let command = limits(quotaMiB: quotaMiB, rateKiB: rateKiB, streams: streams, eco: eco, compression: compression,
+                                   ram: ram, disk: disk, prefetch: prefetch) else {
+            note = Notice("Inbox 1–8,388,608 MiB. Upload 64–1,073,741,824 KiB/s or 0. RAM 0–512 MiB. Disk 0–65,536 MiB.", "Квота 1–8 388 608 МиБ. Скорость 64–1 073 741 824 КиБ/с или 0. ОЗУ 0–512 МиБ. Диск 0–65 536 МиБ.")
             failed = true
             return
         }
@@ -598,5 +623,69 @@ final class FinderDelegate: NSObject, NSApplicationDelegate {
         model.note = Notice("Choose a recipient for the items from Finder.", "Выберите получателя для отправки из Finder.")
         model.failed = false
         return true
+    }
+}
+
+extension Model {
+    func driveSend(_ command: Command) {
+        guard driveEnabled, connected,
+              command.id == nil || peers.contains(where: { Drive.matches(command, $0) }),
+              drive.pending == nil || ["drive-cancel", "drive-stop", "drive-unmount"].contains(command.cmd),
+              send(command) else { return }
+        drive.sent(command)
+    }
+
+    func mountFinder(_ peer: Peer) {
+        let current = session
+        let details = peer.display + " · " + peer.id + "\n" + (peer.fp ?? "") + "\n\n" +
+            L("TailShare will start a read-only WebDAV server on this Mac. Any local app with its secret address can read and copy this device’s shared files. Finder may remember the address and cache files.",
+              "TailShare запустит на этом Mac локальный сервер WebDAV только для чтения. Любая местная программа с секретным адресом сможет читать и копировать открытые устройством файлы. Finder может сохранить адрес и копии файлов.")
+        guard confirm(L("Allow Finder access for one hour?", "Открыть доступ для Finder на час?"),
+                      details, L("Allow", "Разрешить")), current == session,
+              drive.mount == nil, drive.pending == nil else { return }
+        driveSend(Command("drive-mount", id: peer.id, fp: peer.fp))
+    }
+
+    func shareFolder(with peer: Peer) {
+        let current = session
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.resolvesAliases = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let selection = FinderSelection([url]), selection.folders.contains(url.path) else {
+            note = Notice("Choose a local folder without links.", "Выберите локальную папку без ссылок.")
+            failed = true
+            return
+        }
+        let details = peer.display + " · " + peer.id + "\n" + (peer.fp ?? "") + "\n\n" + url.path + "\n\n" +
+            L("The device can read and copy all files, including hidden files, in this folder and every subfolder. Stop sharing earlier in Drive.",
+              "Устройство сможет читать и копировать все файлы, включая скрытые, в этой папке и во всех вложенных папках. Доступ можно закрыть раньше в Drive.")
+        guard confirm(L("Allow read-only access for one hour?", "Разрешить чтение на один час?"), details,
+                      L("Share folder", "Открыть доступ")), current == session, drive.pending == nil, drive.share == nil,
+              selection.command(for: peer) != nil else { return }
+        driveSend(Command("drive-share", id: peer.id, fp: peer.fp, value: url.path))
+    }
+
+    func clearDrive() {
+        let current = session
+        if confirm(L("Clear Drive cache?", "Очистить кеш Drive?"),
+                   L("This also deletes pinned copies on this Mac.", "Закреплённые копии на этом Mac тоже будут удалены."),
+                   L("Clear", "Очистить")), current == session {
+            driveSend(Command("drive-clear"))
+        }
+    }
+
+    func saveDrive(_ file: FileItem) {
+        let current = session
+        let panel = NSSavePanel()
+        panel.title = L("Save to a new file", "Сохранить в новый файл")
+        let leaf = (file.name as NSString).lastPathComponent
+        if !["", ".", "..", "/"].contains(leaf), !leaf.contains(":"), !leaf.contains("\\") {
+            panel.nameFieldStringValue = leaf
+        }
+        guard panel.runModal() == .OK, let url = panel.url, current == session,
+              let command = drive.request("drive-get", file: file, path: url.path) else { return }
+        driveSend(command)
     }
 }

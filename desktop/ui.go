@@ -41,6 +41,8 @@ var hostImage func(string) (job, error)
 var hostValidate func([]string) error
 
 type uiCommand struct {
+	RAM, Disk              *int64
+	Prefetch               *bool
 	Streams                *int
 	Eco                    *bool
 	Compression            *bool
@@ -105,7 +107,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 	var webInput <-chan uiCommand
 	write := func(m uiMsg) {
 		localizeMessage(m)
-		if web != nil {
+		if web != nil && m["type"] != "drive" {
 			web.Broadcast(m)
 		}
 		if writeErr != nil {
@@ -130,6 +132,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		}
 		write(uiMsg{"type": "interfaces", "ips": append([]string{}, lan.Addresses()...), "auto": autoAddresses(listed)})
 	}
+	var panel drivePanel
 	var s *guiSession
 	var q scheduler
 	var mailbox chan uiUpdate
@@ -138,6 +141,10 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 	exports := make(chan struct{}, 2)
 	stopWeb := func() {
 		if web != nil {
+			if panel.web && panel.read != nil {
+				panel.read()
+				panel.web = false
+			}
 			web.Close()
 			web = nil
 			webInput = nil
@@ -153,6 +160,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			s = nil
 		}
 		workers.Wait()
+		panel = drivePanel{}
 		mailbox = nil
 		q.running = nil
 		history = guiInbox{}
@@ -229,6 +237,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		originalStop := next.stop
 		next.stop = func() { drop(); originalStop() }
 		s = next
+		panel.events = make(chan driveResult, 4)
 		mailbox = ch
 		if next.local != nil {
 			workers.Go(func() {
@@ -260,7 +269,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			closeSession()
 			return err
 		}
-		write(uiMsg{"type": "ready", "compression": s.prefs.Compression, "eco": s.prefs.Eco, "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
+		write(uiMsg{"type": "ready", "ram": s.prefs.RAM, "disk": s.prefs.Disk, "prefetch": s.prefs.Prefetch, "compression": s.prefs.Compression, "eco": s.prefs.Eco, "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
 		report(partials(false))
 		return peers()
 	}
@@ -332,8 +341,22 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			}
 			write(uiMsg{"type": "web", "running": true})
 			return nil
+		case "drive-mount", "drive-unmount", "drive-list", "drive-get", "drive-preview", "drive-share", "drive-stop", "drive-cancel", "drive-clear", "drive-pin", "drive-pins":
+			if err := panel.start(s, c, &workers, false); err != nil {
+				write(correlated(c.Request, uiMsg{"type": "drive", "action": "error", "value": err.Error(), "peer": c.ID}))
+			}
+			return nil
 		case "settings":
 			prefs := s.prefs
+			if c.RAM != nil {
+				prefs.RAM = *c.RAM
+			}
+			if c.Disk != nil {
+				prefs.Disk = *c.Disk
+			}
+			if c.Prefetch != nil {
+				prefs.Prefetch = *c.Prefetch
+			}
 			prefs.Quota, prefs.Rate = c.Quota, c.Rate
 			if c.Compression != nil {
 				prefs.Compression = *c.Compression
@@ -623,8 +646,31 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			expired = p.ctx.Done()
 			p.msg["id"] = strconv.FormatUint(ticket, 10)
 			write(p.msg)
+		case res := <-panel.events:
+			if res.done {
+				if res.mount {
+					panel.mount = nil
+				} else if res.share {
+					panel.share = nil
+				} else {
+					panel.read = nil
+				}
+			}
+			if res.web {
+				if web != nil && panel.web {
+					web.Broadcast(res.msg)
+				}
+			} else {
+				write(res.msg)
+			}
 		case c := <-webInput:
 			switch c.Cmd {
+			case "drive-list", "drive-preview":
+				if s != nil && web != nil {
+					if err := panel.start(s, c, &workers, true); err != nil {
+						web.Broadcast(correlated(c.Request, uiMsg{"type": "drive", "action": "error", "peer": c.ID, "value": err.Error()}))
+					}
+				}
 			case "text", "send", "accept", "reject", "peers":
 				report(dispatch(c))
 			}

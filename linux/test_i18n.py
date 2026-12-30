@@ -47,6 +47,14 @@ class LanguageTest(unittest.TestCase):
             i18n.save_choice("system")
             self.assertEqual(i18n.load_choice(), "system")
 
+    def test_drive_opt_in(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, XDG_CONFIG_HOME=root):
+            self.assertFalse(i18n.load_drive())
+            i18n.save_drive(True)
+            self.assertTrue(i18n.load_drive())
+            i18n.save_drive(False)
+            self.assertFalse(i18n.load_drive())
+
     def test_catalog(self):
         def fields(s):
             return sorted(key for _, key, _, _ in Formatter().parse(s) if key)

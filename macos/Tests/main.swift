@@ -349,3 +349,113 @@ let pausedFile = decode(#"{"type":"partials","items":[{"id":"test","name":"video
 precondition(pausedFile.items?.first?.done == 4294967296)
 let discardRequest = try! Command("discard-partial", id: "test", accepted: true).line()
 precondition(String(decoding: discardRequest, as: UTF8.self).contains(#""accepted":true"#))
+
+func testDrive() throws {
+    let fp = String(repeating: "a", count: 64)
+    let device = Peer(id: "phone", name: "Phone", trusted: true, online: true, fp: fp)
+    let list = Command("drive-list", id: device.id, fp: fp)
+    let result = decode(#"{"type":"drive","action":"list","peer":"phone","items":[{"name":"docs","id":"","dir":true},{"name":"docs/file","id":"abc","size":4294967296}]}"#)
+    var drive = Drive()
+    precondition(drive.idle && Drive.matches(list, device))
+    drive.sent(list)
+    drive.receive(result)
+    drive.validate([device])
+    precondition(drive.files.count == 2 && drive.files[1].size == 4294967296)
+    precondition(drive.request("drive-pin", file: drive.files[0]) == nil)
+    let file = drive.files[1]
+    for action in ["drive-pin", "drive-get", "drive-preview"] {
+        let cmd = drive.request(action, file: file, path: action == "drive-get" ? "/dest" : nil)!
+        precondition(cmd.id == "phone" && cmd.fp == fp && cmd.value == "abc")
+    }
+    drive.sent(drive.request("drive-preview", file: file)!)
+    drive.receive(decode(#"{"type":"drive","action":"preview","peer":"phone","value":"hello"}"#))
+    precondition(drive.preview == "hello")
+    drive.validate([Peer(id: "phone", name: "Phone", trusted: true, online: true, fp: String(repeating: "b", count: 64))])
+    precondition(drive.preview == nil && drive.files.isEmpty)
+    drive.sent(list)
+    drive.validate([])
+    drive.validate([device])
+    drive.receive(result)
+    precondition(drive.files.isEmpty && drive.idle)
+    drive.sent(Command("drive-share", id: "phone", fp: fp, value: "/folder"))
+    drive.receive(decode(#"{"type":"drive","action":"share","peer":"phone"}"#))
+    precondition(!drive.idle && drive.share?.value == "/folder")
+    drive.sent(Command("drive-pins"))
+    drive.sent(Command("drive-stop"))
+    drive.receive(decode(#"{"type":"drive","action":"stop"}"#))
+    precondition(drive.share == nil && drive.pending?.cmd == "drive-pins")
+    drive.receive(decode(#"{"type":"drive","action":"pins","items":[{"name":"saved","id":"snapshot"}]}"#))
+    drive.validate([])
+    let saved = drive.files[0]
+    let get = drive.request("drive-get", file: saved, path: "/dest")!
+    let payload = try JSONSerialization.jsonObject(with: get.line()) as! [String: Any]
+    precondition(payload["fp"] == nil && payload["id"] == nil && payload["value"] as? String == "snapshot")
+    precondition(payload["paths"] as? [String] == ["/dest"])
+    precondition(drive.request("drive-pin", file: saved) == nil)
+    let offline = drive.request("drive-preview", file: saved)!
+    precondition(offline.id == nil && offline.fp == nil && offline.value == saved.id)
+    drive.sent(offline)
+    drive.receive(decode(#"{"type":"drive","action":"preview","peer":"","value":"offline"}"#))
+    precondition(drive.preview == "offline")
+    drive.sent(get)
+    drive.sent(Command("drive-cancel"))
+    drive.receive(decode(#"{"type":"drive","action":"cancel"}"#))
+    precondition(drive.idle)
+    drive.sent(Command("drive-clear"))
+    drive.receive(decode(#"{"type":"drive","action":"clear"}"#))
+    precondition(drive.source == nil && drive.files.isEmpty)
+
+    let mount = Command("drive-mount", id: device.id, fp: fp)
+    let secret = "http://127.0.0.1:56789/" + String(repeating: "A", count: 43) + "/"
+    func mounted(_ url: String, peer: String = "phone") -> Message {
+        decode(#"{"type":"drive","action":"mount","peer":"\#(peer)","value":"\#(url)"}"#)
+    }
+    let stopped = decode(#"{"type":"drive","action":"unmount","peer":"phone"}"#)
+    drive.sent(mount)
+    drive.receive(mounted(secret))
+    precondition(!drive.idle && drive.status == nil && drive.revealedURL == nil)
+    drive.revealFinder(true)
+    precondition(drive.revealedURL == secret)
+    drive.revealFinder(false)
+    precondition(drive.revealedURL == nil)
+    drive.sent(list)
+    drive.sent(Command("drive-unmount"))
+    drive.revealFinder(true)
+    precondition(drive.revealedURL == nil && drive.stopping)
+    drive.receive(stopped)
+    precondition(drive.pending?.cmd == "drive-list" && drive.mount == nil)
+    drive.receive(result)
+    for bad in [mounted(secret + "?query"), mounted(secret, peer: "other"),
+                mounted(secret.replacingOccurrences(of: "127.0.0.1", with: "localhost")),
+                mounted("http://127.0.0.1:123/short/")] {
+        drive.sent(mount)
+        drive.receive(bad)
+        drive.revealFinder(true)
+        precondition(drive.needsUnmount && drive.revealedURL == nil)
+        drive.receive(stopped)
+    }
+    drive.sent(mount)
+    drive.receive(mounted(secret))
+    drive.revealFinder(true)
+    drive.validate([])
+    precondition(drive.needsUnmount && drive.revealedURL == nil)
+    drive.receive(stopped)
+    drive.sent(mount)
+    drive.receive(mounted(secret))
+    drive.revealFinder(true)
+    drive.receive(stopped)
+    precondition(drive.idle && drive.revealedURL == nil)
+
+    let ready = decode(#"{"type":"ready","ram":512,"disk":65536,"prefetch":true}"#)
+    func settings(_ ram: String, _ disk: String) -> Command? {
+        limits(quotaMiB: "1", rateKiB: "0", streams: 0, eco: false, ram: ram, disk: disk, prefetch: ready.prefetch!)
+    }
+    let settingsLine = try settings(String(ready.ram!), String(ready.disk!))!.line()
+    let encoded = try JSONSerialization.jsonObject(with: settingsLine) as! [String: Any]
+    precondition(encoded["ram"] as? Int == 512 && encoded["disk"] as? Int == 65536 && encoded["prefetch"] as? Bool == true)
+    precondition(settings("0", "0") != nil)
+    precondition(settings("513", "0") == nil && settings("0", "65537") == nil)
+    precondition(settings("-1", "0") == nil && settings("0", "-1") == nil)
+}
+try testDrive()
+print("PASS: Drive trust, previews, sharing, offline saves and cache settings")

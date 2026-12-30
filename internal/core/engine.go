@@ -45,6 +45,7 @@ type offer struct {
 	timer     *time.Timer
 }
 type Engine struct {
+	pub           publication
 	fastBuffers   uploadSlots
 	uploads       uploadSlots // file chunks
 	streamUploads uploadSlots // one-pass streams, from offer through receipt

@@ -24,6 +24,9 @@ func runSync(ctx context.Context, args []string) error {
 		return errUsage
 	}
 	api := &local.Client{}
+	if args[0] == "exchange" || args[0] == "history" || args[0] == "restore" {
+		return syncCommand(ctx, api, args, os.Stdout)
+	}
 	if args[0] == "inbox" {
 		// Reuse the one-shot receiver, including its inbox lock, receipt and exclusive export.
 		fs := flag.NewFlagSet("sync inbox", flag.ContinueOnError)
@@ -42,6 +45,8 @@ func runSync(ctx context.Context, args []string) error {
 		return oneShot(ctx, api, "receive", opts, os.Stdin, os.Stdout, os.Stderr)
 	}
 	fs := flag.NewFlagSet("sync push", flag.ContinueOnError)
+	var conditions syncConditions
+	conditions.flags(fs)
 	id := fs.String("peer", "", "verified receiver")
 	full := fs.Bool("full", false, "send all files")
 	dry := fs.Bool("dry-run", false, "preview local changes")
@@ -49,6 +54,11 @@ func runSync(ctx context.Context, args []string) error {
 	if args[0] != "push" || fs.Parse(args[1:]) != nil || fs.NArg() != 1 || *id == "" || strings.TrimSpace(*id) != *id || *timeout <= 0 {
 		return errUsage
 	}
+	ctx, unwatch, err := conditions.watch(ctx)
+	if err != nil {
+		return err
+	}
+	defer unwatch()
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	n, _, err := (cliOptions{id: *id}).route(ctx, api)
@@ -130,7 +140,7 @@ func readSyncIndex(path string) (syncIndex, error) {
 	return old, nil
 }
 
-func writeSyncIndex(path string, index syncIndex) error {
+func writeSyncIndex(path string, index any) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".sync-*")
 	if err != nil {
 		return err
@@ -175,7 +185,10 @@ func syncPushProtected(ctx context.Context, j job, state, protected string, full
 	if err != nil || !os.SameFile(st, j.source) {
 		return errors.New("folder changed")
 	}
-	old, err := readSyncIndex(state)
+	var old syncIndex
+	if state != "" {
+		old, err = readSyncIndex(state)
+	}
 	if err != nil {
 		return err
 	}
@@ -275,7 +288,7 @@ func syncPushProtected(ctx context.Context, j job, state, protected string, full
 			result["type"] = "delivered"
 		}
 		// Forget vanished entries locally so a later reappearance is sent again.
-		if len(items) > 0 || len(old) != len(next) {
+		if state != "" && (len(items) > 0 || len(old) != len(next)) {
 			if err := writeSyncIndex(state, next); err != nil {
 				return fmt.Errorf("sync checkpoint failed, repeat may duplicate files: %w", err)
 			}

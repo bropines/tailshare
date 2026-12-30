@@ -84,3 +84,19 @@ type DriveReader = core.DriveReader
 func NewDrive(ctx context.Context, f *os.File, allowed map[string]string) (*Drive, error) {
 	return core.NewDrive(ctx, f, allowed)
 }
+
+type DriveEntry = core.DriveEntry
+
+type CacheConfig = core.CacheConfig
+type SmartReader = core.SmartReader
+
+func OpenPinnedDrive(ctx context.Context, id string, cfg CacheConfig) (*SmartReader, error) {
+	return core.OpenPinnedDrive(ctx, id, cfg)
+}
+func ListPinned(dir string) ([]string, error) { return core.ListPinned(dir) }
+func ClearDriveCache(dir string) error        { return core.ClearDriveCache(dir) }
+
+// PinnedEntries lists verified snapshot IDs and sizes without touching cached blocks.
+func PinnedEntries(ctx context.Context, dir string) ([]DriveEntry, error) {
+	return core.PinnedEntries(ctx, dir)
+}

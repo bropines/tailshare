@@ -50,7 +50,7 @@ struct TailShareApp: App {
         MenuBarExtra(isInserted: $showMenuBarExtra) {
             Text("TailShare · " + menuStatus.title)
             Divider()
-            ForEach(Page.allCases, id: \.self) { page in
+            ForEach(Page.allCases.filter { $0 != .drive || model.driveEnabled }, id: \.self) { page in
                 Button {
                     FinderDelegate.showWindow()
                     if NSApp.modalWindow == nil { model.page = page }
@@ -104,7 +104,7 @@ struct MainPane: View {
     var body: some View {
         NavigationSplitView {
             List(selection: $model.page) {
-                ForEach(Page.allCases, id: \.self) { page in
+                ForEach(Page.allCases.filter { $0 != .drive || model.driveEnabled }, id: \.self) { page in
                     Label(page.title, systemImage: page.icon)
                         .badge(page == .inbox ? model.inbox.awaitingConsent : 0)
                         .tag(page)
@@ -136,6 +136,7 @@ struct MainPane: View {
                 case .send: SendPane(model: model)
                 case .inbox: InboxPane(model: model)
                 case .pair: PairPane(model: model)
+                case .drive: DrivePane(model: model)
                 case .network: NetworkPane(model: model)
                 }
                 Divider()
@@ -558,6 +559,13 @@ struct NetworkPane: View {
                 if model.ips.isEmpty { Text(L("No private IPv4 addresses available.", "Нет доступных частных адресов IPv4.")).foregroundStyle(.secondary) }
                 Button(L("Refresh Addresses", "Обновить адреса")) { model.send(Command("interfaces")) }
             }
+            Section("Drive") {
+                Toggle(L("Show Drive", "Показывать Drive"), isOn: $model.driveEnabled).disabled(!model.drive.idle)
+                Text(model.drive.idle
+                     ? L("Browse files on paired devices. Sharing a folder requires confirmation.", "Просматривайте файлы сопряжённых устройств. Для доступа к папке нужно подтверждение.")
+                     : L("Finish operations and stop sharing before hiding Drive.", "Завершите операции и закройте доступ, чтобы скрыть Drive."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section(L("Profile limits", "Лимиты профиля")) {
                 TextField(L("Inbox, MiB", "Входящие, МиБ"), text: $model.quotaMiB)
                 TextField(L("Upload, KiB/s", "Отправка, КиБ/с"), text: $model.rateKiB)
@@ -570,6 +578,13 @@ struct NetworkPane: View {
                 Toggle(L("Low power mode", "Режим энергосбережения"), isOn: $model.eco)
                 Text(L("Use up to two streams and disable compression.", "До двух потоков без сжатия."))
                     .font(.caption).foregroundStyle(.secondary)
+                if model.driveEnabled {
+                    TextField(L("Drive RAM, MiB (0–512)", "Drive · ОЗУ, МиБ (0–512)"), text: $model.ram)
+                    TextField(L("Drive disk, MiB (0–65536)", "Drive · Диск, МиБ (0–65536)"), text: $model.disk)
+                    Toggle(L("Prefetch blocks", "Читать блоки заранее"), isOn: $model.prefetch).disabled(model.eco)
+                    Text(L("0 disables caching. Pinning requires a disk cache.", "0 отключает кеш. Для закрепления нужен кеш на диске."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button(L("Apply Limits…", "Применить лимиты…")) { model.applyLimits() }.buttonStyle(.borderedProminent)
             }.disabled(!model.connected)
         }.formStyle(.grouped)

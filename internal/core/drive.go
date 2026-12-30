@@ -73,7 +73,7 @@ func scanSnapshot(ctx context.Context, f *os.File) (snapshot, error) {
 	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<40 {
 		return s, ErrFile
 	}
-	r := bufio.NewReaderSize(io.NewSectionReader(f, 0, st.Size()), maxExtent)
+	r := bufio.NewReaderSize(io.NewSectionReader(f, 0, st.Size()), int(min(st.Size(), maxExtent)))
 	h := sha256.New()
 	for s.total < st.Size() {
 		if err := ctx.Err(); err != nil {
@@ -159,7 +159,7 @@ func (d *Drive) ID() string { return d.id }
 func (e *Engine) serveDrive(c net.Conn, peer, pin, path string) {
 	d := e.cfg.Drive
 	id, key, ok := strings.Cut(path, "/")
-	if !ok || id != d.id || d.acl[peer] != pin || d.total > e.cfg.MaxFileSize {
+	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(e.ctx, 5*time.Minute)
@@ -169,19 +169,42 @@ func (e *Engine) serveDrive(c net.Conn, peer, pin, path string) {
 		return
 	}
 	defer release()
-	data := d.index
-	if key != "index" {
-		i, err := strconv.Atoi(key)
-		if err != nil || i < 0 || i >= len(d.parts) {
+	var data []byte
+	if d == nil || id != d.id || d.acl[peer] != pin {
+		var done func()
+		var scope context.Context
+		scope, d, data, done = e.catalogRequest(c, peer, pin, id, key)
+		if done == nil {
 			return
 		}
-		p := d.parts[i]
-		data = make([]byte, p.size)
-		if _, err = d.file.ReadAt(data, p.start); err != nil || sha256.Sum256(data) != p.hash {
+		defer done()
+		cancelScope := context.AfterFunc(scope, cancel)
+		defer cancelScope()
+		if scope.Err() != nil {
 			return
 		}
 	}
-	if _, err := d.file.Stat(); err != nil || e.cfg.Pin(peer) != pin {
+	if d != nil {
+		if d.total > e.cfg.MaxFileSize {
+			return
+		}
+		data = d.index
+		if key != "index" {
+			i, err := strconv.Atoi(key)
+			if err != nil || i < 0 || i >= len(d.parts) {
+				return
+			}
+			p := d.parts[i]
+			data = make([]byte, p.size)
+			if _, err = d.file.ReadAt(data, p.start); err != nil || sha256.Sum256(data) != p.hash {
+				return
+			}
+		}
+		if _, err := d.file.Stat(); err != nil {
+			return
+		}
+	}
+	if ctx.Err() != nil || e.cfg.Pin(peer) != pin {
 		return
 	}
 	c.SetDeadline(time.Now().Add(5 * time.Minute))

@@ -18,8 +18,16 @@ const messages = {
   review: ['Review and send', 'Проверить и отправить'],
   inbox: ['Incoming', 'Входящие'],
   received: ['Received', 'Получено'],
-  privacy: ['Keep this address private. Anyone with the full link can use this session to exchange text and links.',
-            'Не публикуйте этот адрес. Любой, у кого есть полная ссылка, может обмениваться текстом и ссылками в этом сеансе.'],
+  privacy: ['Keep this address private. Anyone with the full link can use this session to exchange messages and preview shared files.',
+            'Не публикуйте этот адрес. Любой, у кого есть полная ссылка, может обмениваться сообщениями и просматривать общие файлы.'],
+  drive: ['Browse shared files in Drive', 'Просмотр общих файлов в Drive'],
+  driveHint: ['Choose an online trusted device above. Text previews show the first 64 KiB of UTF-8 files.', 'Выберите выше доверенное устройство в сети. Для текста в UTF-8 доступны первые 64 КиБ.'],
+  list: ['Load file list', 'Загрузить список файлов'],
+  search: ['Search by name or path', 'Поиск по имени или пути'],
+  preview: ['Preview text', 'Показать текст'],
+  loading: ['Loading…', 'Загрузка…'],
+  unavailable: ['Unable to load. Check sharing and the file format.', 'Не удалось загрузить. Проверьте доступ и формат файла.'],
+  noFiles: ['No matching files', 'Ничего не найдено'],
   placeholder: ['Type or paste text', 'Напишите или вставьте текст'],
   missing: ['Open the full address provided by TailShare.', 'Откройте полный адрес из TailShare.'],
   expired: ['Session unavailable. Open a new link from TailShare.', 'Сеанс недоступен. Откройте новый адрес из TailShare.'],
@@ -49,6 +57,7 @@ const messages = {
   delivered: ['Delivered', 'Доставлено'],
   sending: ['Sending…', 'Отправка…']
 };
+let drive = null;
 let language, notice = 'starting';
 const tr = key => messages[key][language === 'ru' ? 1 : 0];
 function localize() {
@@ -89,7 +98,7 @@ async function request(data) {
     body:JSON.stringify(data)
   });
   if (!response.ok) throw new Error(response.status === 403 ? 'expired' : 'invalid');
-  if (data.Cmd === 'state') return response.json();
+  if (data.Cmd === 'state' || data.Cmd.startsWith('drive-')) return response.json();
 }
 function render(s) {
   el('node').textContent = s.Self || tr('sharing');
@@ -105,7 +114,9 @@ function render(s) {
   }
   el('peer').value = selected;
   el('empty').hidden = peers.length > 0;
+  if (drive && !samePeer()) clearDrive();
   update();
+  drawDrive();
   const panel = el('offers');
   panel.replaceChildren();
   if (!s.Offers?.length) text(panel,'p',tr('noOffers'));
@@ -130,7 +141,64 @@ function render(s) {
     text(row,'pre',message.Value);
   }
 }
+function selectedPeer() {
+  return peers.find(p=>p.Online && p.Trusted && p.ID===el('peer').value);
+}
+function samePeer() {
+  const p = selectedPeer();
+  return p && p.ID===drive.ID && p.FP===drive.FP;
+}
+function clearDrive() {
+  drive = null;
+  el('filter').value = '';
+  drawDrive();
+}
+function drawDrive() {
+  el('browser').hidden = !el('drive').checked;
+  el('catalog').hidden = !drive?.items;
+  el('driveStatus').textContent = drive?.pending ? tr('loading') : drive?.error ? tr('unavailable') : '';
+  const preview = el('preview');
+  preview.replaceChildren();
+  if (drive?.value !== undefined) {
+    text(preview,'strong',drive.name);
+    text(preview,'pre',drive.value);
+  }
+  drawFiles();
+}
+function drawFiles() {
+  const files = el('files');
+  files.replaceChildren();
+  if (!drive?.items) return;
+  const query = el('filter').value.trim().toLowerCase();
+  for (const item of drive.items) {
+    if (!item.name.toLowerCase().includes(query)) continue;
+    const row = text(files,'article','');
+    text(row,'bdi',item.name+(item.dir?'/':''));
+    if (!item.dir) {
+      text(row,'span',item.size+' '+tr('bytes'));
+      const button = text(row,'button',tr('preview'));
+      button.className = 'secondary';
+      button.disabled = drive.pending;
+      button.onclick = () => loadDrive(item);
+    }
+  }
+  if (!files.childElementCount) text(files,'p',tr('noFiles'));
+}
+function loadDrive(item) {
+  const p = selectedPeer();
+  if (!el('drive').checked || !p || drive?.pending || busy || document.hidden) return;
+  if (item && (!drive || !samePeer())) return;
+  const data = {Cmd:item?'drive-preview':'drive-list',ID:p.ID,FP:p.FP,Confirm:true};
+  if (item) {
+    data.Value = item.id;
+    data.Request = drive.request;
+  } else clearDrive();
+  drive = {ID:p.ID,FP:p.FP,pending:true,items:drive?.items,name:item?.name};
+  drawDrive();
+  action(data, drive);
+}
 function update() {
+  el('list').disabled = busy || !selectedPeer() || !!drive?.pending;
   el('send').disabled = busy || !el('peer').value || !el('value').value;
 }
 function redact(message) {
@@ -139,6 +207,8 @@ function redact(message) {
   busy=false;
   last='';
   peers=[];
+  el('drive').checked=false;
+  clearDrive();
   for (const id of ['peer','offers','received']) el(id).replaceChildren();
   el('node').textContent=tr('sharing');
   notice = ['missing','expired','invalid','hidden','network'].includes(message) ? message : 'network';
@@ -151,16 +221,17 @@ function schedule() {
   clearTimeout(timer);
   if (token && !document.hidden) timer=setTimeout(refresh,2000);
 }
-async function action(data) {
+async function action(data, target) {
   if (busy || document.hidden) return;
   const mine=++epoch;
   clearTimeout(timer);
   busy = true;
   update();
   try {
-    await request(data);
+    const result = await request(data);
     if (mine!==epoch || document.hidden) return;
-    if (data.Confirm && el('value').value === data.Value) el('value').value = '';
+    if (target) target.request = result;
+    else if (data.Confirm && el('value').value === data.Value) el('value').value = '';
     last='';
   } catch (e) {
     if (mine!==epoch) return;
@@ -171,7 +242,10 @@ async function action(data) {
   busy=false;
   refresh();
 }
-el('value').oninput = el('peer').onchange = update;
+el('value').oninput = update;
+el('filter').oninput = drawFiles;
+el('list').onclick = () => loadDrive();
+el('drive').onchange = el('peer').onchange = () => {clearDrive();update();};
 el('send').onclick = () => {
   const peer = peers.find(p=>p.ID===el('peer').value);
   if (!peer || busy) return;
@@ -184,8 +258,17 @@ async function refresh() {
   if (busy || document.hidden) return;
   const mine=++epoch;
   try {
-    const state=await request({Cmd:'state'});
+    const target = drive?.pending ? drive : null;
+    const state=await request(target ? {Cmd:'state',Request:target.request,ID:target.ID,FP:target.FP} : {Cmd:'state'});
     if (mine!==epoch || document.hidden) return;
+    if (target && drive===target && state.Drive?.Action) {
+      drive.pending=false;
+      drive.error=state.Drive.Action==='error';
+      if (state.Drive.Action==='list') drive.items=state.Drive.Items || [];
+      if (state.Drive.Action==='preview') drive.value=state.Drive.Value || '';
+      last='';
+    }
+    delete state.Drive;
     const next=JSON.stringify(state);
     if (next!==last) {last=next;render(state);}
   } catch (e) {

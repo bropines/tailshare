@@ -7,10 +7,11 @@ These changes are under test. The latest published installer does not include th
 | [Compression](codec.md) | Both endpoints select compression or pass `--compress` | Negotiated chunk PUTs. A sender rate cap or eco mode skips compression. |
 | Eco mode | Transfer settings or `--eco` | Two streams per class at most. A lower cap still applies. No optional compression. |
 | [QUIC](../transport/quic/README.md) | `--quic` on send, receive or probe | Tailscale one-shot CLI. UDP with separate mTLS. Only handshake timeout permits TCP fallback. |
-| [Drive](drive.md) | `drive serve`, then explicit snapshot ID | Read-only ranges, delta from a local basis, trusted mirrors, local player bridge, experimental Windows projection |
+| [Drive](drive.md) | Enable Drive or run `drive share` | Read-only folders, local player bridge, [cache and offline pins](cache.md), optional [Cloud Files](cloud.md), FUSE and Apple providers |
+| [Deferred relay](../relay/README.md) | Separate Linux executable | Explicit encrypted deposit and pickup over HTTPS |
 | [Outbox and groups](outbox.md) | `outbox add` followed by `outbox run` | A pass processes due jobs. Use a scheduler for unattended use. |
 | [Consent rules](rules.md) | `rules create`, then `rules run` | One file or image per invocation within peer, quota, count and expiry limits |
-| [Incremental folders](sync.md) | `sync push` and optional `sync inbox` | One-way batches. No deletion propagation or merging. |
+| [Incremental folders](sync.md) | `sync push` and optional `sync inbox` | Two-way exchange, conflict copies, history and optional trash with `sync exchange`. |
 | [Clipboard](clipring.md) | `clip send`, `paste`, `open` or `history` | Manual only. History is session-local. Remote open needs confirmation. |
 | [Guest QR](guest.md) | `guest` and confirmation | One HTTPS download over a selected LAN. Check the temporary certificate. |
 | [Nearby](nearby.md) | `nearby` | Linux BLE discovery. Existing USB IP interfaces on Windows and Linux. |

@@ -1,6 +1,6 @@
 # TailShare Drive developer preview
 
-Drive exposes a single immutable file snapshot to a named list of already pinned devices. Only an explicit publisher binds the Tailscale port. Stop any other receiver on that profile first. A normal TailShare receiver serves no Drive content. Use a private test file for the preview.
+Drive publishes either a directory catalog for one paired reader or a single immutable file for multiple readers. Only an explicit publisher binds the Tailscale port. Stop any other receiver on that profile first. A normal TailShare receiver serves no Drive content. Use a private test file for the preview.
 
 ```sh
 # Publisher, for one hour
@@ -26,20 +26,31 @@ TailShare requests partial hydration and supplies [aligned ranges](https://learn
 
 ## Wire contract
 
-The SDK requires the normal peer identification and pinned mutual TLS handshake for every GET. The exact routes are `/v5/drive/<id>/index` and `/v5/drive/<id>/<zero-based-ordinal>`. The response is either an exact Content-Length with status 200 or an error. File paths and directory names are never supplied by readers. The lowercase ID is SHA-256 over the binary index. The index begins with the 32-byte file SHA-256 followed by at most 262144 records consisting of a big endian uint32 length and 32-byte SHA-256. The sum of lengths gives the size. The final extent can be short. Others range from 256 KiB to 4 MiB. Gear boundaries in internal/core/drive.go use a 1 MiB target. Indexing performs a complete initial read and is separate from the normal fast send path. Changing an open file invalidates affected reads. Cached verified extents can still be consumed. Close the publisher engine to stop serving.
+The SDK requires the normal peer identification and pinned mutual TLS handshake for every GET. The opt-in catalog at `/v5/drive/catalog/index` returns JSON rows with name, dir, size and id. File routes are `/v5/drive/<id>/index` and `/v5/drive/<id>/<zero-based-ordinal>`. The response is either an exact Content-Length with status 200 or an error. File paths and directory names are never supplied by readers. The lowercase ID is SHA-256 over the binary index. The index begins with the 32-byte file SHA-256 followed by at most 262144 records consisting of a big endian uint32 length and 32-byte SHA-256. The sum of lengths gives the size. The final extent can be short. Others range from 256 KiB to 4 MiB. Gear boundaries in internal/core/drive.go use a 1 MiB target. Indexing performs a complete initial read and is separate from the normal fast send path. Changing an open file invalidates affected reads. Cached verified extents can still be consumed. Close the publisher engine to stop serving.
 
-## Cross-platform target and acceptance criteria
+## Folder catalog
 
-This section is a plan. The current wire format describes a single snapshot. A device browser needs a versioned directory catalog first. Each export must be explicitly enabled and scoped to selected peer pins, a source and an expiry. Give each node an opaque identifier scoped to the export. Never accept native paths from the reader. Authorize listing and reading separately, including after a profile change. Cap page size, depth, metadata and concurrent reads. Reject links and path escapes.
+Enable Drive in desktop settings. Select a paired device, choose a folder and review the confirmation. The reader can list and copy the entire tree, including hidden files. Use a dedicated folder. One publication is active at a time. Stop it explicitly or let it expire after an hour. Closing the profile revokes the publication. Indexing reads the tree once, with up to 4,096 entries, 32 path components, 900 KiB of catalog JSON and 262,144 extents. Ordinary push transfers use a separate path and can start before hashing completes.
 
-| Platform | Preferred integration | Fallback |
-| --- | --- | --- |
-| Windows | Cloud Files API, starting with the existing experimental placeholder | In-app browser and explicit export |
-| Linux | Optional [FUSE](https://docs.kernel.org/6.0/filesystems/fuse.html) mount for the current user | In-app browser and explicit export without mount privileges |
-| macOS | [File Provider](https://developer.apple.com/documentation/fileprovider) extension in Finder | In-app browser and explicit local copy |
-| Android | [DocumentsProvider](https://developer.android.com/reference/android/provider/DocumentsProvider) and seekable [proxy descriptors](https://developer.android.com/reference/android/os/storage/StorageManager) in TailSocks | Read-only content URI or a bounded local copy |
-| iOS and iPadOS | File Provider extension in Files, subject to app signing and platform capabilities | In-app browser and explicit export via the share sheet |
+```sh
+tailshare drive share --peers READER_ID --ttl 30m ./Documents
+tailshare drive ls --peers PUBLISHER_ID
+tailshare drive pin --peers PUBLISHER_ID --ram 16 --disk 2048 --prefetch SNAPSHOT
+tailshare drive offline PROFILE list
+tailshare drive offline PROFILE get SNAPSHOT ./new-file
+tailshare drive offline PROFILE remove SNAPSHOT
+tailshare drive offline PROFILE clear
+```
 
-The portable layer should expose list, stat, range reads and cancellable export. Adapters can request a complete verified copy when the host only supports whole-file access. Keep the existing loopback player bridge opt-in. Avoid opening a local port just to serve a system file picker. Treat mobile publishing as available only while the host can keep the session live.
+The pin command prints PROFILE and the snapshot ID. Offline CLI operations work without Tailscale. Desktop applications select the cache via the current profile and can open a pinned file while the publisher is offline. Pinning requires a disk budget. See [cache limits](cache.md). The default RAM and disk budgets are zero. Optional read-ahead is disabled in Eco mode. Desktop preview accepts up to 64 KiB of UTF-8 text. Web clients have no export, pinning or publication commands.
 
-Before enabling each adapter, test listing, opening, seeking, revocation mid-read, offline recovery, cache eviction and cleanup after restart. Check that pairing alone reveals no filenames. Keep writes, deletion and remote execution outside the read-only contract.
+## Read-only adapters
+
+- [Windows Cloud Files](cloud.md) uses Explorer placeholders. The OS may keep hydrated files. Test on a disposable profile first.
+- [Linux FUSE](../fuse/README.md) runs separately under the current user. GNOME and macOS can also use a temporary loopback URL.
+- [Apple File Provider](../apple/README.md) needs a signed host and extension. Files download on demand as verified copies.
+- Android integration lives in TailSocks. Access through the system picker is optional.
+
+`tailshare drive dav --peers PUBLISHER_ID --ttl 30m` prints a private loopback HTTP URL. The URL grants local access to a fixed catalog. Keep it out of logs, browser history and chat. The bridge supports OPTIONS, PROPFIND at depth 0 or 1, HEAD and GET with a single range. It rejects writes, redirects to other hosts and browser-origin requests. It serializes reads and can retain one reader across requests for two seconds before rechecking the remote index. Cached bytes and metadata may outlive revocation. End the local bridge to discard its catalog. GUI mounts use memory only inside TailShare. System caches are independent.
+
+These adapters never propagate local writes. Use [sync exchange](sync.md) for two-way edits.

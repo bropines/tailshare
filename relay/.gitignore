@@ -1,0 +1,6 @@
+/relay
+/tailshare-relay
+*.token
+*.key
+*.pem
+/spool/
