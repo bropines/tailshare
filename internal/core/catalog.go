@@ -18,7 +18,17 @@ type DriveEntry struct {
 	Dir  bool   `json:"dir"`
 }
 
+// TimedDriveEntry extends the display catalog without changing DriveEntry
+// or snapshot IDs. ModifiedMS is a UTC Unix timestamp in milliseconds.
+// A nil value means the publisher did not disclose a time. Never use a
+// remote clock to authorize a write, resolve conflicts or verify freshness.
+type TimedDriveEntry struct {
+	DriveEntry
+	ModifiedMS *int64 `json:"modifiedMS,omitempty"`
+}
+
 const maxCatalog = 900 << 10
+const maxTimedCatalog = maxCatalog + 4096*40
 
 type catalogFile struct {
 	d    *Drive
@@ -29,7 +39,7 @@ type catalog struct {
 	stop            context.CancelFunc
 	peer, pin, root string
 	files           map[string]catalogFile
-	index           []byte
+	index, timed    []byte
 }
 type publication struct {
 	sync.Mutex
@@ -56,6 +66,16 @@ func validCatalog(rows []DriveEntry, limit int64) error {
 // keeps Item.Open callbacks available until StopDrive or cancellation of ctx.
 // A new publication replaces the previous one, including while indexing.
 func (e *Engine) PublishDrive(ctx context.Context, peer, pin string, items []Item, ttl time.Duration) error {
+	return e.publishDrive(ctx, peer, pin, items, ttl, false)
+}
+
+// PublishDriveWithTimes opts into publishing file modification times to
+// this pinned peer. Legacy readers continue to receive the original catalog.
+func (e *Engine) PublishDriveWithTimes(ctx context.Context, peer, pin string, items []Item, ttl time.Duration) error {
+	return e.publishDrive(ctx, peer, pin, items, ttl, true)
+}
+
+func (e *Engine) publishDrive(ctx context.Context, peer, pin string, items []Item, ttl time.Duration, withTimes bool) error {
 	if len(items) == 0 || len(items) > 4096 || ttl <= 0 || ttl > 24*time.Hour {
 		return ErrFile
 	}
@@ -92,6 +112,7 @@ func (e *Engine) PublishDrive(ctx context.Context, peer, pin string, items []Ite
 	}()
 	files := map[string]catalogFile{}
 	rows := make([]DriveEntry, 0, len(items))
+	modified := map[string]*int64{}
 	count := 0
 	for _, item := range items {
 		if err := c.ctx.Err(); err != nil {
@@ -121,7 +142,27 @@ func (e *Engine) PublishDrive(ctx context.Context, peer, pin string, items []Ite
 			if err != nil {
 				return err
 			}
+			var stamp time.Time
+			if withTimes {
+				st, err := f.Stat()
+				if err != nil {
+					f.Close()
+					return err
+				}
+				stamp = st.ModTime().UTC()
+			}
 			d, err := NewDrive(c.ctx, f, map[string]string{peer: pin})
+			if withTimes && err == nil && !stamp.IsZero() {
+				st, ex := f.Stat()
+				if ex != nil || !st.ModTime().Equal(stamp) || st.Size() != d.total {
+					f.Close()
+					return ErrFile
+				}
+				if stamp.Year() >= 1 && stamp.Year() <= 9999 {
+					m := stamp.UnixMilli()
+					modified[item.Name] = &m
+				}
+			}
 			f.Close()
 			if err != nil {
 				return err
@@ -144,6 +185,17 @@ func (e *Engine) PublishDrive(ctx context.Context, peer, pin string, items []Ite
 	if err != nil || len(data) > maxCatalog {
 		return ErrFile
 	}
+	var timed []byte
+	if withTimes {
+		detail := make([]TimedDriveEntry, len(rows))
+		for i, r := range rows {
+			detail[i] = TimedDriveEntry{r, modified[r.Name]}
+		}
+		timed, err = json.Marshal(detail)
+		if err != nil || len(timed) > maxTimedCatalog {
+			return ErrFile
+		}
+	}
 	if !e.driveAllowed(peer, pin, "drive-publish", root, true) {
 		return ErrRejected
 	}
@@ -155,13 +207,14 @@ func (e *Engine) PublishDrive(ctx context.Context, peer, pin string, items []Ite
 	if pub.active != c || c.ctx.Err() != nil || e.ctx.Err() != nil {
 		return ErrClosed
 	}
-	c.files, c.index = files, data
+	c.files, c.index, c.timed = files, data, timed
 	ok = true
 	return nil
 }
 
-// StopDrive revokes the dynamic publication, leaving ordinary transfers alone.
+// StopDrive revokes the dynamic publication and write grant. Ordinary transfers continue.
 func (e *Engine) StopDrive() {
+	e.StopDriveWrites()
 	p := &e.pub
 	p.Lock()
 	defer p.Unlock()
@@ -186,6 +239,39 @@ func (e *Engine) ListDrive(ctx context.Context, peer string) ([]DriveEntry, erro
 	}
 	return rows, nil
 }
+
+// ListDriveWithTimes requests optional file times. Older peers support
+// only index. A fallback stays on the same authenticated peer and pin.
+func (e *Engine) ListDriveWithTimes(ctx context.Context, peer string) ([]TimedDriveEntry, error) {
+	p := drivePeer{peer, e.targetPin(ctx, peer)}
+	if peer == "" || !validDigest(p.pin) {
+		return nil, ErrUntrusted
+	}
+	r := RemoteDrive{e: e, id: "catalog"}
+	data, err := r.get(ctx, p, "index-times", maxTimedCatalog)
+	if err == ErrProtocol && ctx.Err() == nil {
+		data, err = r.get(ctx, p, "index", maxCatalog)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var rows []TimedDriveEntry
+	if json.Unmarshal(data, &rows) != nil || len(rows) > 4096 {
+		return nil, ErrProtocol
+	}
+	legacy := make([]DriveEntry, len(rows))
+	for i, r := range rows {
+		if ms := r.ModifiedMS; ms != nil && (r.Dir || *ms < -62135596800000 || *ms > 253402300799999) {
+			return nil, ErrProtocol
+		}
+		legacy[i] = r.DriveEntry
+	}
+	if validCatalog(legacy, e.cfg.MaxFileSize) != nil {
+		return nil, ErrProtocol
+	}
+	return rows, nil
+}
+
 func (e *Engine) catalogRequest(conn net.Conn, peer, pin, id, key string) (*catalog, *Drive, []byte, func()) {
 	p := &e.pub
 	p.Lock()
@@ -196,8 +282,11 @@ func (e *Engine) catalogRequest(conn net.Conn, peer, pin, id, key string) (*cata
 	}
 	item, exists := c.files[id]
 	index := c.index
+	if key == "index-times" && c.timed != nil {
+		index = c.timed
+	}
 	p.Unlock()
-	if !exists && (id != "catalog" || key != "index") {
+	if !exists && (id != "catalog" || key != "index" && key != "index-times") {
 		return nil, nil, nil, nil
 	}
 	if !e.driveAllowed(peer, pin, "drive-publish", c.root, true) || !e.driveAllowed(peer, pin, "drive", id, true) {

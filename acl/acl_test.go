@@ -46,3 +46,27 @@ func TestInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestDriveWriteACL(t *testing.T) {
+	p, err := Parse([]byte(`{"version":1,"default":"ask","devices":{"a":{"maxBytes":5,"drive":{"*":"read"},"writeDrive":{"Docs":"receive","Send":"send","Both":"both"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		id, name string
+		out      bool
+		size     int64
+		want     bool
+	}{
+		{"a", "Docs", false, 5, true}, {"a", "Docs", true, 5, false}, {"a", "Other", false, 1, false}, {"unknown", "Docs", false, 1, false}, {"a", "Both", true, 6, false}, {"a", "Both", true, 4, true}, {"a", "Send", true, 5, true}, {"a", "Send", false, 5, false},
+	} {
+		if got := p.Allow(tailshare.AccessRequest{Kind: "drive-write", Name: c.name, PeerID: c.id, Pin: strings.Repeat("f", 64), Size: c.size, Outgoing: c.out}); got != c.want {
+			t.Fatal(c)
+		}
+	}
+	for _, raw := range []string{`{"*":"both"}`, `{"Docs":"read"}`, `{"Docs":"both","Docs":"send"}`, `{"../etc":"send"}`} {
+		if _, err := Parse([]byte(`{"version":1,"default":"deny","devices":{"p":{"writeDrive":` + raw + `}}}`)); err == nil {
+			t.Fatal(raw)
+		}
+	}
+}

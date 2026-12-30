@@ -1,5 +1,7 @@
 # SDK compatibility and diagnostics
 
+Candidate additions after beta.1 include [Drive writes](drive-write.md). ErrorCode maps ErrDriveConflict to conflict, ErrDriveUnsupported to unsupported and ErrDriveUncertain to uncertain. Never automatically retry an uncertain commit.
+
 This is the compatibility target for 1.0.0-beta.1. No stable tag has been issued.
 Clients should pin a revision and use named fields in Go struct literals.
 Do not persist Go struct layout, pointers or raw error strings.

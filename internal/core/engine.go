@@ -46,6 +46,9 @@ type offer struct {
 	timer     *time.Timer
 }
 type Engine struct {
+	writeGrant    *writeGrant // protected by mu
+	writeActive   bool
+	writeSending  bool
 	pub           publication
 	fastBuffers   uploadSlots
 	uploads       uploadSlots // file chunks
@@ -107,6 +110,7 @@ func (e *Engine) Close() error {
 	e.mu.Lock()
 	defer func() { e.mu.Unlock(); e.finalizers.Wait() }()
 	e.stop()
+	e.stopDriveWritesLocked()
 	for id, o := range e.pending {
 		e.expireLocked(id, o, "cancelled")
 	}

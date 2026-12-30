@@ -15,6 +15,7 @@ import (
 // Capabilities describes a pinned endpoint, not an authorization decision.
 // Known=false means a legacy peer answered without feature headers.
 type Capabilities struct {
+	DriveWrite                                                     bool
 	SelectiveBatch, DeliveryQuery, DurableReceipts                 bool
 	Known, Files, FastFiles, PartialV2, Compression, Streams, WiFi bool
 	MaxStreams                                                     int
@@ -32,6 +33,12 @@ type capabilityKey struct{}
 
 func (e *Engine) capabilityHeaders() string {
 	flags := []string{"v1", "delivery"}
+	e.mu.Lock()
+	writable := e.writeGrant != nil && e.writeGrant.ctx.Err() == nil
+	e.mu.Unlock()
+	if writable {
+		flags = append(flags, "drive-write1")
+	}
 	if e.cfg.ReceiptDir != "" {
 		flags = append(flags, "receipts")
 	}
@@ -58,6 +65,8 @@ func parseCapabilities(h http.Header) (Capabilities, error) {
 		switch strings.TrimSpace(s) {
 		case "v1":
 			c.Known = true
+		case "drive-write1":
+			c.DriveWrite = true
 		case "select":
 			c.SelectiveBatch = true
 		case "delivery":
@@ -122,6 +131,12 @@ func ErrorCode(err error) string {
 		return "cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
+	case errors.Is(err, ErrDriveUncertain):
+		return "uncertain"
+	case errors.Is(err, ErrDriveConflict):
+		return "conflict"
+	case errors.Is(err, ErrDriveUnsupported):
+		return "unsupported"
 	case errors.Is(err, ErrClosed):
 		return "closed"
 	case errors.Is(err, ErrBusy):

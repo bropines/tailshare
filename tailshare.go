@@ -16,25 +16,30 @@ const (
 )
 
 type (
-	AccessRequest = core.AccessRequest
-	Config        = core.Config
-	Engine        = core.Engine
-	Event         = core.Event
-	Item          = core.Item
-	Part          = core.Part
-	WiFi          = core.WiFi
+	DriveWriteGrant = core.DriveWriteGrant
+	DriveWriteOffer = core.DriveWriteOffer
+	AccessRequest   = core.AccessRequest
+	Config          = core.Config
+	Engine          = core.Engine
+	Event           = core.Event
+	Item            = core.Item
+	Part            = core.Part
+	WiFi            = core.WiFi
 )
 
 var (
-	ErrClosed    = core.ErrClosed
-	ErrUntrusted = core.ErrUntrusted
-	ErrOffer     = core.ErrOffer
-	ErrLink      = core.ErrLink
-	ErrRejected  = core.ErrRejected
-	ErrExpired   = core.ErrExpired
-	ErrBusy      = core.ErrBusy
-	ErrProtocol  = core.ErrProtocol
-	ErrFile      = core.ErrFile
+	ErrDriveConflict    = core.ErrDriveConflict
+	ErrDriveUncertain   = core.ErrDriveUncertain
+	ErrDriveUnsupported = core.ErrDriveUnsupported
+	ErrClosed           = core.ErrClosed
+	ErrUntrusted        = core.ErrUntrusted
+	ErrOffer            = core.ErrOffer
+	ErrLink             = core.ErrLink
+	ErrRejected         = core.ErrRejected
+	ErrExpired          = core.ErrExpired
+	ErrBusy             = core.ErrBusy
+	ErrProtocol         = core.ErrProtocol
+	ErrFile             = core.ErrFile
 )
 
 // New creates a single-use engine bound to the supplied host and profile.

@@ -1,4 +1,7 @@
 # Документация TailShare
+
+SDK после beta.1 · [Запись Drive](drive-write.md) · [Каталог и кеш](cache-profile.md) · [Планировщик](sync-scheduler.md) · [LocalSend](localsend.md) · [Проверки кандидата](sdk-one-test-plan.ru.md)
+
 [Установка](install.md) · [Подготовка релиза](release.md) · [Дополнительные функции](one.md) · [ACL](acl.md) · [Отдельный Android-клиент](../android/README.md) · [Управление передачами через MCP](mcp-desktop.md) · [План ядра и SDK до 1.0.0](roadmap-review.ru.md)
 
 [Лицензии](../LICENSING.ru.md) · [Зависимости](../THIRD_PARTY.md) · [Конфиденциальность](../PRIVACY.md) · [Безопасность](../SECURITY.md) · [Поддержка](../SUPPORT.md)

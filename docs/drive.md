@@ -1,5 +1,7 @@
 # TailShare Drive developer preview
 
+The preview below covers reads. The SDK also offers [explicit conditional writes](drive-write.md) and [timestamped listings and cache profiles](cache-profile.md).
+
 Drive publishes either a directory catalog for one paired reader or a single immutable file for multiple readers. Only an explicit publisher binds the Tailscale port. Stop any other receiver on that profile first. A normal TailShare receiver serves no Drive content. Use a private test file for the preview.
 
 ```sh

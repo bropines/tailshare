@@ -15,14 +15,15 @@ import (
 // ContentStore is an optional local content-addressed cache for one profile,
 // peer and pair of certificates. Share the pointer, never copy the value.
 type ContentStore struct {
-	e      *Engine
-	peer   drivePeer
-	dir    string
-	mu     sync.Mutex
-	closed bool
-	users  int
-	disk   cacheLRU
-	stats  CASStats
+	releaseProfile func()
+	e              *Engine
+	peer           drivePeer
+	dir            string
+	mu             sync.Mutex
+	closed         bool
+	users          int
+	disk           cacheLRU
+	stats          CASStats
 }
 
 // CASStats reports disk payloads including manifests. Read counters include
@@ -48,6 +49,10 @@ func (e *Engine) OpenCAS(dir, profile, peer string, maxBytes int64) (*ContentSto
 	if !validDigest(pin) {
 		return nil, ErrUntrusted
 	}
+	return e.openCAS(dir, profile, drivePeer{peer, pin}, maxBytes)
+}
+func (e *Engine) openCAS(dir, profile string, target drivePeer, maxBytes int64) (*ContentStore, error) {
+	peer, pin := target.id, target.pin
 	scope := digest([]byte("TailShare CAS v1" + Fingerprint(e.cfg.Certificate) + digest([]byte(profile)) + digest([]byte(peer)) + pin))
 	dir = filepath.Join(dir, "cas-v1-"+scope)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -158,6 +163,9 @@ func (s *ContentStore) Close() error {
 	if !s.closed {
 		s.closed = true
 		activeStores.Delete(dirLockKey(s.dir))
+		if s.releaseProfile != nil {
+			s.releaseProfile()
+		}
 	}
 	return nil
 }

@@ -32,6 +32,8 @@ type cacheFlight struct {
 // SmartReader shares immutable blocks across concurrent requests. Close
 // releases the directory lease and cancels outstanding requests.
 type SmartReader struct {
+	offline                      bool
+	releaseProfile               func()
 	drive                        *RemoteDrive
 	cas                          *ContentStore
 	ctx                          context.Context
@@ -57,6 +59,9 @@ type SmartReader struct {
 }
 
 func (r *RemoteDrive) SmartReader(ctx context.Context, cfg CacheConfig) (*SmartReader, error) {
+	return r.smartReader(ctx, cfg, r.e == nil)
+}
+func (r *RemoteDrive) smartReader(ctx context.Context, cfg CacheConfig, offline bool) (*SmartReader, error) {
 	if cfg.RAMBytes < 0 || cfg.DiskBytes < 0 {
 		return nil, ErrFile
 	}
@@ -64,7 +69,7 @@ func (r *RemoteDrive) SmartReader(ctx context.Context, cfg CacheConfig) (*SmartR
 	if r.e != nil {
 		resources = r.e.cfg.Resources
 	}
-	c := &SmartReader{drive: r, resources: resources, ram: newRAM(cfg.RAMBytes, resources), disk: newLRU(cfg.DiskBytes), pending: make(map[cacheKey]*cacheFlight), prefetch: cfg.Prefetch, last: -1}
+	c := &SmartReader{drive: r, offline: offline, resources: resources, ram: newRAM(cfg.RAMBytes, resources), disk: newLRU(cfg.DiskBytes), pending: make(map[cacheKey]*cacheFlight), prefetch: cfg.Prefetch, last: -1}
 	c.ctx, c.cancel = context.WithCancel(ctx)
 	if err := c.status(ctx); err != nil {
 		c.cancel()
@@ -182,7 +187,7 @@ func (c *SmartReader) fill(ctx context.Context, i int, k cacheKey, f *cacheFligh
 				_ = c.cas.put(ctx, k, f.data)
 			}
 		}
-	} else if c.drive.e == nil {
+	} else if c.offline {
 		f.err = ErrFile
 	} else {
 		f.remote = true
@@ -493,6 +498,9 @@ func (c *SmartReader) Close() error {
 		c.releaseDisk()
 		if c.cas != nil {
 			c.cas.release()
+		}
+		if c.releaseProfile != nil {
+			c.releaseProfile()
 		}
 	})
 	return nil

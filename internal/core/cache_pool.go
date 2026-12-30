@@ -238,7 +238,7 @@ func (c *SmartReader) acquireDisk() error {
 	if p.active[c.dir] != nil || c.disk.limit != p.limit {
 		return ErrBusy
 	}
-	if c.drive.e == nil {
+	if c.offline {
 		if _, err := readPinnedIndex(c.dir, c.drive.id); err != nil {
 			return err
 		}

@@ -18,6 +18,8 @@ import (
 )
 
 type Config struct {
+	// Sync enables opt-in, persistent synchronization of approved directories.
+	Sync *SyncConfig
 	// Runtime enables controller state replay and optional scoped host actions.
 	Runtime *Runtime
 	// ExclusiveProfile takes a nonblocking process lock on the private
@@ -46,6 +48,7 @@ type attempt struct {
 	remove, pause bool
 }
 type Service struct {
+	sync     syncScheduler
 	runtime  runtimeState
 	lease    *profileLease
 	check    chan struct{}
@@ -152,6 +155,10 @@ func New(cfg Config) (*Service, error) {
 				s.publish(j)
 			}
 		}
+	}
+	if err = s.initSync(); err != nil {
+		s.Close()
+		return nil, err
 	}
 	return s, nil
 }
@@ -264,6 +271,9 @@ func (s *Service) Run(ctx context.Context) error {
 		next, err := s.schedule(failures)
 		if err != nil {
 			return err
+		}
+		if due := s.scheduleSync(); !due.IsZero() && (next.IsZero() || due.Before(next)) {
+			next = due
 		}
 		var timer *time.Timer
 		var due <-chan time.Time
@@ -496,6 +506,9 @@ func (s *Service) ServeIPC(ctx context.Context, conn net.Conn) error {
 	}
 	ctx = context.WithValue(ctx, clientKey{}, secure.pin)
 	host := map[string]ipc.Handler{}
+	if role == Control {
+		s.syncHandlers(host)
+	}
 	if role == Control && s.cfg.Approve != nil {
 		host["accept"] = s.decision(true)
 		host["reject"] = s.decision(false)

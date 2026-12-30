@@ -1,5 +1,9 @@
 # TailShare changelog
 
+## Unreleased · SDK
+
+Optional conditional Drive writes with separate ACLs, timestamped catalogs and profile cache quotas, daemon sync plans with IPC controls, and a separate LocalSend HTTPS adapter. [Test matrix](docs/sdk-one-test-plan.ru.md).
+
 ## 1.0.0-beta.1 · 2026-12-30
 
 - Add opt-in [Extensions](extensions/README.md), per-principal JSON grants and a separate [MCP stdio adapter](cmd/tailshare-mcp/README.md). No desktop installer registers an AI agent.
