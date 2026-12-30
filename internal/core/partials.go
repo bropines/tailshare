@@ -20,7 +20,7 @@ func ClearPartials(dir string) (int64, error) {
 	var total int64
 	for _, entry := range entries {
 		name := strings.TrimSuffix(entry.Name(), ".writing")
-		if n := strings.TrimSuffix(entry.Name(), ".map"); piecesName(n) {
+		if n := piecePayload(entry.Name()); piecesName(n) {
 			path := filepath.Join(dir, n)
 			if _, busy := writing.LoadOrStore(path, true); busy {
 				continue
@@ -77,7 +77,27 @@ func removePartial(path string) (int64, error) {
 func piecesName(name string) bool {
 	return len(name) == 72 && name[0] == '.' && strings.HasSuffix(name, ".pieces") && validDigest(name[1:65])
 }
+func piecePayload(name string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(name, ".map.tmp"), ".map")
+}
+func removeTempMap(path string) error {
+	p := path + ".map.tmp"
+	st, err := os.Lstat(p)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return ErrFile
+	}
+	return os.Remove(p)
+}
 func removePieces(path string) (int64, error) {
+	if err := removeTempMap(path); err != nil {
+		return 0, err
+	}
 	var n int64
 	st, err := os.Lstat(path)
 	if err == nil {

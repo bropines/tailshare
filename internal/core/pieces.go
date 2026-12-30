@@ -70,7 +70,13 @@ func (p pieceMap) save(path string) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".map-*")
+	// writing[path] serializes snapshots and cleanup. Use a deterministic
+	// sibling so a crash cannot leave anonymous temp files in the inbox.
+	tmp := path + ".map.tmp"
+	if err := removeTempMap(path); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}

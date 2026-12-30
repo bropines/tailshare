@@ -62,9 +62,10 @@ func prepareStorage(c *Config) error {
 	}
 	for _, de := range entries {
 		name := de.Name()
-		if n := strings.TrimSuffix(name, ".map"); piecesName(n) {
+		if n := piecePayload(name); piecesName(n) {
 			path := filepath.Join(c.ReceiveDir, n)
 			if _, busy := writing.LoadOrStore(path, true); !busy {
+				_ = removeTempMap(path)
 				st, err := os.Lstat(path + ".map")
 				if os.IsNotExist(err) {
 					st, err = os.Lstat(path)
@@ -139,7 +140,19 @@ func (e *Engine) reserve(part string, total int64) bool {
 			free -= max(0, n-inboxBudget.written[filepath.Join(dir, k)])
 		}
 		need := total
-		if st, err := os.Lstat(filepath.Join(dir, key)); err == nil && st.Mode().IsRegular() && st.Size() <= total {
+		if piecesName(key) {
+			// Sparse length includes holes and a directory's size is unrelated
+			// to its contents. Only credit the journaled payload on resume.
+			if p, err := readMap(part); err == nil && p.Total == total {
+				if st, err := os.Lstat(part); err == nil {
+					if st.IsDir() {
+						need -= p.Done
+					} else if st.Mode().IsRegular() {
+						need -= min(p.Done, st.Size())
+					}
+				}
+			}
+		} else if st, err := os.Lstat(filepath.Join(dir, key)); err == nil && st.Mode().IsRegular() && st.Size() <= total {
 			need -= st.Size()
 		}
 		if need > free {
@@ -155,6 +168,18 @@ func (e *Engine) reserve(part string, total int64) bool {
 	}
 	count := len(active)
 	for _, de := range files {
+		// A journal can be renamed between ReadDir and Info. Active
+		// payloads already have a reservation; never stat their snapshots.
+		if base := piecePayload(de.Name()); base != de.Name() && piecesName(base) {
+			if _, live := active[base]; live {
+				continue
+			}
+			if base == key {
+				if st, err := de.Info(); err == nil && st.Mode().IsRegular() && st.Size() <= 65536 {
+					continue
+				}
+			}
+		}
 		if de.Name() == key {
 			continue
 		}

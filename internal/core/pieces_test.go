@@ -27,6 +27,9 @@ func TestPartialV2Resume(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			var wire atomic.Int64
 			a, b := pairConfigured(t, 0, -1, [2]int{}, func(i int, c *Config) {
+				if i == 1 {
+					c.MaxInboxBytes = 3 * chunkSize
+				}
 				if i == 0 {
 					c.DisableFastFiles = mode == "prehash"
 					dial := c.Dial
@@ -201,5 +204,29 @@ func TestPartialV2PauseAndDiscard(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 		})
+	}
+}
+
+func TestPartialV2JournalAdmission(t *testing.T) {
+	dir := t.TempDir()
+	e := &Engine{cfg: Config{ReceiveDir: dir, MaxInboxBytes: 2048}}
+	first := filepath.Join(dir, "."+digest(nil)+".pieces")
+	next := filepath.Join(dir, "."+digest([]byte("next"))+".pieces")
+	if !e.reserve(first, 1024) {
+		t.Fatal("first")
+	}
+	defer e.release(first)
+	for _, suffix := range []string{".map", ".map.tmp"} {
+		if err := os.WriteFile(first+suffix, []byte("journal"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !e.reserve(next, 1024) {
+		t.Fatal("journal counted twice")
+	}
+	e.release(next)
+	if e.reserve(next, 1025) {
+		e.release(next)
+		t.Fatal("over quota")
 	}
 }
