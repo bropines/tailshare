@@ -35,8 +35,41 @@ func security(cert tls.Certificate, allow func(string) bool) *tls.Config {
 	}
 }
 
-func config(incoming int64) *q.Config {
-	return &q.Config{MaxIdleTimeout: time.Minute, MaxIncomingStreams: incoming, MaxIncomingUniStreams: -1}
+// ReceiveWindows configures local QUIC flow control in bytes. Zero value
+// selects quic-go defaults. Otherwise specify all four fields. The initial
+// limits must be at least 64 KiB, at most 1 MiB per stream and 4 MiB per
+// connection. Growth is capped at 8 MiB per stream and 32 MiB per connection.
+// A connection shares its credit across all streams. These limits apply per
+// session and do not account for other sessions or SDK payload buffers.
+type ReceiveWindows struct {
+	InitialStream, MaxStream         uint64
+	InitialConnection, MaxConnection uint64
+}
+
+func (w ReceiveWindows) validate() error {
+	if w == (ReceiveWindows{}) {
+		return nil
+	}
+	if w.InitialStream < 64<<10 || w.InitialStream > 1<<20 || w.InitialStream > w.MaxStream || w.MaxStream > 8<<20 {
+		return errors.New("quic: invalid stream receive windows")
+	}
+	if w.InitialConnection < w.InitialStream || w.InitialConnection > 4<<20 || w.InitialConnection > w.MaxConnection ||
+		w.MaxConnection < w.MaxStream || w.MaxConnection > 32<<20 {
+		return errors.New("quic: invalid connection receive windows")
+	}
+	return nil
+}
+
+func (w ReceiveWindows) config(incoming int64) *q.Config {
+	return &q.Config{
+		MaxIdleTimeout:                 time.Minute,
+		MaxIncomingStreams:             incoming,
+		MaxIncomingUniStreams:          -1,
+		InitialStreamReceiveWindow:     w.InitialStream,
+		MaxStreamReceiveWindow:         w.MaxStream,
+		InitialConnectionReceiveWindow: w.InitialConnection,
+		MaxConnectionReceiveWindow:     w.MaxConnection,
+	}
 }
 
 type stream struct {
@@ -82,15 +115,30 @@ type entry struct {
 // Pool belongs to one local identity and profile. Close it on profile changes.
 type Pool struct {
 	cert     tls.Certificate
+	windows  ReceiveWindows
 	mu       sync.Mutex
 	sessions map[route]*entry
 	ctx      context.Context
 	cancel   context.CancelFunc
 }
 
+// NewPool uses quic-go's default flow control settings.
 func NewPool(cert tls.Certificate) *Pool {
+	return newPool(cert, ReceiveWindows{})
+}
+
+// NewPoolWithWindows controls incoming data on client-initiated streams,
+// such as Drive downloads. New sessions inherit a copy of windows.
+func NewPoolWithWindows(cert tls.Certificate, windows ReceiveWindows) (*Pool, error) {
+	if err := windows.validate(); err != nil {
+		return nil, err
+	}
+	return newPool(cert, windows), nil
+}
+
+func newPool(cert tls.Certificate, windows ReceiveWindows) *Pool {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Pool{cert: cert, sessions: make(map[route]*entry), ctx: ctx, cancel: cancel}
+	return &Pool{cert: cert, windows: windows, sessions: make(map[route]*entry), ctx: ctx, cancel: cancel}
 }
 
 func (p *Pool) Close() error {
@@ -170,7 +218,7 @@ func (p *Pool) get(ctx context.Context, k route) (*q.Conn, error) {
 		p.mu.Unlock()
 		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
 		stop := context.AfterFunc(p.ctx, cancel)
-		c, err := q.DialAddr(attempt, k.addr.String(), security(p.cert, func(fp string) bool { return fp == k.pin }), config(-1))
+		c, err := q.DialAddr(attempt, k.addr.String(), security(p.cert, func(fp string) bool { return fp == k.pin }), p.windows.config(-1))
 		stop()
 		cancel()
 		p.mu.Lock()

@@ -80,3 +80,20 @@ prefix and trusting file timestamps could miss an intervening modification.
 Compare locally with `go test ./internal/core -run '^$' -bench BenchmarkVerifyReadback`
 using a temporary directory on the target filesystem. The benchmark times
 readback and flush, excluding generation and writing of the source data.
+
+## Concurrent journal access
+
+Engines sharing a journal coordinate reservations, pruning and publication
+within that directory. A pending file counts toward the limit immediately.
+Lookups return busy during the write and directory flushes. Different
+journals can make progress independently. No persistent index or extra
+worker is required. A reservation still counts directory entries to respect
+the on-disk limit.
+
+To measure stage and abort overhead with 400 existing records per journal,
+run the following on the target filesystem. The benchmark excludes payload
+transfer and final publication.
+
+```sh
+go test ./internal/core -run '^$' -bench '^BenchmarkReceiptStage$' -cpu=4 -count=3 -benchmem
+```

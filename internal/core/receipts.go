@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -89,7 +88,7 @@ func (e *Engine) deliveryState(peer, pin, id string, final *string) string {
 // A directory is dedicated to a single inbox and private to one process.
 // LAN and tailnet engines may share it. No engine lock is held for journal
 // reads, pruning or fsync.
-var receiptFiles sync.Mutex
+var receiptFiles dirLocks
 
 func prepareReceipts(c *Config) error {
 	if c.ReceiptDir == "" {
@@ -113,8 +112,7 @@ func prepareReceipts(c *Config) error {
 		return ErrFile
 	}
 	c.ReceiptDir = dir
-	receiptFiles.Lock()
-	defer receiptFiles.Unlock()
+	defer receiptFiles.lock(dir)()
 	return pruneReceipts(dir, time.Now(), false)
 }
 
@@ -126,12 +124,25 @@ func (e *Engine) receiptPath(peer, pin, id string) string {
 }
 
 func pruneReceipts(dir string, now time.Time, reserve bool) error {
+	// Most reservations need only a count. Avoid sorting or constructing
+	// DirEntry objects for every record, and cap work on the fast path.
+	if reserve {
+		d, err := os.Open(dir)
+		if err != nil {
+			return err
+		}
+		names, err := d.Readdirnames(receiptLimit)
+		d.Close()
+		if err != nil && err != io.EOF {
+			return err
+		}
+		if len(names) < receiptLimit {
+			return nil
+		}
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
-	}
-	if reserve && len(entries) < receiptLimit {
-		return nil
 	}
 	type candidate struct {
 		path string
@@ -146,7 +157,7 @@ func pruneReceipts(dir string, now time.Time, reserve bool) error {
 			continue
 		}
 		count++
-		if _, active := writing.Load(filepath.Join(dir, name)); active {
+		if _, active := writing.Load(dirLockKey(filepath.Join(dir, name))); active {
 			continue
 		}
 		st, err := de.Info()
@@ -187,8 +198,7 @@ func (e *Engine) lookupReceipt(peer, pin, id string) (string, bool, error) {
 	if e.cfg.ReceiptDir == "" {
 		return "", false, nil
 	}
-	receiptFiles.Lock()
-	defer receiptFiles.Unlock()
+	defer receiptFiles.lock(e.cfg.ReceiptDir)()
 	return e.readReceipt(e.receiptPath(peer, pin, id))
 }
 
@@ -196,7 +206,7 @@ func (e *Engine) lookupReceipt(peer, pin, id string) (string, bool, error) {
 // binds the fields to the filename to detect accidental swaps and corruption.
 // As with partials, the private directory is trusted, not attacker-writable.
 func (e *Engine) readReceipt(path string) (string, bool, error) {
-	if _, active := writing.Load(path); active {
+	if _, active := writing.Load(dirLockKey(path)); active {
 		return "", false, ErrBusy
 	}
 	name := path
@@ -260,21 +270,7 @@ func (e *Engine) stageReceipt(o *offer, final, dst string) (string, error) {
 	if e.cfg.ReceiptDir == "" {
 		return "", nil
 	}
-	receiptFiles.Lock()
-	defer receiptFiles.Unlock()
-	path := e.receiptPath(o.peer, o.pin, o.meta.ID)
-	if _, exists, err := e.readReceipt(path); err != nil || exists {
-		return "", ErrBusy
-	}
-	if _, err := os.Lstat(dst); !os.IsNotExist(err) {
-		return "", ErrFile
-	}
-	now := time.Now()
-	if err := pruneReceipts(e.cfg.ReceiptDir, now, true); err != nil {
-		return "", err
-	}
-	body := strconv.FormatInt(now.Unix(), 10) + ":" + o.localID + ":" + final
-	f, err := os.OpenFile(path+".pending", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	path, f, body, err := e.reserveReceipt(o, final, dst)
 	if err != nil {
 		return "", err
 	}
@@ -286,12 +282,39 @@ func (e *Engine) stageReceipt(o *offer, final, dst string) (string, error) {
 		err = closed
 	}
 	if err != nil {
-		_ = os.Remove(path + ".pending")
+		e.finishReceipt(path, false)
 		return "", err
 	}
 	syncReceiptDir(e.cfg.ReceiptDir)
-	writing.Store(path, true)
 	return path, nil
+}
+
+// Create and mark the pending file atomically with respect to pruning and
+// lookups. Its slot stays reserved while the slow writes run outside the lock.
+func (e *Engine) reserveReceipt(o *offer, final, dst string) (string, *os.File, string, error) {
+	defer receiptFiles.lock(e.cfg.ReceiptDir)()
+	path := e.receiptPath(o.peer, o.pin, o.meta.ID)
+	if _, exists, err := e.readReceipt(path); err != nil || exists {
+		return "", nil, "", ErrBusy
+	}
+	if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+		return "", nil, "", ErrFile
+	}
+	now := time.Now()
+	if err := pruneReceipts(e.cfg.ReceiptDir, now, true); err != nil {
+		return "", nil, "", err
+	}
+	body := strconv.FormatInt(now.Unix(), 10) + ":" + o.localID + ":" + final
+	f, err := os.OpenFile(path+".pending", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", nil, "", err
+	}
+	if _, busy := writing.LoadOrStore(dirLockKey(path), true); busy {
+		f.Close()
+		_ = os.Remove(path + ".pending")
+		return "", nil, "", ErrBusy
+	}
+	return path, f, body, nil
 }
 
 // Directory sync is best effort on systems which cannot flush a directory.
@@ -303,14 +326,18 @@ func syncReceiptDir(dir string) {
 }
 
 func (e *Engine) finishReceipt(path string, published bool) {
-	receiptFiles.Lock()
-	defer receiptFiles.Unlock()
-	defer writing.Delete(path)
 	if published {
 		syncReceiptDir(e.cfg.ReceiveDir)
+	}
+	unlock := receiptFiles.lock(e.cfg.ReceiptDir)
+	if published {
 		_ = os.Rename(path+".pending", path)
-		syncReceiptDir(e.cfg.ReceiptDir)
 	} else {
 		_ = os.Remove(path + ".pending")
 	}
+	unlock()
+	if published {
+		syncReceiptDir(e.cfg.ReceiptDir)
+	}
+	writing.Delete(dirLockKey(path))
 }

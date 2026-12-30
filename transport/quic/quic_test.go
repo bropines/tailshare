@@ -15,7 +15,7 @@ import (
 	"github.com/bropines/tailshare"
 )
 
-func identity(t *testing.T) tls.Certificate {
+func identity(t testing.TB) tls.Certificate {
 	t.Helper()
 	c, err := tailshare.LoadIdentity(filepath.Join(t.TempDir(), "identity.pem"))
 	if err != nil {
@@ -33,7 +33,9 @@ func TestSDK(t *testing.T) {
 	}
 	defer tcp.Close()
 	var sessions atomic.Int32
-	l, err := Listen(tcp.Addr().String(), b, func(fp string) bool { sessions.Add(1); return fp == ap }, tcp)
+	// Let the OS choose UDP separately. Windows can reserve the TCP port
+	// number for another UDP endpoint. Fallback uses tcp.Addr() below.
+	l, err := Listen("127.0.0.1:0", b, func(fp string) bool { sessions.Add(1); return fp == ap }, tcp)
 	if err != nil {
 		t.Fatal(err)
 	}

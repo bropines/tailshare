@@ -20,12 +20,18 @@ type Policy struct {
 	Networks     map[string]Network
 	AllowMetered bool
 	Adaptive     bool // requires parallel mode and Config.OnBlockACK
+	// RaceDelay allows a second unmetered dial when the first is slow.
+	// Zero disables racing. A positive delay must be below two seconds.
+	RaceDelay time.Duration
 }
 
 // NewWithPolicy copies the initial network state. The host owns interface
 // notifications and must enforce its own trust and cost checks in Path.Dial
 // and Path.Validate even if a notification is late.
 func NewWithPolicy(peer string, parallel bool, policy Policy, paths ...Path) (*Selector, error) {
+	if policy.RaceDelay < 0 || policy.RaceDelay >= pathTimeout {
+		return nil, ts.ErrProtocol
+	}
 	if policy.Adaptive && !parallel || policy.Networks != nil && len(policy.Networks) != len(paths) {
 		return nil, ts.ErrProtocol
 	}
@@ -33,6 +39,7 @@ func NewWithPolicy(peer string, parallel bool, policy Policy, paths ...Path) (*S
 	if err != nil {
 		return nil, err
 	}
+	s.raceDelay = policy.RaceDelay
 	s.managed, s.adaptive, s.allowMetered = true, policy.Adaptive, policy.AllowMetered
 	for _, r := range s.paths {
 		r.live = make(map[*connection]struct{})

@@ -53,6 +53,7 @@ type Selector struct {
 	parallel                        bool
 	managed, adaptive, allowMetered bool
 	samples                         uint64
+	raceDelay                       time.Duration
 	mu                              sync.Mutex
 	paths                           []*route
 }
@@ -86,11 +87,15 @@ func (s *Selector) Stats() []Stats {
 	}
 	return out
 }
-func (s *Selector) claim(tried map[*route]bool, cancel context.CancelFunc) *connection {
+func (s *Selector) claim(tried map[*route]bool, cancel context.CancelFunc, speculative bool) *connection {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := time.Now()
 	var options []*route
 	for _, p := range s.paths {
+		if speculative && (p.stats.Network.Metered || p.stats.BackoffUntil.After(now)) {
+			continue
+		}
 		if !tried[p] && p.stats.Eligible {
 			options = append(options, p)
 		}
@@ -98,7 +103,6 @@ func (s *Selector) claim(tried map[*route]bool, cancel context.CancelFunc) *conn
 	if len(options) == 0 {
 		return nil
 	}
-	now := time.Now()
 	sort.SliceStable(options, func(i, j int) bool {
 		a, b := options[i], options[j]
 		ac, bc := a.stats.BackoffUntil.After(now), b.stats.BackoffUntil.After(now)
@@ -126,9 +130,15 @@ func (s *Selector) claim(tried map[*route]bool, cancel context.CancelFunc) *conn
 	}
 	return c
 }
+
+const pathTimeout = 2 * time.Second
+
 func (s *Selector) Dial(ctx context.Context, peer string) (net.Conn, error) {
 	if peer != s.peer {
 		return nil, ts.ErrUntrusted
+	}
+	if s.raceDelay > 0 && len(s.paths) > 1 {
+		return s.race(ctx)
 	}
 	tried := map[*route]bool{}
 	var last error
@@ -136,8 +146,8 @@ func (s *Selector) Dial(ctx context.Context, peer string) (net.Conn, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
-		c := s.claim(tried, cancel)
+		attempt, cancel := context.WithTimeout(ctx, pathTimeout)
+		c := s.claim(tried, cancel, false)
 		if c == nil {
 			cancel()
 			if last == nil {
@@ -145,45 +155,62 @@ func (s *Selector) Dial(ctx context.Context, peer string) (net.Conn, error) {
 			}
 			break
 		}
-		r := c.r
-		tried[r] = true
-		started := time.Now()
-		raw, err := r.Dial(attempt, peer)
-		if err == nil {
-			err = attempt.Err()
-		}
-		cancel()
+
+		tried[c.r] = true
+		conn, err := c.connect(ctx, attempt, cancel)
 		if ctx.Err() != nil {
-			err = ctx.Err()
-		}
-		if err == nil && raw == nil {
-			err = ts.ErrProtocol
-		}
-		s.mu.Lock()
-		c.cancel = nil
-		if c.retired.Load() && ctx.Err() == nil && (err == nil || errors.Is(err, context.Canceled) && !policyError(err)) {
-			err = net.ErrClosed
+			if conn != nil {
+				conn.Close()
+			}
+			return nil, ctx.Err()
 		}
 		if err == nil {
-			c.Conn = raw
-			r.stats.Latency = time.Since(started)
+			return conn, nil
 		}
-		s.mu.Unlock()
-		if err == nil {
-			return c, nil
-		}
-		if raw != nil {
-			raw.Close()
-		}
-		retry := ctx.Err() == nil && networkError(err)
-		c.release(retry)
-		if !retry {
+		if !networkError(err) {
 			return nil, err
 		}
 		last = err
 	}
 	return nil, last
 }
+
+func (c *connection) connect(ctx, attempt context.Context, cancel context.CancelFunc) (*connection, error) {
+	s, r := c.s, c.r
+	started := time.Now()
+	raw, err := r.Dial(attempt, s.peer)
+	if err == nil {
+		err = attempt.Err()
+	}
+	cancel()
+	if ctx.Err() != nil && (err == nil || networkError(err)) {
+		err = ctx.Err()
+	}
+	if err == nil && raw == nil {
+		err = ts.ErrProtocol
+	}
+	s.mu.Lock()
+	c.cancel = nil
+	if c.retired.Load() && ctx.Err() == nil && (err == nil || errors.Is(err, context.Canceled) && !policyError(err)) {
+		err = net.ErrClosed
+	}
+	if err == nil {
+		c.Conn = raw
+		r.stats.Latency = time.Since(started)
+	}
+	s.mu.Unlock()
+	if err == nil {
+		return c, nil
+	}
+	if raw != nil {
+		raw.Close()
+	}
+	retry := ctx.Err() == nil && networkError(err)
+	c.release(retry)
+
+	return nil, err
+}
+
 func policyError(err error) bool {
 	for _, permanent := range []error{os.ErrPermission, ts.ErrProtocol, ts.ErrUntrusted, ts.ErrRejected, ts.ErrClosed, ts.ErrOffer, ts.ErrLink, ts.ErrExpired, ts.ErrFile, ts.ErrBusy} {
 		if errors.Is(err, permanent) {

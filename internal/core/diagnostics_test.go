@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -120,9 +121,11 @@ func TestTransferDiagnostics(t *testing.T) {
 			}
 			continue
 		}
+		// On Windows both cached file reads can complete within a clock tick.
+		// The exact contribution is checked with fixed samples below.
 		d := final.Diagnostics
 		if first.Diagnostics == nil || first.Diagnostics.Blocks != 1 || d == nil || d.Blocks != 2 ||
-			d.Elapsed <= 0 || d.Hash <= 0 || d.Read <= 0 || d.WindowWait <= 0 ||
+			d.Elapsed <= 0 || d.Hash <= 0 || d.Read < 0 || (runtime.GOOS != "windows" && d.Read == 0) || d.WindowWait <= 0 ||
 			d.Write <= 0 || d.Response <= 0 || d.Pacing != 0 || d.DominantStage() == "" {
 			t.Fatalf("first=%+v final=%+v", first.Diagnostics, d)
 		}
@@ -175,7 +178,7 @@ func TestTransferDiagnosticsNoDoubleCounting(t *testing.T) {
 		exchange: 11 * time.Second, local: 6 * time.Second, encode: 2 * time.Second,
 		pace: 4 * time.Second, write: 6 * time.Second, ack: 2 * time.Second,
 	})
-	if d.Prepare != time.Second || d.Setup != time.Second || d.Write != 2*time.Second || d.DominantStage() != "pacing" {
+	if d.Read != 3*time.Second || d.Prepare != time.Second || d.Setup != time.Second || d.Write != 2*time.Second || d.DominantStage() != "pacing" {
 		t.Fatal(d)
 	}
 }

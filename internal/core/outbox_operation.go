@@ -104,7 +104,7 @@ func (q *Outbox) EnqueueSelection(ctx context.Context, clientPin, operation, pee
 	}
 	d := sha256.Sum256([]byte(clientPin + operation))
 	r := admission{Key: hex.EncodeToString(d[:]), Selection: selectionDigest(pin, peer, token)}
-	stage := filepath.Join(q.dir, ".staging")
+	stage := dirLockKey(filepath.Join(q.dir, ".staging"))
 	prev, err := q.reserveAdmission(r, stage)
 	if err != nil || prev.ID != "" {
 		return prev, prev.ID != "", err
@@ -128,9 +128,8 @@ func (q *Outbox) EnqueueSelection(ctx context.Context, clientPin, operation, pee
 // Decide replay and reserve the single staging slot under the same lock as
 // publication. Never consume a one-shot selection while another copy runs.
 func (q *Outbox) reserveAdmission(r admission, stage string) (Job, error) {
-	queueMu.Lock()
-	defer queueMu.Unlock()
-	s, err := q.read()
+	defer queueMu.lock(q.dir)()
+	s, err := q.snapshot()
 	if err != nil {
 		return Job{}, err
 	}

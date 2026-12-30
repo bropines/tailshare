@@ -154,7 +154,7 @@ func TestReceiptPublicationRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		writing.Delete(p) // process lost before promoting the pending receipt
+		writing.Delete(dirLockKey(p)) // process lost before promoting the pending receipt
 		if _, found, err := b.lookupReceipt(o.peer, o.pin, id); found != published || err != nil {
 			t.Fatal("ambiguous publication", found, err)
 		}

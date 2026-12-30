@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -25,6 +26,11 @@ type Outbox struct {
 	e     *Engine
 	dir   string
 	quota int64
+	// Protected by the directory lock. Only cache a validated snapshot;
+	// every use still reads and fingerprints the actual on-disk bytes.
+	index     []byte
+	indexHash [sha256.Size]byte
+	cached    queueState
 }
 
 // Job is a snapshot of a file delivery. An uncertain job needs reconciliation
@@ -42,7 +48,7 @@ type queueState struct {
 	Admissions []admission `json:",omitempty"`
 }
 
-var queueMu sync.Mutex
+var queueMu dirLocks
 var runningJobs sync.Map
 
 func (e *Engine) OpenOutbox(dir string, quota int64) (*Outbox, error) {
@@ -68,9 +74,8 @@ func (e *Engine) OpenOutbox(dir string, quota int64) (*Outbox, error) {
 			}
 		}
 	}
-	q := &Outbox{e, dir, quota}
-	queueMu.Lock()
-	defer queueMu.Unlock()
+	q := &Outbox{e: e, dir: dir, quota: quota}
+	defer queueMu.lock(q.dir)()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -82,7 +87,7 @@ func (e *Engine) OpenOutbox(dir string, quota int64) (*Outbox, error) {
 			}
 		}
 	}
-	s, err := q.read()
+	s, err := q.snapshot()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -114,7 +119,7 @@ func (e *Engine) OpenOutbox(dir string, quota int64) (*Outbox, error) {
 	// removing a delivered job and unlinking its payload) can leave an orphan.
 	for _, de := range entries {
 		name := de.Name()
-		if _, active := runningJobs.Load(filepath.Join(dir, name)); active {
+		if _, active := runningJobs.Load(dirLockKey(filepath.Join(dir, name))); active {
 			continue
 		}
 		if !keep[name] && strings.HasSuffix(name, ".payload") && queueID(strings.TrimSuffix(name, ".payload")) && de.Type().IsRegular() {
@@ -130,25 +135,79 @@ func queueID(id string) bool {
 	return len(id) == 32 && err == nil && id == strings.ToLower(id)
 }
 func (q *Outbox) payload(id string) string { return filepath.Join(q.dir, id+".payload") }
+
+// Only normalize in-memory reservation keys. On case-sensitive volumes a
+// collision must preserve the existing reservation and leave both files alone.
+func (q *Outbox) runningKey(id string) string { return dirLockKey(q.payload(id)) }
+
+// read returns a private copy for mutations. snapshot returns immutable
+// slices. Read the snapshot under the directory lock before releasing it.
 func (q *Outbox) read() (queueState, error) {
+	s, err := q.snapshot()
+	if err != nil {
+		return queueState{}, err
+	}
+	s.Jobs = slices.Clone(s.Jobs)
+	s.Admissions = slices.Clone(s.Admissions)
+	return s, nil
+}
+
+func (q *Outbox) snapshot() (queueState, error) {
 	var s queueState
 	p := filepath.Join(q.dir, "queue.json")
 	st, err := os.Lstat(p)
-
 	if err != nil {
 		return s, err
 	}
 	if !st.Mode().IsRegular() || st.Size() > 2<<20 {
 		return s, ErrFile
 	}
-	b, err := os.ReadFile(p)
+	f, err := os.Open(p)
 	if err != nil {
 		return s, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return s, err
+	}
+	if !os.SameFile(st, opened) || st.Size() != opened.Size() {
+		return s, ErrFile
+	}
+	// Read one byte past the stated length to reject growth without allowing
+	// an oversized replacement to drive unbounded allocation.
+	size := int(st.Size())
+	b := q.index
+	if cap(b) < size+1 || cap(b) > 4*(size+1) {
+		b = make([]byte, size+1)
+	}
+	b = b[:size+1]
+	n, err := io.ReadFull(f, b)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return s, err
+	}
+	if n != size || err != io.ErrUnexpectedEOF {
+		return s, ErrFile
+	}
+	b = b[:size]
+	// Bound idle retention even for hand-edited indexes at the 2 MiB limit.
+	if cap(b) <= 512<<10 {
+		q.index = b
+	} else {
+		q.index = nil
+	}
+	h := sha256.Sum256(b)
+	owner := Fingerprint(q.e.cfg.Certificate)
+	if q.cached.Owner != "" && h == q.indexHash {
+		if q.cached.Owner != owner {
+			return s, ErrUntrusted
+		}
+		return q.cached, nil
 	}
 	if json.Unmarshal(b, &s) != nil || len(s.Jobs) > 256 || !validAdmissions(s.Admissions, s.Jobs) {
 		return s, ErrFile
 	}
-	if s.Owner != Fingerprint(q.e.cfg.Certificate) {
+	if s.Owner != owner {
 		return s, ErrUntrusted
 	}
 	seen := map[string]bool{}
@@ -170,6 +229,11 @@ func (q *Outbox) read() (queueState, error) {
 		default:
 			return s, ErrFile
 		}
+	}
+	if len(b) <= 512<<10 {
+		q.cached, q.indexHash = s, h
+	} else {
+		q.cached = queueState{}
 	}
 	return s, nil
 }
@@ -244,10 +308,10 @@ func (q *Outbox) enqueue(ctx context.Context, peer string, f *os.File, name stri
 		return j, err
 	}
 	p := q.payload(id)
-	queueMu.Lock()
-	s, err := q.read()
+	unlock := queueMu.lock(q.dir)
+	s, err := q.snapshot()
 	if err != nil {
-		queueMu.Unlock()
+		unlock()
 		return j, err
 	}
 	left := q.quota
@@ -255,23 +319,27 @@ func (q *Outbox) enqueue(ctx context.Context, peer string, f *os.File, name stri
 		left -= x.Size
 	}
 	if len(s.Jobs) >= 256 || info.Size() > left {
-		queueMu.Unlock()
+		unlock()
 		return j, ErrBusy
 	}
 	// Persisted jobs reserve space. Serialize staging per directory, without
 	// holding the index lock while copying.
 	// EnqueueSelection already reserved this slot before resolving the token.
 	if record == nil {
-		stage := filepath.Join(q.dir, ".staging")
+		stage := dirLockKey(filepath.Join(q.dir, ".staging"))
 		if _, ok := runningJobs.LoadOrStore(stage, true); ok {
-			queueMu.Unlock()
+			unlock()
 			return j, ErrBusy
 		}
 		defer runningJobs.Delete(stage)
 	}
-	runningJobs.Store(p, true)
-	defer runningJobs.Delete(p)
-	queueMu.Unlock()
+	key := q.runningKey(id)
+	if _, busy := runningJobs.LoadOrStore(key, true); busy {
+		unlock()
+		return j, ErrBusy
+	}
+	defer runningJobs.Delete(key)
+	unlock()
 	out, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return j, err
@@ -299,8 +367,7 @@ func (q *Outbox) enqueue(ctx context.Context, peer string, f *os.File, name stri
 		os.Remove(p)
 		return j, err
 	}
-	queueMu.Lock()
-	defer queueMu.Unlock()
+	defer queueMu.lock(q.dir)()
 	s, err = q.read()
 	if err != nil {
 		os.Remove(p)
@@ -329,26 +396,26 @@ func (q *Outbox) enqueue(ctx context.Context, peer string, f *os.File, name stri
 	return j, err
 }
 
+func earlierJob(x, y Job) bool {
+	if x.Priority != y.Priority {
+		return x.Priority > y.Priority
+	}
+	return x.Due.Before(y.Due)
+}
 func (q *Outbox) Jobs() ([]Job, error) {
-	queueMu.Lock()
-	defer queueMu.Unlock()
-	s, err := q.read()
+	unlock := queueMu.lock(q.dir)
+	s, err := q.snapshot()
+	unlock()
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(s.Jobs, func(a, b int) bool {
-		x, y := s.Jobs[a], s.Jobs[b]
-		if x.Priority != y.Priority {
-			return x.Priority > y.Priority
-		}
-		return x.Due.Before(y.Due)
-	})
-	return s.Jobs, nil
+	jobs := slices.Clone(s.Jobs)
+	sort.SliceStable(jobs, func(a, b int) bool { return earlierJob(jobs[a], jobs[b]) })
+	return jobs, nil
 }
 
 func (q *Outbox) change(id string, active bool, fn func(*Job) (bool, error)) error {
-	queueMu.Lock()
-	defer queueMu.Unlock()
+	defer queueMu.lock(q.dir)()
 	s, err := q.read()
 	if err != nil {
 		return err
@@ -357,7 +424,7 @@ func (q *Outbox) change(id string, active bool, fn func(*Job) (bool, error)) err
 		if j.ID != id {
 			continue
 		}
-		if _, ok := runningJobs.Load(q.payload(id)); ok && !active {
+		if _, ok := runningJobs.Load(q.runningKey(id)); ok && !active {
 			return ErrBusy
 		}
 		del, err := fn(&s.Jobs[i])
@@ -412,6 +479,52 @@ func (q *Outbox) RunJob(ctx context.Context, id string) (Job, error) {
 	}
 	return q.run(ctx, id)
 }
+
+// Claim under the index lock with one validated read and one durable write.
+// For equal priority and due time the first entry wins, matching Jobs.
+func (q *Outbox) claim(ctx context.Context, id string) (Job, error) {
+	defer queueMu.lock(q.dir)()
+	s, err := q.snapshot()
+	if err != nil {
+		return Job{}, err
+	}
+	if err = ctx.Err(); err != nil {
+		return Job{}, err
+	}
+	now := time.Now()
+	best := -1
+	for i, j := range s.Jobs {
+		if (id != "" && j.ID != id) || j.State != "pending" || j.Due.After(now) || best >= 0 && !earlierJob(j, s.Jobs[best]) {
+			continue
+		}
+		if _, busy := runningJobs.Load(q.runningKey(j.ID)); !busy {
+			best = i
+		}
+	}
+	if best < 0 {
+		return Job{}, nil
+	}
+	j := s.Jobs[best]
+	op, err := newID()
+	if err != nil {
+		return Job{}, err
+	}
+	key := q.runningKey(j.ID)
+	if _, busy := runningJobs.LoadOrStore(key, true); busy {
+		return Job{}, nil
+	}
+	j.State = "uncertain"
+	j.Operation = op
+	j.Attempts++
+	s.Jobs = slices.Clone(s.Jobs)
+	s.Jobs[best] = j
+	if err = q.save(s); err != nil {
+		runningJobs.Delete(key)
+		return Job{}, err
+	}
+	return j, nil
+}
+
 func (q *Outbox) run(ctx context.Context, id string) (Job, error) {
 	if err := ctx.Err(); err != nil {
 		return Job{}, err
@@ -419,58 +532,46 @@ func (q *Outbox) run(ctx context.Context, id string) (Job, error) {
 	if q.e.ctx.Err() != nil {
 		return Job{}, ErrClosed
 	}
-	jobs, err := q.Jobs()
-	if err != nil {
+	j, err := q.claim(ctx, id)
+	if err != nil || j.ID == "" {
 		return Job{}, err
 	}
-	for _, j := range jobs {
-		if (id != "" && j.ID != id) || j.State != "pending" || j.Due.After(time.Now()) {
-			continue
+	defer runningJobs.Delete(q.runningKey(j.ID))
+	claimed := j
+	offered := false
+	err = q.attempt(ctx, j, &offered)
+	j.Code = ErrorCode(err)
+	switch {
+	case err == nil:
+		j.State = "delivered"
+	case errors.Is(err, ErrRejected) || errors.Is(err, ErrUntrusted):
+		j.State = "review"
+	case !offered:
+		j.State = "review"
+		var ne net.Error
+		if j.Attempts < 8 && !terminalTransferError(err) && (errors.As(err, &ne) || staleSocket(err) || errors.Is(err, ErrBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			j.State = "pending"
+			j.Due = time.Now().UTC().Add(time.Minute << (j.Attempts - 1))
 		}
-		if _, ok := runningJobs.LoadOrStore(q.payload(j.ID), true); ok {
-			continue
-		}
-		defer runningJobs.Delete(q.payload(j.ID))
-		op, err := newID()
-		if err != nil {
-			return Job{}, err
-		}
-		err = q.change(j.ID, true, func(cur *Job) (bool, error) {
-			if *cur != j {
-				return false, ErrBusy
-			}
-			j.State = "uncertain"
-			j.Operation = op
-			j.Attempts++
-			*cur = j
-			return false, nil
-		})
-		if err != nil {
-			return Job{}, err
-		}
-		offered := false
-		err = q.attempt(ctx, j, &offered)
-		j.Code = ErrorCode(err)
-		switch {
-		case err == nil:
-			j.State = "delivered"
-		case errors.Is(err, ErrRejected) || errors.Is(err, ErrUntrusted):
-			j.State = "review"
-		case !offered:
-			j.State = "review"
-			var ne net.Error
-			if j.Attempts < 8 && !terminalTransferError(err) && (errors.As(err, &ne) || staleSocket(err) || errors.Is(err, ErrBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-				j.State = "pending"
-				j.Due = time.Now().UTC().Add(time.Minute << (j.Attempts - 1))
-			}
-		}
-		saveErr := q.change(j.ID, true, func(cur *Job) (bool, error) { *cur = j; return j.State == "delivered", nil })
-		if saveErr != nil {
-			return j, saveErr
-		}
-		return j, err
 	}
-	return Job{}, nil
+	lost := false
+	saveErr := q.change(j.ID, true, func(cur *Job) (bool, error) {
+		if *cur != claimed {
+			lost = true
+			return false, ErrBusy
+		}
+		*cur = j
+		return j.State == "delivered", nil
+	})
+	// A lost claim belongs to another writer. Ask the scheduler to recheck
+	// durable state instead of publishing this worker's stale delivery result.
+	if lost || saveErr == ErrOffer {
+		return Job{}, saveErr
+	}
+	if saveErr != nil {
+		return j, saveErr
+	}
+	return j, err
 }
 
 type queuedSend struct {
@@ -509,10 +610,10 @@ func (q *Outbox) Reconcile(ctx context.Context, id string) (bool, error) {
 	if !queueID(id) {
 		return false, ErrOffer
 	}
-	if _, ok := runningJobs.LoadOrStore(q.payload(id), true); ok {
+	if _, ok := runningJobs.LoadOrStore(q.runningKey(id), true); ok {
 		return false, ErrBusy
 	}
-	defer runningJobs.Delete(q.payload(id))
+	defer runningJobs.Delete(q.runningKey(id))
 	jobs, err := q.Jobs()
 	if err != nil {
 		return false, err
@@ -525,7 +626,12 @@ func (q *Outbox) Reconcile(ctx context.Context, id string) (bool, error) {
 		if err != nil || !ok {
 			return false, err
 		}
-		return true, q.change(id, true, func(*Job) (bool, error) { return true, nil })
+		return true, q.change(id, true, func(cur *Job) (bool, error) {
+			if *cur != j {
+				return false, ErrBusy
+			}
+			return true, nil
+		})
 	}
 	return false, ErrOffer
 }

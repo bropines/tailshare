@@ -14,7 +14,16 @@ import (
 // concurrency safe and recognize only explicitly trusted leaf pins.
 // Config.Identify and Config.Pin still authorize every incoming SDK stream.
 func Listen(addr string, cert tls.Certificate, allow func(string) bool, tcp net.Listener) (net.Listener, error) {
-	udp, err := q.ListenAddr(addr, security(cert, allow), config(56))
+	return ListenWithWindows(addr, cert, allow, tcp, ReceiveWindows{})
+}
+
+// ListenWithWindows is like Listen with explicit QUIC receive windows for
+// incoming uploads. Invalid windows leave tcp untouched and do not bind UDP.
+func ListenWithWindows(addr string, cert tls.Certificate, allow func(string) bool, tcp net.Listener, windows ReceiveWindows) (net.Listener, error) {
+	if err := windows.validate(); err != nil {
+		return nil, err
+	}
+	udp, err := q.ListenAddr(addr, security(cert, allow), windows.config(56))
 	if err != nil {
 		return nil, err
 	}

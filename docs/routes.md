@@ -64,6 +64,32 @@ Check each result before proceeding. An unknown path or a selector created with 
 
 The ACK hook observes encoded payload bytes and time through the authenticated response, excluding local reads and pacing. The reply time includes receiver work. Stats reports ACKs, smoothed bytes per second and block latency. Only blocks of at least 64 KiB update the estimates. The selector weighs rate by path weight, current socket count and latency. It responds more quickly to sharp drops. At a successful block boundary it can omit pooling a channel when another eligible path scores over 25% higher. This moves the next dial without interrupting the acknowledged request. Idle paths get another opportunity after 32–256 qualifying samples depending on relative speed. Probes carry real traffic and can increase latency.
 
+## Delayed connection racing
+
+Set `RaceDelay: 150 * time.Millisecond` in `routes.Policy` to let a slow dial
+overlap a second connection attempt. Choose a delay below the two-second
+path deadline. Zero preserves sequential dialing. This works independently
+of parallel mode and adaptive scheduling.
+
+Each Dial has at most two attempts in flight and tries each path at most
+once. An immediate network failure allows immediate fallback. Speculative
+attempts skip metered paths, even when allowed for ordinary dialing, and
+paths in backoff. Racing can increase socket use and reveal connection
+attempts to another authorized network. Leave it disabled when conserving
+power or minimizing connections.
+
+The selector cancels outstanding attempts once a connection succeeds and
+waits for all started adapters to return. Every adapter must promptly honor
+cancellation. Use explicit SDK authorization errors for access denials.
+A policy failure from either adapter vetoes the result, including a denial
+wrapped with a cancellation error. Losing sockets are closed. Cancellation
+by the winner carries no failure penalty. Only the selected connection
+proceeds to SDK authentication and transfer.
+
+Measure dial latency with a stalled primary and an immediate in-memory
+backup using `go test ./transport/routes -run '^$' -bench BenchmarkRaceDelay -benchtime=3x`.
+This excludes the SDK handshake and payload transfer.
+
 ## Receiver
 
 Use routes.Merge with one to eight distinct host-approved listeners. It starts one accept loop per listener. The original connections pass through unchanged, so Identify can inspect LocalAddr and RemoteAddr and apply the correct policy to each path. Verify the stable peer identity on both paths before enabling this mode.

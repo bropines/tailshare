@@ -2,6 +2,8 @@
 
 ## 1.0.0 development preview · unpublished
 
+- Add opt-in staggered route dialing and bounded QUIC receive windows. Existing connections and default transport settings stay unchanged.
+- Coordinate outbox and receipt transactions per directory. Reuse validated queue snapshots after rechecking the file contents.
 - Building the SDK and its companion Go modules now requires Go 1.27.5 or later. Unix inboxes must deny write access to group and other users.
 - Keep the daemon running across clock changes and lost job claims. Reserve room for control sessions and evict completed history before dropping offers.
 - Limit relay connections and concurrent transfers. Bound Drive cache reads and reuse smaller buffers for adaptive file transfers.

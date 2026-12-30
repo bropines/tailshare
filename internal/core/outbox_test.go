@@ -1,7 +1,9 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -66,14 +68,14 @@ func TestOutboxRestartAndPriority(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate process death after the remote commit but before the local index update.
-	queueMu.Lock()
+	unlock := queueMu.lock(q.dir)
 	s, err := q.read()
 	sent.State = "uncertain"
 	s.Jobs = append(s.Jobs, sent)
 	if err == nil {
 		err = q.save(s)
 	}
-	queueMu.Unlock()
+	unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +179,184 @@ func TestOutboxPolicyAndQuota(t *testing.T) {
 	}
 	q.quota = 4
 	if _, err := q.Enqueue(ctx, "peer", f, "x.png", time.Time{}, 0); err != ErrBusy {
+		t.Fatal(err)
+	}
+}
+
+func TestOutboxRechecksSameSizeAndTime(t *testing.T) {
+	a, _ := pair(t, 0, -1)
+	q := openTestQueue(t, a)
+	j := queueFile(t, q, 1, time.Time{})
+	jobs, err := q.Jobs()
+	if err != nil || len(jobs) != 1 {
+		t.Fatal(jobs, err)
+	}
+	jobs[0].Name = "invalid"
+	if jobs, err = q.Jobs(); err != nil || len(jobs) != 1 || jobs[0] != j {
+		t.Fatal(jobs, err)
+	}
+	p := filepath.Join(q.dir, "queue.json")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace := func(before, after string) {
+		t.Helper()
+		updated := bytes.Replace(data, []byte(before), []byte(after), 1)
+		if len(updated) != len(data) || bytes.Equal(data, updated) {
+			t.Fatal("invalid fixture")
+		}
+		if err := os.WriteFile(p, updated, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, st.ModTime(), st.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace("pending", "damaged")
+	if _, err := q.Jobs(); err != ErrFile {
+		t.Fatal(err)
+	}
+	replace(Fingerprint(a.cfg.Certificate), j.Pin)
+	if _, err := q.Jobs(); err != ErrUntrusted {
+		t.Fatal(err)
+	}
+	replace("test.txt", "next.txt")
+	if jobs, err = q.Jobs(); err != nil || len(jobs) != 1 || jobs[0].Name != "next.txt" {
+		t.Fatal(jobs, err)
+	}
+}
+
+func TestOutboxIndependentIndexLocks(t *testing.T) {
+	a, _ := pair(t, 0, -1)
+	q, other := openTestQueue(t, a), openTestQueue(t, a)
+	unlock := queueMu.lock(q.dir)
+	defer unlock()
+	done := make(chan error, 1)
+	go func() { _, err := other.Jobs(); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("independent directory blocked")
+	}
+}
+
+func TestOutboxClaimAcrossHandles(t *testing.T) {
+	a, _ := pair(t, 0, -1)
+	q := openTestQueue(t, a)
+	first := queueFile(t, q, 1, time.Time{})
+	second := queueFile(t, q, 1, time.Time{})
+	other, err := a.OpenOutbox(q.dir, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	results := make(chan Job, 2)
+	for _, h := range []*Outbox{q, other} {
+		go func() {
+			j, err := h.claim(context.Background(), first.ID)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- j
+		}()
+	}
+	defer runningJobs.Delete(q.runningKey(first.ID))
+	x, y := <-results, <-results
+	if x.ID == "" {
+		x, y = y, x
+	}
+	if x.ID != first.ID || x.State != "uncertain" || x.Attempts != 1 || y.ID != "" {
+		t.Fatal(x, y)
+	}
+	jobs, err := q.Jobs()
+	if err != nil || len(jobs) != 2 || jobs[0] != x || jobs[1] != second {
+		t.Fatal(jobs, err)
+	}
+}
+
+func TestOutboxDoesNotOverwriteExternalChange(t *testing.T) {
+	for _, mode := range []string{"changed", "removed"} {
+		t.Run(mode, func(t *testing.T) {
+			a, b := pair(t, 0, -1)
+			q := openTestQueue(t, a)
+			j := queueFile(t, q, 1, time.Time{})
+			type result struct {
+				job Job
+				err error
+			}
+			done := make(chan result, 1)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			go func() { sent, err := q.RunJob(ctx, j.ID); done <- result{sent, err} }()
+			ev := b.next(t, "offer")
+			p := filepath.Join(q.dir, "queue.json")
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := bytes.Replace(data, []byte("test.txt"), []byte("next.txt"), 1)
+			want := ErrBusy
+			if mode == "removed" {
+				want = ErrOffer
+				changed, err = json.Marshal(queueState{Owner: Fingerprint(a.cfg.Certificate)})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(p, changed, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Accept(ev.ID); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-done; got.err != want || got.job != (Job{}) {
+				t.Fatal(got)
+			}
+			if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, changed) {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(q.payload(j.ID)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestOutboxReopenKeepsStagingPayload(t *testing.T) {
+	a, _ := pair(t, 0, -1)
+	q, err := a.OpenOutbox(filepath.Join(t.TempDir(), "MiXeD"), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "0123456789abcdef0123456789abcdef"
+	key := q.runningKey(id)
+	if _, busy := runningJobs.LoadOrStore(key, true); busy {
+		t.Fatal("unexpected active job")
+	}
+	defer runningJobs.Delete(key)
+	p := q.payload(id)
+	if err := os.WriteFile(p, []byte("staging"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(filepath.Dir(q.dir), "mixed")
+	aInfo, err := os.Stat(q.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bInfo, err := os.Stat(dir); err != nil || !os.SameFile(aInfo, bInfo) {
+		dir = q.dir
+	}
+	if _, err := a.OpenOutbox(dir, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p); err != nil {
 		t.Fatal(err)
 	}
 }
