@@ -130,3 +130,43 @@ The [test](../transport/routes/transfer_test.go) transfers 24 MiB plus ten bytes
 The OS withdrawal case stalls a socket write until close. SetNetwork withdraws that path while the TCP listener is still available. The test checks continued delivery via the other authenticated listener and verifies the digest. TestAdaptiveRebalance models one reused lane and two links swapping between 100 and 5 Mbit/s. It checks at least 90 Mbit/s on each stable segment including the simulated cost of occasional probes.
 
 This is a deterministic failover test. It does not measure throughput across independent Wi-Fi, Tailscale or USB networks.
+
+## Optional planning
+
+Pass a Planner to NewWithPolicy with parallel and Adaptive enabled. Keep
+OnBlockACK and ValidateReuse wired to this selector. Existing selectors do
+not opt in. Each selector serves a single peer in a single trusted profile.
+
+```go
+policy := routes.Policy{
+    Adaptive: true, RaceDelay: 150 * time.Millisecond,
+    Networks: map[string]routes.Network{
+        "lan": {Available: true},
+        "tunnel": {Available: true},
+        "cell": {Available: true, Metered: true},
+    },
+    Planner: &routes.Planner{
+        Groups: map[string]string{"lan": "wifi", "tunnel": "wifi"},
+        WriteStall: 15 * time.Second, MeteredBytes: 32 << 20,
+    },
+}
+```
+
+The example keeps cellular disabled until the host explicitly allows it.
+Hosts supply physical groups. The scheduler accounts for active connections
+in the same group and counts its fastest sampled route once in Forecast.
+This is a heuristic. Report the aggregate outstanding logical byte count
+with SetRemaining to favor predicted completion time for the last 8 MiB.
+Clear the hint with zero when the workload changes. Without samples Forecast
+returns Known=false. Remember and Restore carry only short-lived performance
+hints using a host scope token. Rotate it when profiles or interfaces change.
+Never transfer history between users.
+
+WriteStall closes a blocked output connection after 1–60 seconds. It does
+not time idle sockets or consent and never authorizes request replay. Zero
+disables this timer. MeteredBytes limits the outbound bytes passed through
+metered sockets for this selector's lifetime. Zero means unlimited. The
+budget excludes downloads and lower-layer overhead. A write that exceeds
+the remaining credit is rejected. Recreating a selector resets counters.
+This is unsuitable as a carrier billing limit. Route withdrawal remains
+the host's responsibility.

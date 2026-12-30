@@ -44,6 +44,9 @@ type ResourceLimits struct {
 // ResourceStats is a snapshot of the shared budget. Lower limits drain
 // existing work without interrupting an active block.
 type ResourceStats struct {
+	Pressure                                MemoryPressure
+	BatterySaver                            bool
+	FileLimit, OpenFiles, FileWaiters       int
 	Profile                                 PowerProfile
 	Thermal                                 ThermalLevel
 	StreamLimit, HashLimit                  int
@@ -56,17 +59,20 @@ type ResourceStats struct {
 // ResourceBudget coordinates file work across engines. Its zero value is
 // ready for use. Share by pointer and do not copy after first use.
 type ResourceBudget struct {
-	driveFlight           cacheGate // shared in-flight SmartReader bytes
-	mu                    sync.Mutex
-	limits                ResourceLimits
-	thermal               ThermalLevel
-	data, hashes, uploads resourceGate
-	idle                  [][]byte
-	idleBytes             int64
-	timer                 *time.Timer
-	idleUntil             time.Time
-	driveOrder            list.List
-	driveUsed             int64
+	pressure                       MemoryPressure
+	managed, minimal, batterySaver bool
+	files                          resourceGate
+	driveFlight                    cacheGate // shared in-flight SmartReader bytes
+	mu                             sync.Mutex
+	limits                         ResourceLimits
+	thermal                        ThermalLevel
+	data, hashes, uploads          resourceGate
+	idle                           [][]byte
+	idleBytes                      int64
+	timer                          *time.Timer
+	idleUntil                      time.Time
+	driveOrder                     list.List
+	driveUsed                      int64
 }
 
 // NewResourceBudget allocates no payloads and starts no background workers.
@@ -129,6 +135,20 @@ func (r *ResourceBudget) statsLocked() ResourceStats {
 		s.DriveRAMLimit = 0
 	}
 	s.BufferLimit = min(s.BufferLimit, int64(s.StreamLimit)*chunkSize)
+	s.Pressure, s.BatterySaver = r.pressure, r.batterySaver
+	if r.batterySaver || r.pressure >= MemoryLow {
+		s.BufferLimit = min(s.BufferLimit, 2*chunkSize)
+		s.DriveRAMLimit = min(s.DriveRAMLimit, chunkSize)
+		s.StreamLimit = min(s.StreamLimit, 2)
+		s.HashLimit = 1
+	}
+	if r.pressure == MemoryCritical || r.minimal {
+		s.BufferLimit = chunkSize
+		s.DriveRAMLimit = 0
+		s.StreamLimit, s.HashLimit = 1, 1
+	}
+	s.FileLimit = min(8, s.StreamLimit)
+	s.OpenFiles, s.FileWaiters = int(r.files.used), r.files.waiting()
 	return s
 }
 
@@ -220,6 +240,7 @@ func (r *ResourceBudget) updateLocked() {
 	s := r.statsLocked()
 	r.trimDriveLocked(s.DriveRAMLimit)
 	r.grant(&r.hashes, int64(s.HashLimit))
+	r.grant(&r.files, int64(s.FileLimit))
 	r.grant(&r.uploads, int64(s.StreamLimit))
 	r.grant(&r.data, s.BufferLimit)
 	for len(r.idle) > 0 && r.data.used+r.idleBytes > s.BufferLimit {
@@ -240,6 +261,8 @@ func (r *ResourceBudget) acquire(ctx, engine context.Context, g *resourceGate, n
 	switch g {
 	case &r.hashes:
 		limit = int64(s.HashLimit)
+	case &r.files:
+		limit = int64(s.FileLimit)
 	case &r.uploads:
 		limit = int64(s.StreamLimit)
 	}
@@ -342,7 +365,7 @@ func (r *ResourceBudget) put(b []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.data.used -= int64(len(b))
-	if n := len(b); n >= 256<<10 && n <= int(chunkSize) && n&(n-1) == 0 {
+	if n := len(b); r.pressure == MemoryNormal && n >= 256<<10 && n <= int(chunkSize) && n&(n-1) == 0 {
 		r.idleBytes += int64(n)
 		r.idle = append(r.idle, b)
 		const keep = 10 * time.Second

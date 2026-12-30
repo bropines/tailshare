@@ -33,6 +33,7 @@ type cacheFlight struct {
 // releases the directory lease and cancels outstanding requests.
 type SmartReader struct {
 	drive                        *RemoteDrive
+	cas                          *ContentStore
 	ctx                          context.Context
 	cancel                       context.CancelFunc
 	mu                           sync.Mutex
@@ -172,6 +173,15 @@ func (c *SmartReader) fill(ctx context.Context, i int, k cacheKey, f *cacheFligh
 	c.mu.Unlock()
 	if hit != nil {
 		f.data = hit.data
+	} else if c.cas != nil {
+		f.data, _ = c.cas.get(ctx, k)
+		if f.data == nil {
+			f.remote = true
+			f.data, f.err = c.drive.block(ctx, i)
+			if f.err == nil && ctx.Err() == nil && c.drive.canRead() {
+				_ = c.cas.put(ctx, k, f.data)
+			}
+		}
 	} else if c.drive.e == nil {
 		f.err = ErrFile
 	} else {
@@ -357,7 +367,19 @@ func (c *SmartReader) Fetch(ctx context.Context, w io.Writer, basis *os.File) (i
 	defer cancel()
 	stop := context.AfterFunc(c.ctx, cancel)
 	defer stop()
-	return c.drive.fetch(ctx, w, basis, c)
+	// Keep the store alive independently while writing to an application
+	// writer. The writer may itself close this reader.
+	if c.cas != nil {
+		if err := c.cas.retain(ctx); err != nil {
+			return 0, err
+		}
+		defer c.cas.release()
+	}
+	reused, err := c.drive.fetch(ctx, w, basis, c)
+	if err == nil && c.cas != nil && c.drive.canRead() {
+		_ = c.cas.putManifest(ctx, c.drive.snapshot)
+	}
+	return reused, err
 }
 
 // Pin persists every verified extent and publishes the index only once
@@ -469,6 +491,9 @@ func (c *SmartReader) Close() error {
 		c.mu.Unlock()
 		c.wg.Wait()
 		c.releaseDisk()
+		if c.cas != nil {
+			c.cas.release()
+		}
 	})
 	return nil
 }

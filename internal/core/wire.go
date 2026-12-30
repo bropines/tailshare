@@ -335,13 +335,24 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 			return ErrProtocol
 		}
 	}
+	var trace *probeTrace
+	if path == hello {
+		trace, _ = parent.Value(probeTraceKey{}).(*probeTrace)
+	}
 	var ch *channelConn
 	if pool != nil && !body.fresh {
 		ch = pool.take()
 		body.reused = ch != nil
 	}
 	if ch == nil {
+		var start time.Time
+		if trace != nil {
+			start = time.Now()
+		}
 		raw, err := e.cfg.Dial(ctx, peer)
+		if trace != nil {
+			trace.dial = time.Since(start)
+		}
 		if err != nil {
 			return err
 		}
@@ -372,6 +383,9 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 		secured, err := e.secure(ctx, c, peer, false)
 		if err != nil {
 			return err
+		}
+		if trace != nil {
+			trace.record(c, ch.born)
 		}
 		ch.tls = secured
 	} else if e.cfg.ValidateReuse == nil {

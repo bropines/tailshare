@@ -360,3 +360,46 @@ func TestOutboxReopenKeepsStagingPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOutboxMigration(t *testing.T) {
+	a, _ := pair(t, 0, -1)
+	q := openTestQueue(t, a)
+	path := filepath.Join(q.dir, "queue.json")
+	legacy := []byte(`{"Owner":"` + Fingerprint(a.cfg.Certificate) + `","Jobs":[]}`)
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.OpenOutbox(q.dir, 100); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); !bytes.Equal(b, legacy) {
+		t.Fatal("read mutated legacy queue")
+	}
+	queueFile(t, q, 1, time.Now().Add(time.Hour))
+	b, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(b, []byte(`"Version":1`)) {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"Version":null`, `"Version":0`, `"Version":1,"version":1`, `"Version":2,"version":1`} {
+		bad := bytes.Replace(b, []byte(`"Version":1`), []byte(field), 1)
+		if err := os.WriteFile(path, bad, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.Jobs(); !errors.Is(err, ErrFile) {
+			t.Fatal(field, err)
+		}
+	}
+	future := bytes.Replace(b, []byte(`"Version":1`), []byte(`"Version":2`), 1)
+	if err := os.WriteFile(path, future, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Jobs(); !errors.Is(err, ErrFile) {
+		t.Fatal(err)
+	}
+	if _, err := a.OpenOutbox(q.dir, 100); !errors.Is(err, ErrFile) {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); !bytes.Equal(b, future) {
+		t.Fatal("overwrote future index")
+	}
+}

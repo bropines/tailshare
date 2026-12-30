@@ -42,6 +42,7 @@ type Stats struct {
 	BlockLatency     time.Duration
 }
 type route struct {
+	group string
 	Path
 	stats      Stats
 	live       map[*connection]struct{}
@@ -49,6 +50,7 @@ type route struct {
 	generation uint64 // failure epoch at claim, protected by Selector.mu
 }
 type Selector struct {
+	plan                            *planner
 	peer                            string
 	parallel                        bool
 	managed, adaptive, allowMetered bool
@@ -96,7 +98,7 @@ func (s *Selector) claim(tried map[*route]bool, cancel context.CancelFunc, specu
 		if speculative && (p.stats.Network.Metered || p.stats.BackoffUntil.After(now)) {
 			continue
 		}
-		if !tried[p] && p.stats.Eligible {
+		if !tried[p] && p.stats.Eligible && !s.exhausted(p) {
 			options = append(options, p)
 		}
 	}
@@ -244,6 +246,7 @@ func (c *connection) release(failed bool) {
 }
 
 type connection struct {
+	watch watchdog
 	net.Conn
 	s                                   *Selector
 	r                                   *route
@@ -278,7 +281,13 @@ func (c *connection) Write(p []byte) (int, error) {
 	if c.retired.Load() {
 		return 0, net.ErrClosed
 	}
-	n, err := c.Conn.Write(p)
+	var n int
+	var err error
+	if c.s.plan != nil {
+		n, err = c.plannedWrite(p)
+	} else {
+		n, err = c.Conn.Write(p)
+	}
 	if err != nil && !c.closed.Load() && networkError(err) {
 		c.failed.Store(true)
 	}
@@ -289,6 +298,14 @@ func (c *connection) Close() error {
 	var err error
 	c.once.Do(func() {
 		c.closed.Store(true)
+		if c.s.plan != nil && c.s.plan.stall > 0 {
+			c.watch.mu.Lock()
+			if c.watch.timer != nil {
+				c.watch.timer.Stop()
+				c.watch.timer = nil
+			}
+			c.watch.mu.Unlock()
+		}
 		err = c.Conn.Close()
 		c.release(c.failed.Load())
 	})
@@ -305,7 +322,15 @@ func (s *Selector) ValidateReuse(ctx context.Context, peer string, raw net.Conn)
 	if c.closed.Load() || c.retired.Load() || c.failed.Load() || c.r.Validate == nil {
 		return net.ErrClosed
 	}
-	return c.r.Validate(ctx, peer, c.Conn)
+	if err := c.r.Validate(ctx, peer, c.Conn); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.retired.Load() || c.closed.Load() || s.exhausted(c.r) {
+		return net.ErrClosed
+	}
+	return nil
 }
 
 // Name identifies a raw connection supplied to Config.OnRoute.

@@ -164,3 +164,31 @@ go test ./internal/core -run '^$' -bench 'BenchmarkResource|BenchmarkZeroBlock' 
 The microbenchmarks measure local warm buffer reuse, SHA-256 over an in-memory
 reader and repeated replacement of one zero range. They do not measure disk
 durability, end-to-end network speed, battery life or device temperatures.
+
+## Presets and memory pressure
+
+Use `b, err := tailshare.PresetBudget("balanced")` and assign the same pointer
+to Config.Resources on related engines. Existing custom limits and omitted
+budgets remain supported.
+
+| Preset | Fast buffers | Drive RAM | Drive reads in flight | Hash workers |
+|---|---:|---:|---:|---:|
+| minimal | 4 MiB | disabled | one extent up to 4 MiB | 1 |
+| eco | 8 MiB | 4 MiB | 4 MiB | 1 |
+| balanced | 16 MiB | 32 MiB | 16 MiB | 2 |
+| performance | 128 MiB | 64 MiB | 64 MiB | 4 |
+
+These independent caps exclude the Go runtime, TLS, socket buffers, manifests,
+application memory and the local store index. In-flight and retained data
+can overlap. Lowering a limit lets active blocks finish. The presets also
+bound concurrent file opens during batch hashing. Hosts can use
+AdmitBackground(ctx) to share those slots for maintenance. Always release
+before calling a transfer API. Stats.OpenFiles counts these admissions only.
+
+Call SetPressure(level, batterySaver) from OS notifications. MemoryLow and
+MemoryCritical trim idle buffers and prevent retention of newly returned
+buffers. Critical pressure also drops shared Drive RAM and limits dispatch
+to one lane. Battery saver caps work at two lanes and one hash worker.
+Use SetThermal independently. Recover in steps by reporting MemoryLow
+after critical pressure and MemoryNormal after cooling. The engine does
+no sensor polling and schedules no recovery timer.

@@ -46,6 +46,13 @@ func (e *Engine) hashBatchFile(ctx context.Context, s *source, en *entry, progre
 	if e.ctx.Err() != nil {
 		return ErrClosed
 	}
+	if b := e.cfg.Resources; b != nil && b.managed {
+		release, err := b.admitFile(ctx, e.ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	f, closeFile, err := s.open()
 	if err != nil {
 		return err

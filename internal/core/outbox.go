@@ -42,7 +42,26 @@ type Job struct {
 	Attempts                                            int
 	Due                                                 time.Time
 }
+
+// An unversioned index is the legacy subset of format 1. Opening it does
+// not mutate it. The next durable update writes the explicit version.
+const queueVersion = 1
+
+type queueFormat uint32
+
+// encoding/json may match the same field more than once, including case
+// variants. Only absence denotes legacy data. Never downgrade a newer index.
+func (v *queueFormat) UnmarshalJSON(b []byte) error {
+	var n uint32
+	if *v != 0 || json.Unmarshal(b, &n) != nil || n != queueVersion {
+		return ErrFile
+	}
+	*v = queueFormat(n)
+	return nil
+}
+
 type queueState struct {
+	Version    queueFormat `json:",omitempty"`
 	Owner      string
 	Jobs       []Job
 	Admissions []admission `json:",omitempty"`
@@ -80,16 +99,16 @@ func (e *Engine) OpenOutbox(dir string, quota int64) (*Outbox, error) {
 	if err != nil {
 		return nil, err
 	}
+	s, err := q.snapshot()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	for _, de := range entries {
 		if tmp, ok := strings.CutPrefix(de.Name(), ".tailshare-queue-"); ok && len(tmp) > 0 && strings.Trim(tmp, "0123456789") == "" && de.Type().IsRegular() {
 			if err := os.Remove(filepath.Join(dir, de.Name())); err != nil {
 				return nil, err
 			}
 		}
-	}
-	s, err := q.snapshot()
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		s.Owner = Fingerprint(e.cfg.Certificate)
@@ -238,6 +257,7 @@ func (q *Outbox) snapshot() (queueState, error) {
 	return s, nil
 }
 func (q *Outbox) save(s queueState) error {
+	s.Version = queueVersion
 	data, err := json.Marshal(s)
 	if err != nil {
 		return err

@@ -23,6 +23,7 @@ type Policy struct {
 	// RaceDelay allows a second unmetered dial when the first is slow.
 	// Zero disables racing. A positive delay must be below two seconds.
 	RaceDelay time.Duration
+	Planner   *Planner // optional, requires adaptive scheduling
 }
 
 // NewWithPolicy copies the initial network state. The host owns interface
@@ -51,6 +52,9 @@ func NewWithPolicy(peer string, parallel bool, policy Policy, paths ...Path) (*S
 			r.stats.Network = state
 			r.stats.Eligible = s.allowed(state)
 		}
+	}
+	if err := s.configurePlanner(policy.Planner); err != nil {
+		return nil, err
 	}
 	return s, nil
 }
@@ -166,6 +170,11 @@ func (s *Selector) OnBlockACK(peer string, raw net.Conn, bytes int64, elapsed ti
 // score compares the next connection to each route. Periodically sample
 // idle routes again so an earlier slow sample cannot starve them forever.
 func (s *Selector) score(r *route, active int) float64 {
+	if s.plan != nil {
+		if score, ok := s.plannedScore(r, active); ok {
+			return score
+		}
+	}
 	rate := r.stats.BytesPerSecond
 	if active == 0 && (rate == 0 || s.probeDue(r, rate)) {
 		return 1e30 * float64(r.Weight)

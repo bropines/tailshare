@@ -104,10 +104,14 @@ func PinnedEntries(ctx context.Context, dir string) ([]DriveEntry, error) {
 
 // Optional SDK facilities. See docs/sdk-integration.md.
 type (
+	DoctorReport        = core.DoctorReport
 	Capabilities        = core.Capabilities
 	StorageInfo         = core.StorageInfo
+	ContentStore        = core.ContentStore
+	CASStats            = core.CASStats
 	Outbox              = core.Outbox
 	Job                 = core.Job
+	MemoryPressure      = core.MemoryPressure
 	ResourceBudget      = core.ResourceBudget
 	ResourceLimits      = core.ResourceLimits
 	ResourceStats       = core.ResourceStats
@@ -117,6 +121,9 @@ type (
 )
 
 const (
+	MemoryNormal     = core.MemoryNormal
+	MemoryLow        = core.MemoryLow
+	MemoryCritical   = core.MemoryCritical
 	PowerAuto        = core.PowerAuto
 	PowerPerformance = core.PowerPerformance
 	PowerBalanced    = core.PowerBalanced
@@ -136,3 +143,6 @@ func ErrorCode(err error) string { return core.ErrorCode(err) }
 
 type BatchEntry = core.BatchEntry
 type Preview = core.Preview
+
+// PresetBudget selects minimal, eco, balanced or performance.
+func PresetBudget(name string) (*ResourceBudget, error) { return core.PresetBudget(name) }

@@ -68,6 +68,11 @@ func cut(b []byte) int {
 	return len(b)
 }
 func scanSnapshot(ctx context.Context, f *os.File) (snapshot, error) {
+	return scanSnapshotWith(ctx, f, nil)
+}
+
+// visit borrows the current FastCDC extent only until it returns.
+func scanSnapshotWith(ctx context.Context, f *os.File, visit func(cacheKey, []byte) error) (snapshot, error) {
 	var s snapshot
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<40 {
@@ -88,7 +93,13 @@ func scanSnapshot(ctx context.Context, f *os.File) (snapshot, error) {
 		}
 		n := cut(p)
 		h.Write(p[:n])
-		s.parts = append(s.parts, extent{s.total, n, sha256.Sum256(p[:n])})
+		part := extent{s.total, n, sha256.Sum256(p[:n])}
+		if visit != nil {
+			if err := visit(keyOf(part), p[:n]); err != nil {
+				return snapshot{}, err
+			}
+		}
+		s.parts = append(s.parts, part)
 		s.total += int64(n)
 		r.Discard(n)
 	}
@@ -547,6 +558,9 @@ func (r *RemoteDrive) fetch(ctx context.Context, w io.Writer, basis *os.File, ca
 			if old, ok := local[p.hash]; ok && old.size == p.size {
 				b := make([]byte, p.size)
 				if _, err := basis.ReadAt(b, old.start); err == nil && sha256.Sum256(b) == p.hash {
+					if cache != nil && cache.cas != nil && ctx.Err() == nil && r.canRead() {
+						_ = cache.cas.put(ctx, keyOf(p), b)
+					}
 					f.result = result{data: b, local: true}
 					return
 				}

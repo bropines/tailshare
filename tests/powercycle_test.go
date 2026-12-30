@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Run on a scratch filesystem with at least 22 GiB free.
+// Run on a scratch filesystem with at least 22 GiB free (210 GiB for TAILSHARE_TEST_100G).
 package tests
 
 import (
@@ -30,11 +30,16 @@ func (c countedConn) Write(b []byte) (int, error) {
 	return x, e
 }
 func TestPowerCycle(t *testing.T) {
-	if os.Getenv("TAILSHARE_TEST_10G") != "1" {
+	mib := 10240
+	timeout := 6 * time.Minute
+	if os.Getenv("TAILSHARE_TEST_100G") == "1" {
+		mib = 102400
+		timeout = time.Hour
+	} else if os.Getenv("TAILSHARE_TEST_10G") != "1" {
 		t.Skip("set TAILSHARE_TEST_10G=1 to generate 10 GiB and interrupt the transfer")
 	}
 	dir := t.TempDir()
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	a, err := n.LoadIdentity(filepath.Join(dir, "a"))
 	if err != nil {
@@ -54,10 +59,10 @@ func TestPowerCycle(t *testing.T) {
 	h := sha256.New()
 	buf := make([]byte, 1<<20)
 	gen := rand.New(rand.NewSource(42))
-	for i := 0; i <= 10240; i++ {
+	for i := 0; i <= mib; i++ {
 		gen.Read(buf)
 		binary.LittleEndian.PutUint64(buf, uint64(i))
-		if i == 10240 {
+		if i == mib {
 			buf = buf[:12345]
 		}
 		if _, err := io.MultiWriter(f, h).Write(buf); err != nil {
@@ -89,12 +94,12 @@ func TestPowerCycle(t *testing.T) {
 			c, err := (&net.Dialer{}).DialContext(ctx, "tcp", lb.Addr().String())
 			return countedConn{c, &wire}, err
 		}
-		x, err := n.New(n.Config{MaxFileSize: 16 << 30, MaxInboxBytes: 16 << 30, MaxStreams: 4, Resources: resources, ReceiverFeedback: resources != nil, AdaptiveBlocks: resources != nil, Diagnostics: resources != nil, Certificate: a, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(b) }, Event: func(e n.Event) {}})
+		x, err := n.New(n.Config{MaxFileSize: int64(mib+2048) << 20, MaxInboxBytes: int64(mib+2048) << 20, MaxStreams: 4, Resources: resources, ReceiverFeedback: resources != nil, AdaptiveBlocks: resources != nil, Diagnostics: resources != nil, Certificate: a, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(b) }, Event: func(e n.Event) {}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		events := make(chan n.Event, 1024)
-		y, err := n.New(n.Config{MaxFileSize: 16 << 30, MaxInboxBytes: 16 << 30, Resources: resources, ReceiverFeedback: resources != nil, Certificate: b, ReceiveDir: dest, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(a) }, Event: func(e n.Event) { events <- e }})
+		y, err := n.New(n.Config{MaxFileSize: int64(mib+2048) << 20, MaxInboxBytes: int64(mib+2048) << 20, Resources: resources, ReceiverFeedback: resources != nil, Certificate: b, ReceiveDir: dest, Identify: id, Dial: dial, Pin: func(string) string { return n.Fingerprint(a) }, Event: func(e n.Event) { events <- e }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +107,7 @@ func TestPowerCycle(t *testing.T) {
 		arrived := make(chan error, 1)
 		child, pause := context.WithCancel(ctx)
 		wire.Store(0)
-		go func() { arrived <- x.SendFile(child, "peer", src, "10G.bin", "") }()
+		go func() { arrived <- x.SendFile(child, "peer", src, "transfer.bin", "") }()
 		var offer n.Event
 		select {
 		case offer = <-events:
@@ -121,7 +126,7 @@ func TestPowerCycle(t *testing.T) {
 				if resources != nil && ev.Type == "progress" && ev.BlockBytes != 1<<20 {
 					t.Fatal("geometry changed", ev.BlockBytes)
 				}
-				if ev.Type == "progress" && ev.Done >= 4096<<20 && run == 0 {
+				if ev.Type == "progress" && ev.Done >= int64(mib*2/5)<<20 && run == 0 {
 					pause()
 				}
 				if ev.Type == "cancelled" && run == 0 {
@@ -129,7 +134,7 @@ func TestPowerCycle(t *testing.T) {
 						t.Fatal("cancel")
 					}
 					p, err := n.ListPartials(dest)
-					if err != nil || len(p) != 1 || p[0].Done < 4096<<20 {
+					if err != nil || len(p) != 1 || p[0].Done < int64(mib*2/5)<<20 {
 						t.Fatal(p, err)
 					}
 					if resources != nil && ev.Total == 0 {
@@ -149,7 +154,7 @@ func TestPowerCycle(t *testing.T) {
 					got := sha256.New()
 					size, err := io.Copy(got, ff)
 					ff.Close()
-					if err != nil || !bytes.Equal(got.Sum(nil), h.Sum(nil)) || wire.Load() > 6300<<20 {
+					if err != nil || !bytes.Equal(got.Sum(nil), h.Sum(nil)) || wire.Load() > int64(mib*61/100+54)<<20 {
 						t.Fatal(size, err, wire.Load())
 					}
 					t.Logf("size %d SHA256 %x OK, second wire %d", size, h.Sum(nil), wire.Load())
