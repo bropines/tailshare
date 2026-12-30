@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net"
@@ -214,8 +215,17 @@ func validFile(m message, limit int64) bool {
 	if err != nil || !strings.Contains(media, "/") || media != m.MIME || strings.HasPrefix(media, "image/") != (m.Kind == "image") {
 		return false
 	}
-	hash, err := hex.DecodeString(m.SHA256)
-	return err == nil && len(hash) == sha256.Size && m.SHA256 == strings.ToLower(m.SHA256)
+	if m.ResumeKey != "" {
+		return m.Chunks && m.SHA256 == "" && validDigest(m.ResumeKey)
+	}
+	return validDigest(m.SHA256)
+}
+func validDigest(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil && s == strings.ToLower(s)
 }
 
 func (e *Engine) fileHash(ctx context.Context, r io.Reader) (string, error) {
@@ -304,8 +314,7 @@ func (s source) blockHash(ctx context.Context, e *Engine, f *os.File, b block) (
 	return e.fileHash(ctx, io.NewSectionReader(f, b.offset, b.n))
 }
 
-// SendFile reads a regular file. Only its display name, size, media type and
-// checksum are proposed. Repeating a failed send requests fresh consent.
+// SendFile proposes a regular file with a resume key or legacy checksum. Repeating a failed send requests fresh consent.
 func (e *Engine) SendFile(ctx context.Context, peer, path, name, media string) error {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > e.cfg.MaxFileSize {
@@ -326,6 +335,16 @@ func (e *Engine) SendFile(ctx context.Context, peer, path, name, media string) e
 // SendOpenFile sends from a descriptor already verified by the host. It reads
 // from offset zero and changes the seek position. The caller retains ownership.
 func (e *Engine) SendOpenFile(ctx context.Context, peer string, f *os.File, name, media string) error {
+	return e.sendOpenFile(ctx, peer, f, name, media, e.cfg.DisableFastFiles)
+}
+
+// SendOpenFilePrehashed computes SHA-256 before the offer for this call only.
+// As with SendOpenFile, the caller retains ownership of f.
+func (e *Engine) SendOpenFilePrehashed(ctx context.Context, peer string, f *os.File, name, media string) error {
+	return e.sendOpenFile(ctx, peer, f, name, media, true)
+}
+
+func (e *Engine) sendOpenFile(ctx context.Context, peer string, f *os.File, name, media string, legacy bool) error {
 	ctx = e.bind(ctx, peer)
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > e.cfg.MaxFileSize {
@@ -354,16 +373,37 @@ func (e *Engine) SendOpenFile(ctx context.Context, peer string, f *os.File, name
 	}
 	m := message{ID: id, Name: name, Kind: kind, MIME: media, Total: info.Size()}
 	src := source{file: f, info: info}
-	m.SHA256, err = src.hashFile(ctx, e)
-	if err != nil {
-		return err
-	}
+	m.Chunks = true
+	// A resume hint never authorizes publication. The receiver checks the whole
+	// file against the final digest even when reusing an existing prefix.
+	m.ResumeKey = digest([]byte(fmt.Sprintf("%s\x00%d\x00%d", name, m.Total, info.ModTime().UnixNano())))
 	if !validFile(m, e.cfg.MaxFileSize) {
 		return ErrFile
 	}
-	m.Chunks = true
-	if err = e.exchange(ctx, peer, "POST", offers, &m, "accepted"); err != nil {
-		return err
+	if !legacy {
+		err = e.exchange(ctx, peer, "POST", fastOffers, &m, "accepted")
+		if err != nil && err != errLegacyOffer {
+			return err
+		}
+		legacy = err == errLegacyOffer
+	}
+	if legacy {
+		m.ResumeKey = ""
+		ev := (&offer{peer: peer, meta: m, localID: id}).event("hashing")
+		ev.Outgoing = true
+		ev.Tag, _ = ctx.Value(tagKey{}).(string)
+		e.mu.Lock()
+		if e.ctx.Err() == nil {
+			e.cfg.Event(ev)
+		}
+		e.mu.Unlock()
+		m.SHA256, err = src.hashFile(ctx, e)
+		if err != nil {
+			return err
+		}
+		if err = e.exchange(ctx, peer, "POST", offers, &m, "accepted"); err != nil {
+			return err
+		}
 	}
 	after, err := f.Stat()
 	if err != nil || after.Size() != m.Total || !after.ModTime().Equal(info.ModTime()) {
@@ -409,7 +449,11 @@ func (e *Engine) partPath(o *offer) string {
 	if pin == "" {
 		pin = e.cfg.Pin(o.peer)
 	}
-	key := digest([]byte(Fingerprint(e.cfg.Certificate) + "\x00" + o.peer + "\x00" + pin + "\x00" + o.meta.SHA256))
+	identity := o.meta.SHA256
+	if o.meta.ResumeKey != "" {
+		identity = "fast:" + o.meta.ResumeKey
+	}
+	key := digest([]byte(Fingerprint(e.cfg.Certificate) + "\x00" + o.peer + "\x00" + pin + "\x00" + identity))
 	return filepath.Join(e.cfg.ReceiveDir, "."+key+".part")
 }
 func (e *Engine) resumeOffset(o *offer) int64 {

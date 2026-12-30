@@ -23,7 +23,7 @@ func progressSink(w io.Writer) (func(tailshare.Event), func()) {
 		last = nil
 		mu.Unlock()
 		if ev != nil {
-			_ = json.NewEncoder(w).Encode(uiMsg{"type": "progress", "done": ev.Done, "total": ev.Total, "speed": ev.BytesPerSecond, "eta": ev.ETASeconds, "outgoing": ev.Outgoing})
+			_ = json.NewEncoder(w).Encode(uiMsg{"type": ev.Type, "done": ev.Done, "total": ev.Total, "speed": ev.BytesPerSecond, "eta": ev.ETASeconds, "outgoing": ev.Outgoing})
 		}
 	}
 	go func() {
@@ -39,7 +39,7 @@ func progressSink(w io.Writer) (func(tailshare.Event), func()) {
 		}
 	}()
 	return func(ev tailshare.Event) {
-			if ev.Type != "progress" {
+			if ev.Type != "progress" && ev.Type != "hashing" {
 				return
 			}
 			mu.Lock()

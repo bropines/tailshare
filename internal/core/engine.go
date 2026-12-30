@@ -44,6 +44,7 @@ type offer struct {
 	timer     *time.Timer
 }
 type Engine struct {
+	fastBuffers   uploadSlots
 	uploads       uploadSlots // file chunks
 	streamUploads uploadSlots // one-pass streams, from offer through receipt
 
@@ -175,6 +176,9 @@ func (e *Engine) proposeMessage(peer string, m message) (*offer, error) {
 	id := m.ID
 	raw, err := hex.DecodeString(id)
 	if err != nil || len(raw) != 16 || id != strings.ToLower(id) || m.URL != "" || m.Text != "" || m.Offset != 0 {
+		return nil, ErrProtocol
+	}
+	if m.ResumeKey != "" && m.Kind != "file" && m.Kind != "image" {
 		return nil, ErrProtocol
 	}
 	if m.Kind != "batch" && len(m.Entries) > 0 {

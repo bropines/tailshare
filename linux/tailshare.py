@@ -128,6 +128,8 @@ def title_of(event):
 
 
 def progress_text(event, stalled=False):
+    if event.get("type") == "hashing":
+        return tr("Preparing SHA-256 and waiting for approval")
     if event.get("type") == "started":
         return tr("Preparing or waiting for approval")
     if event.get("total", 0) <= 0:
@@ -206,7 +208,7 @@ class TransferRow(Adw.PreferencesRow):
             self.cancel.set_tooltip_text(tr("Cancel transfer · ") + name)
             self.bar.update_property([Gtk.AccessibleProperty.LABEL], [name])
         total, done = event.get("total", 0), event.get("done", 0)
-        self.transferring = total > 0 and done < total
+        self.transferring = event.get("type") != "hashing" and total > 0 and done < total
         self.bar.set_visible(self.transferring)
         if self.transferring:
             self.bar.set_fraction(done / total)
@@ -1259,7 +1261,7 @@ class Window(Adw.ApplicationWindow):
                 self.transfers.remove(item)
             self.transfer.set_visible(bool(self.outgoing))
             self.changed(self.text.get_buffer())
-        elif self.session and kind in ("started", "progress") and e.get("outgoing"):
+        elif self.session and kind in ("started", "hashing", "progress") and e.get("outgoing"):
             ident = e["id"]
             if ident not in self.outgoing:
                 item = TransferRow(lambda: self.post("cancel", id=ident, outgoing=True))

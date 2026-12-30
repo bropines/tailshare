@@ -19,6 +19,8 @@ type Config struct {
 	Certificate tls.Certificate
 	// ReceiveDir must be a private absolute directory. Empty disables incoming files.
 	ReceiveDir string
+	// DisableFastFiles forces the legacy pre-hash offer for outgoing single files.
+	DisableFastFiles bool
 	// MaxFileSize limits an individual file. Default 1 TiB.
 	MaxFileSize int64
 	// MaxInboxBytes bounds accepted files including partials. Default 8 GiB.
@@ -75,7 +77,7 @@ type Event struct {
 	Total                      int64  // bytes for any kind
 	Done                       int64  // bytes transferred
 	Outgoing                   bool   // progress events
-	Type                       string // offer, received, expired, cancelled
+	Type                       string // offer, hashing, progress, received, expired, cancelled
 	ID                         string
 	PeerID                     string
 	URL                        string // only received

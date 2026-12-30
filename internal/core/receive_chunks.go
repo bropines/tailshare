@@ -14,8 +14,8 @@ import (
 )
 
 type receipt struct {
-	peer, pin, state string
-	until            time.Time
+	peer, pin, state, final string
+	until                   time.Time
 }
 type target struct {
 	path, hash string
@@ -23,6 +23,7 @@ type target struct {
 	status     []byte // 0 missing, 1 writing, 2 verified
 }
 type reception struct {
+	final   string
 	reuse   bool
 	ctx     context.Context
 	ready   chan struct{}
@@ -180,7 +181,7 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 			delete(e.completed, k)
 		}
 	}
-	e.completed[id] = receipt{o.peer, o.pin, state, now.Add(2 * time.Minute)}
+	e.completed[id] = receipt{o.peer, o.pin, state, s.final, now.Add(2 * time.Minute)}
 	e.cfg.Event(ev)
 }
 
@@ -226,6 +227,9 @@ func (e *Engine) waitForChunks(s *reception, save func(string, int64) error) {
 func (e *Engine) verify(s *reception) bool {
 	for _, t := range s.targets {
 		if t.hash == "" {
+			if !s.batch {
+				return false
+			}
 			continue
 		}
 		f, err := os.OpenFile(t.path, os.O_RDWR, 0)
@@ -263,7 +267,16 @@ func (e *Engine) session(peer, id string) *reception {
 // Wait for the receipt on the committing connection. For large files,
 // a bounded long poll keeps both HTTP deadlines and trust checks active.
 func (e *Engine) endSession(peer, id string, cancel bool) string {
-	state, done := e.requestCommit(peer, id, cancel)
+	var final string
+	if !cancel {
+		if key, sum, ok := strings.Cut(id, "/"); ok {
+			if !validDigest(sum) {
+				return "failed"
+			}
+			id, final = key, sum
+		}
+	}
+	state, done := e.requestCommit(peer, id, cancel, final)
 	if done == nil {
 		return state
 	}
@@ -273,7 +286,7 @@ func (e *Engine) endSession(peer, id string, cancel bool) string {
 	case <-done:
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		if r, ok := e.completed[id]; ok && r.peer == peer && r.pin == e.cfg.Pin(peer) && r.until.After(time.Now()) {
+		if r, ok := e.completed[id]; ok && r.peer == peer && r.pin == e.cfg.Pin(peer) && r.final == final && r.until.After(time.Now()) {
 			return r.state
 		}
 		return "failed"
@@ -281,12 +294,12 @@ func (e *Engine) endSession(peer, id string, cancel bool) string {
 		return "verifying"
 	}
 }
-func (e *Engine) requestCommit(peer, id string, cancel bool) (string, <-chan struct{}) {
+func (e *Engine) requestCommit(peer, id string, cancel bool, final string) (string, <-chan struct{}) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	s := e.session(peer, id)
 	if s == nil {
-		if r, ok := e.completed[id]; ok && r.peer == peer && r.pin == e.cfg.Pin(peer) && time.Now().Before(r.until) {
+		if r, ok := e.completed[id]; ok && r.peer == peer && r.pin == e.cfg.Pin(peer) && r.final == final && time.Now().Before(r.until) {
 			return r.state, nil
 		}
 		return "failed", nil
@@ -297,11 +310,22 @@ func (e *Engine) requestCommit(peer, id string, cancel bool) (string, <-chan str
 		o.abort()
 		return "cancelled", nil
 	}
+	fast := e.pending[id].meta.ResumeKey != ""
+	if fast && !validDigest(final) || !fast && final != "" {
+		return "failed", nil
+	}
 	if s.commit {
+		if s.final != final {
+			return "failed", nil
+		}
 		return "verifying", s.ctx.Done()
 	}
 	if s.closed || s.active != 0 || s.ev.Done != s.ev.Total {
 		return "failed", nil
+	}
+	if fast {
+		s.final = final
+		s.targets[0].hash = final
 	}
 	s.commit = true
 	s.wake()

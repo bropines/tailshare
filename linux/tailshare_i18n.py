@@ -83,6 +83,7 @@ RU = {
     "Transfer": "Передача",
     "File bundle · 1 item": "Набор файлов · 1 шт.",
     "File bundle · {count} items": "Набор файлов · {count} шт.",
+    "Preparing SHA-256 and waiting for approval": "Подготовка SHA-256 и ожидание подтверждения",
     "Preparing or waiting for approval": "Подготовка или ожидание подтверждения",
     "Waiting for approval": "Ожидание подтверждения",
     "Receiving…": "Приём…",

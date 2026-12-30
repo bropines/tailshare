@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -26,21 +27,27 @@ type message struct {
 	// Local chunk attempt only. A forced dial can still return to the pool.
 	fresh, reused bool
 
-	Protocol int    `json:"protocol,omitempty"`
-	ID       string `json:"id,omitempty"`
-	Kind     string `json:"kind,omitempty"`
-	Size     int    `json:"size,omitempty"`
-	URL      string `json:"url,omitempty"`
-	Text     string `json:"text,omitempty"`
-	Name     string `json:"name,omitempty"`
-	MIME     string `json:"mime,omitempty"`
-	SHA256   string `json:"sha256,omitempty"`
-	Total    int64  `json:"total,omitempty"`
-	Offset   int64  `json:"offset,omitempty"`
-	State    string `json:"state,omitempty"`
+	Protocol  int    `json:"protocol,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Size      int    `json:"size,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Name      string `json:"name,omitempty"`
+	MIME      string `json:"mime,omitempty"`
+	ResumeKey string `json:"resume_key,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	Total     int64  `json:"total,omitempty"`
+	Offset    int64  `json:"offset,omitempty"`
+	State     string `json:"state,omitempty"`
 }
 
+var errLegacyOffer = errors.New("peer does not support deferred file digest")
+
+func offerPath(path string) bool { return path == offers || path == batchOffers || path == fastOffers }
+
 const (
+	fastOffers  = "/v3/offers"
 	batchOffers = "/v2/offers"
 	chunks      = "/v2/chunks/"
 	finish      = "/v2/finish/"
@@ -133,7 +140,10 @@ func (e *Engine) handle(c net.Conn) {
 	switch {
 	case req.Method == "GET" && req.RequestURI == hello && req.ContentLength == 0:
 		state = "ready"
-	case req.Method == "POST" && (req.RequestURI == offers || req.RequestURI == batchOffers):
+	case req.Method == "POST" && offerPath(req.RequestURI):
+		if req.RequestURI == fastOffers {
+			state = "failed"
+		}
 		var m message
 		bound := int64(2048)
 		if req.RequestURI == batchOffers {
@@ -153,7 +163,7 @@ func (e *Engine) handle(c net.Conn) {
 		if req.RequestURI == batchOffers {
 			<-e.manifests
 		}
-		if decodeErr != nil || (m.Kind == "batch") != (req.RequestURI == batchOffers) {
+		if decodeErr != nil || (req.RequestURI == fastOffers) != (m.ResumeKey != "") || (m.Kind == "batch") != (req.RequestURI == batchOffers) {
 			return
 		}
 		m.auth = digest(conn.ConnectionState().PeerCertificates[0].Raw)
@@ -325,7 +335,7 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 		r = idleReader{body.payload, conn}
 		conn.SetDeadline(time.Now().Add(streamTimeout))
 	} else if body != nil {
-		if (path == offers || path == batchOffers) && body.Chunks {
+		if offerPath(path) && body.Chunks {
 			body.Reuse = e.cfg.ValidateReuse != nil
 		}
 		data, err := json.Marshal(body)
@@ -362,7 +372,7 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	if file != nil {
 		conn.SetReadDeadline(time.Now().Add(streamTimeout))
 	}
-	if path == offers || path == batchOffers {
+	if offerPath(path) {
 		conn.SetReadDeadline(time.Now().Add(time.Minute + ioTimeout))
 	}
 	br := bufio.NewReader(io.LimitReader(conn, 8192))
@@ -395,7 +405,10 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 			}
 			reusable = true
 		}
-		if path == offers || path == batchOffers {
+		if offerPath(path) {
+			if path == fastOffers && !reply.Chunks {
+				return ErrProtocol
+			}
 			if reply.Offset < 0 || reply.Offset > body.Total {
 				return ErrProtocol
 			}
@@ -413,6 +426,13 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 			return ErrProtocol
 		}
 		return errVerifying
+	case "invalid":
+		// v0.3.6 and earlier explicitly return invalid for an unknown path.
+		// Never replay an offer on timeout, disconnect or an ambiguous reply.
+		if path == fastOffers {
+			return errLegacyOffer
+		}
+		return ErrProtocol
 	case "failed":
 		return ErrFile
 	case "busy":

@@ -101,6 +101,7 @@ func validateBatch(list []entry, limit int64) (int64, error) {
 
 type source struct {
 	inline, inlineHash string
+	buffer             []byte // one immutable block, only for deferred-digest files
 	item               Item
 	info               os.FileInfo
 	file               *os.File      // borrowed for SendOpenFile

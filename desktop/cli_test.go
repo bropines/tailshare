@@ -16,7 +16,7 @@ import (
 
 func TestOneShotArguments(t *testing.T) {
 	for _, line := range []string{
-		"send --peer phone text -", "send --peer phone link https://example.org/", "send --peer phone --streams 32 --name input.bin file -",
+		"send --peer phone --prehash file path", "send --peer phone text -", "send --peer phone link https://example.org/", "send --peer phone --streams 32 --name input.bin file -",
 		"send --peer phone file a b dir", "receive --peer phone --accept --kind batch", "receive --peer phone --accept --kind text --stdout",
 		"probe --peer phone", "receive --peer phone --kind file --accept --max-bytes 0",
 	} {
@@ -26,7 +26,7 @@ func TestOneShotArguments(t *testing.T) {
 		}
 	}
 	for _, line := range []string{
-		"send text -", "send --peer phone text a b", "send --peer phone file - path", "send --peer phone --name ../file file -", "send --peer phone --name foo text x", "send --peer phone --streams 33 file a", "send --peer phone --streams 0 file a",
+		"send --peer phone --prehash text x", "send --peer phone --prehash file a b", "send text -", "send --peer phone text a b", "send --peer phone file - path", "send --peer phone --name ../file file -", "send --peer phone --name foo text x", "send --peer phone --streams 33 file a", "send --peer phone --streams 0 file a",
 		"receive --peer phone --kind text", "receive --accept --kind text", "receive --accept --peer phone", "receive --peer phone --accept --kind batch --stdout", "receive --peer phone --accept --kind text --max-bytes -1", "receive --peer phone --accept --kind text --timeout 0s",
 		"receive --peer phone --accept --kind text --output no", "receive --peer phone --accept --kind file --stdout --output no", "receive --peer phone --accept --kind image --output=", "probe --peer phone --accept", "probe --peer phone extra", "send --peer phone --lan= text hi",
 	} {
@@ -123,5 +123,16 @@ func TestStdioReportsFramingErrors(t *testing.T) {
 	}
 	if err := runUI(t.Context(), api, strings.NewReader(""), brokenWriter{}); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatal(err)
+	}
+}
+
+func TestHashingOnDiagnosticStream(t *testing.T) {
+	var out bytes.Buffer
+	report, stop := progressSink(&out)
+	report(tailshare.Event{Type: "hashing", Outgoing: true, Total: 101})
+	stop()
+	var got tailshare.Event
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.Type != "hashing" || got.Total != 101 || !got.Outgoing {
+		t.Fatal(out.String(), err)
 	}
 }

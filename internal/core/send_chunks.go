@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -169,7 +170,9 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 		start := time.Now()
 		var input io.Reader
 		sum := src.inlineHash
-		if src.inline != "" {
+		if src.buffer != nil {
+			input = bytes.NewReader(src.buffer)
+		} else if src.inline != "" {
 			if b.offset != 0 || b.n != int64(len(src.inline)) {
 				return ErrFile
 			}
@@ -254,6 +257,14 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 			e.stopUpload(parent, peer, m.ID)
 		}
 	}()
+	var deferred *fileDigest
+	if m.ResumeKey != "" {
+		var err error
+		deferred, err = e.startDigest(ctx, sources[0], m.Offset)
+		if err != nil {
+			return err
+		}
+	}
 	ev := (&offer{peer: peer, meta: m, localID: m.ID}).event("progress")
 	ev.Outgoing = true
 	ev.Tag, _ = parent.Value(tagKey{}).(string)
@@ -285,11 +296,30 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 			}
 			b := block{i, off, min(chunkSize, list[i].Total-off)}
 			off += b.n
+			src := sources[b.index]
+			var release func()
+			var preparation time.Duration
+			if deferred != nil {
+				start := time.Now()
+				var err error
+				src, release, err = deferred.read(ctx, e, b)
+				if err != nil {
+					flow.complete(epoch, 0, blockTiming{}, false)
+					result = err
+					cancel()
+					break
+				}
+				preparation = time.Since(start)
+			}
 			active++
 			go func() {
-				timing, err := e.uploadBlock(ctx, peer, m.ID, b, sources[b.index], func() {
+				timing, err := e.uploadBlock(ctx, peer, m.ID, b, src, func() {
 					results <- response{epoch: epoch, failure: true}
 				})
+				if release != nil {
+					release()
+				}
+				timing.prepare += preparation
 				results <- response{epoch: epoch, n: b.n, timing: timing, err: err}
 			}()
 		}
@@ -342,7 +372,14 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 	if pool != nil {
 		pool.close()
 	}
-	return retry(ctx, func() error { return e.exchange(ctx, peer, "POST", finish+m.ID, nil, "delivered") })
+	path := finish + m.ID
+	if deferred != nil {
+		if !deferred.source.unchanged(deferred.source.file) {
+			return ErrFile
+		}
+		path += "/" + deferred.sum()
+	}
+	return retry(ctx, func() error { return e.exchange(ctx, peer, "POST", path, nil, "delivered") })
 }
 
 func (e *Engine) stopUpload(parent context.Context, peer, id string) {

@@ -298,6 +298,8 @@ func (c *console) onEvent(e tailshare.Event) {
 			fmt.Fprintf(c.out, "Received from %q: %q. Type copy %s to copy.\n", e.PeerID, e.Text+e.URL, e.ID)
 		}
 		c.notify("Transfer received. See the console for details.")
+	case "hashing":
+		fmt.Fprintf(c.out, "Calculating SHA-256 for %q before sending to %q.\n", e.Name, e.PeerID)
 	case "progress":
 		if time.Since(c.lastProgress[e.ID]) < time.Second && e.Done < e.Total {
 			return

@@ -57,9 +57,12 @@ func fileResult(t *testing.T, b node) Event {
 }
 
 func TestFileAndResume(t *testing.T) {
-	for _, test := range []string{"empty", "image", "large", "resume", "corrupt", "reject"} {
+	for _, test := range []string{"empty", "image", "large", "resume", "corrupt", "reject", "legacy-resume", "legacy-corrupt"} {
 		t.Run(test, func(t *testing.T) {
 			a, b := pair(t, 0, -1)
+			legacy := strings.HasPrefix(test, "legacy-")
+			a.cfg.DisableFastFiles = legacy
+			test = strings.TrimPrefix(test, "legacy-")
 			content := bytes.Repeat([]byte("abc"), 512<<10)
 			if test == "empty" {
 				content = nil
@@ -76,9 +79,22 @@ func TestFileAndResume(t *testing.T) {
 				media = "image/png"
 				kind = "image"
 			}
+			done := make(chan error, 1)
+			go func() { done <- a.SendFile(context.Background(), "peer", file, name, media) }()
+			ev := b.next(t, "offer")
+			if ev.Kind != kind || ev.Name != name || ev.Path != "" || ev.Total != int64(len(content)) {
+				t.Fatal(ev)
+			}
 			var partial string
 			if test == "resume" || test == "corrupt" {
-				partial = b.partPath(&offer{peer: "peer", meta: message{SHA256: digest(content)}})
+				b.mu.Lock()
+				for _, o := range b.pending {
+					if legacy && o.meta.SHA256 != digest(content) || !legacy && o.meta.ResumeKey == "" {
+						t.Error("wrong offer mode")
+					}
+					partial = b.partPath(o)
+				}
+				b.mu.Unlock()
 				prefix := bytes.Clone(content[:1000000])
 				if test == "corrupt" {
 					prefix[0] ^= 1
@@ -86,12 +102,6 @@ func TestFileAndResume(t *testing.T) {
 				if err := os.WriteFile(partial, prefix, 0600); err != nil {
 					t.Fatal(err)
 				}
-			}
-			done := make(chan error, 1)
-			go func() { done <- a.SendFile(context.Background(), "peer", file, name, media) }()
-			ev := b.next(t, "offer")
-			if ev.Kind != kind || ev.Name != name || ev.Path != "" || ev.Total != int64(len(content)) {
-				t.Fatal(ev)
 			}
 			if test == "reject" {
 				if err := b.Reject(ev.ID); err != nil {
@@ -124,6 +134,9 @@ func TestFileAndResume(t *testing.T) {
 				t.Fatalf("%v %v", err, got)
 			}
 			if test == "resume" {
+				if legacy {
+					a.next(t, "hashing")
+				}
 				progress := a.next(t, "progress")
 				if !progress.Outgoing || progress.Done <= 1000000 {
 					t.Fatal("did not resume")

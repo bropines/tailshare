@@ -143,7 +143,7 @@ func TestCheckpointBeforePartCleanup(t *testing.T) {
 			}
 			b.mu.Unlock()
 			if commit {
-				if state, _ := b.requestCommit("peer", o.meta.ID, false); state != "verifying" {
+				if state, _ := b.requestCommit("peer", o.meta.ID, false, ""); state != "verifying" {
 					t.Fatal(state)
 				}
 			} else if err := b.Cancel(o.localID); err != nil {

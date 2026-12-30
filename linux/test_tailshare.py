@@ -29,6 +29,15 @@ def spin(seconds=.1):
 
 
 class AppTest(unittest.TestCase):
+    def test_preparing_hash(self):
+        self.w.event(dict(type="hashing", outgoing=True, id="out", name="file", total=1024, done=0))
+        row = self.w.outgoing["out"]
+        self.assertIn("SHA-256", row.detail.get_label())
+        self.assertFalse(row.transferring)
+        self.w.event(dict(type="progress", outgoing=True, id="out", name="file", total=1024, done=512))
+        self.assertTrue(row.transferring)
+        self.assertNotIn("SHA-256", row.detail.get_label())
+
     @classmethod
     def setUpClass(cls):
         Adw.init()

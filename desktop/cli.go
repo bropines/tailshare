@@ -56,6 +56,7 @@ const programHelp = `Usage:
 Send, receive and probe require an existing verified pin. Flags precede the kind.
   --lan PRIVATE_IP     select an explicit LAN profile instead of Tailscale
   --timeout 30m        network transfer and offer deadline (Go duration)
+  --prehash            compute SHA-256 before offering one file (send only)
   --progress           stream file progress as JSON lines on stderr (send/receive)
   --streams N          maximum parallel file streams, 1..32
   --name NAME          display name for file - or stream - (stdin.bin by default)
@@ -73,7 +74,7 @@ type cliOptions struct {
 	command, id, ip, kind, name, output string
 	values                              []string
 	streams                             int
-	accept, raw, progress               bool
+	accept, raw, progress, prehash      bool
 	maxBytes, streamSize                int64
 	timeout                             time.Duration
 }
@@ -97,6 +98,7 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 		fs.Int64Var(&o.maxBytes, "max-bytes", 1<<40, "")
 	}
 	if command == "send" {
+		fs.BoolVar(&o.prehash, "prehash", false, "")
 		fs.Int64Var(&o.streamSize, "size", 0, "")
 		fs.StringVar(&o.name, "name", "", "")
 	}
@@ -115,6 +117,9 @@ func parseCLI(command string, args []string) (cliOptions, error) {
 		}
 		o.kind = fs.Arg(0)
 		o.values = fs.Args()[1:]
+		if explicit["prehash"] && (o.kind != "file" || len(o.values) != 1) {
+			return o, errUsage
+		}
 		if explicit["size"] && o.kind != "stream" {
 			return o, errUsage
 		}
@@ -260,7 +265,7 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 	if o.streams == 0 {
 		o.streams = prefs.Streams
 	}
-	cfg := tailshare.Config{Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: o.streams, MarkFile: markDownload,
+	cfg := tailshare.Config{DisableFastFiles: o.prehash, Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: o.streams, MarkFile: markDownload,
 		Event: func(tailshare.Event) {},
 		Pin: func(id string) string {
 			if id != o.id {

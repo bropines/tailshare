@@ -203,6 +203,7 @@ struct Transfer: Identifiable {
     var value: String?
     var route: String?
     var done, speed, eta, count: Int64?
+    var hashing = false
     var accepted = false
 
     init?(_ event: Message) {
@@ -214,6 +215,7 @@ struct Transfer: Identifiable {
         self.total = max(0, event.total ?? 0)
         self.count = event.count
         self.done = event.type == "progress" ? event.done.map { min(max(0, $0), max(0, event.total ?? 0)) } : nil
+        self.hashing = event.type == "hashing"
         self.route = event.route
         self.speed = event.speed
         self.eta = event.eta
@@ -236,6 +238,7 @@ struct Transfer: Identifiable {
         } else {
             parts.append(totalLabel)
         }
+        if hashing { parts.append(L("Preparing SHA-256 and waiting for approval", "Подготовка SHA-256 и ожидание подтверждения")) }
         if let route { parts.append(route) }
         if !verifying, let speed, speed > 0 {
             parts.append(byteLabel(speed) + L("/s", "/с"))
@@ -298,7 +301,7 @@ struct Inbox {
                 let item = outgoing.remove(at: index)
                 results.insert(SendResult(item, message: event.message), at: 0)
                 if results.count > 16 { results.removeLast() }
-            } else if event.type == "started" || event.type == "progress" {
+            } else if event.type == "started" || event.type == "hashing" || event.type == "progress" {
                 var transfer = event
                 let index = outgoing.firstIndex { $0.id == id }
                 let previous = index.map { outgoing[$0] }

@@ -399,7 +399,7 @@ impl App {
                 self.error = false;
                 self.status = Status::event(&v)
             }
-            "offer" | "started" | "progress" => {
+            "offer" | "started" | "hashing" | "progress" => {
                 if s(&v, "type") == "offer" {
                     if let Some(t) = &self.tray {
                         t.notify(
@@ -1001,7 +1001,9 @@ impl App {
                         let speed = v["speed"].as_u64().unwrap_or_default();
                         let ratio=(done as f64 / n.max(1) as f64).clamp(0.,1.) as f32;
                         ui.horizontal(|ui| {
-                            if ty=="started" {
+                            if ty=="hashing" {
+                                ui.label(tr("Подготовка SHA-256 и ожидание подтверждения","Preparing SHA-256 and waiting for approval"));
+                            } else if ty=="started" {
                                 ui.label(tr("Ожидаем подтверждения","Waiting for approval"));
                             } else {
                                 if !s(&v,"route").is_empty(){ui.label(s(&v,"route"));}
@@ -1014,7 +1016,7 @@ impl App {
                                 }
                             });
                         });
-                        if ty!="started" {
+                        if ty!="started" && ty!="hashing" {
                             ui.visuals_mut().extreme_bg_color=c.card.lerp_to_gamma(c.text,0.16);
                             ui.add(ProgressBar::new(ratio).desired_height(5.).fill(c.accent));
                         }
