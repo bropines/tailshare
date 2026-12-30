@@ -100,13 +100,13 @@ func validateBatch(list []entry, limit int64) (int64, error) {
 }
 
 type source struct {
-	probe, sparse      bool
-	inline, inlineHash string
-	buffer             []byte // one immutable block, only for deferred-digest files
-	item               Item
-	info               os.FileInfo
-	file               *os.File      // borrowed for SendOpenFile
-	hashes             []blockDigest // immutable after the offer, single files only
+	probe, sparse, codec bool
+	inline, inlineHash   string
+	buffer               []byte // one immutable block, only for deferred-digest files
+	item                 Item
+	info                 os.FileInfo
+	file                 *os.File      // borrowed for SendOpenFile
+	hashes               []blockDigest // immutable after the offer, single files only
 }
 
 func (s source) open() (*os.File, func(), error) {

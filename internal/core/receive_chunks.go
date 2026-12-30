@@ -24,19 +24,19 @@ type target struct {
 	status     []byte // 0 missing, 1 writing, 2 verified
 }
 type reception struct {
-	sparse    bool
-	pieces    *pieceMap
-	available []byte
-	updated   int
-	final     string
-	reuse     bool
-	ctx       context.Context
-	ready     chan struct{}
-	initErr   error
-	base      int64
-	part      string
-	batch     bool
-	targets   []target
+	sparse, codec bool
+	pieces        *pieceMap
+	available     []byte
+	updated       int
+	final         string
+	reuse         bool
+	ctx           context.Context
+	ready         chan struct{}
+	initErr       error
+	base          int64
+	part          string
+	batch         bool
+	targets       []target
 	// The following state and all status bytes are guarded by Engine.mu.
 	prefix         int64
 	active         int
@@ -55,7 +55,7 @@ func (s *reception) wake() {
 }
 func (e *Engine) startReception(o *offer) {
 	ctx, cancel := context.WithCancel(e.ctx)
-	s := &reception{reuse: o.meta.Reuse, ctx: ctx, ready: make(chan struct{}), batch: o.meta.Kind == "batch", signal: make(chan struct{}, 1), ev: o.event("progress")}
+	s := &reception{codec: o.meta.codec, reuse: o.meta.Reuse, ctx: ctx, ready: make(chan struct{}), batch: o.meta.Kind == "batch", signal: make(chan struct{}, 1), ev: o.event("progress")}
 	o.session = s
 	o.abort = cancel
 	go e.runReception(o, s, checkpoint)
@@ -395,6 +395,14 @@ func (i idleReader) Read(b []byte) (int, error) {
 
 func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Conn, bound **reception) string {
 	args := strings.Split(path, "/")
+	var coding string
+	if len(args) == 5 {
+		coding = args[4]
+		if coding != "zero" && coding != "deflate" {
+			return "invalid"
+		}
+		args = args[:4]
+	}
 	if len(args) != 4 || len(args[3]) != 64 {
 		return "invalid"
 	}
@@ -415,9 +423,14 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	*bound = s
 	t := s.targets[idx]
 	k := (off - s.base) / chunkSize
-	probe := n == 0 && s.pieces != nil
-	if probe {
+	probe := coding == "" && n == 0 && s.pieces != nil
+	wireSize := n
+	if probe || coding != "" {
 		n = min(chunkSize, t.total-off)
+	}
+	if coding != "" && (!s.codec || !validEncoding(coding, wireSize, n)) {
+		e.mu.Unlock()
+		return "invalid"
 	}
 	if k >= int64(len(t.status)) || n <= 0 || n != min(chunkSize, t.total-off) {
 		e.mu.Unlock()
@@ -454,6 +467,20 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	if err == nil {
 		if probe {
 			written, err = io.CopyN(dst, r, n)
+		} else if coding == "zero" {
+			// Different workers own disjoint ranges. Never truncate another
+			// worker's later write or skip stale bytes in a resumed file.
+			if f != nil {
+				if st, statErr := f.Stat(); statErr == nil && st.Size() <= off {
+					_, err = f.WriteAt([]byte{0}, off+n-1)
+					dst = h
+				}
+			}
+			if err == nil {
+				written, err = copyBlock(dst, zeroReader{}, n)
+			}
+		} else if coding == "deflate" {
+			written, err = inflateChunk(dst, idleReader{r, c}, wireSize, n)
 		} else {
 			written, err = copyBlock(dst, idleReader{r, c}, n)
 		}

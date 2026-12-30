@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"math/rand"
 	"net"
 	"os"
 	"path/filepath"
@@ -45,7 +46,12 @@ func TestChunkConnections(t *testing.T) {
 				a.cfg.ValidateReuse = nil
 			}
 			file := filepath.Join(t.TempDir(), "blob")
-			if err := os.WriteFile(file, []byte("hello"), 0600); err != nil {
+			first := []byte("hello")
+			if mode == "lost-ack" {
+				first = make([]byte, chunkSize)
+				rand.New(rand.NewSource(42)).Read(first) // Trigger the wire byte threshold.
+			}
+			if err := os.WriteFile(file, first, 0600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Truncate(file, 3*chunkSize+1); err != nil {

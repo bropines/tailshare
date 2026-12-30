@@ -242,3 +242,11 @@ have separate identities. Auto can switch paths within one profile.
 - A map contains local display metadata. The receiver checks the bitmap against
   disk and peer hashes again on retry. Crash recovery may repeat blocks since
   the last checkpoint. Idle records expire on inbox initialization after seven days.
+
+## Optional APIs on the development branch
+
+Hosts may set Config.LowPower for a two-stream limit per class and Config.Compression to negotiate [block compression](docs/codec.md). Both default to false. LowPower wins when both are set. Configure before New. Normal mTLS, pinning and final hash checks remain mandatory. Event.PayloadBytes, ReusedBytes, Window and Retries describe outgoing chunk progress and do not include protocol overhead. SendSnapshot takes an extra stable, private version string for repeat sends from recreated descriptors. Use a version bound to immutable content. It derives a resume hint only. The actual digest is verified independently.
+
+[Drive](docs/drive.md) uses NewDrive(ctx, file, mapOfPeerIDsToPins) with an open descriptor. Set Config.Drive only on the explicit publisher. Give the reader the trusted ID via a private channel. Call engine.OpenDrive(ctx, id, peerIDs...) and use ReadAtContext, WriteRange or Fetch. CachedReader retains up to two verified extents in RAM. The caller supplies and protects output storage and discards failed staging writes. Stop the serving Engine to revoke future requests.
+
+Android hosts can keep importing the root BSD SDK with no new dependencies. Do not copy the AGPL desktop QUIC module into Android by default. Keep handle ownership through completion, honor cancellation, configure eco at engine creation, and prompt for any new sharing mode. No mobile radio, clipboard, directory or foreground service is accessed by the SDK itself.

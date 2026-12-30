@@ -74,6 +74,9 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.MaxStreams < 1 || cfg.MaxStreams > StreamLimit {
 		return nil, errors.New("MaxStreams must be between 1 and 32")
 	}
+	if cfg.LowPower {
+		cfg.MaxStreams = min(cfg.MaxStreams, 2)
+	}
 	if cfg.OfferTTL == 0 {
 		cfg.OfferTTL = time.Minute
 	}

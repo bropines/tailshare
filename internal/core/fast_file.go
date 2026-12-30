@@ -40,6 +40,9 @@ func (d *fileDigest) read(ctx context.Context, e *Engine, b block) (source, func
 	}
 	// Bound live payloads across all jobs, even when many peers are slow.
 	limit := min(StreamLimit, e.cfg.MaxStreams+2)
+	if e.cfg.LowPower {
+		limit = min(limit, 2)
+	}
 	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
 		limit = min(limit, 4)
 	}

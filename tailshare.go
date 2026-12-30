@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"github.com/bropines/tailshare/internal/core"
+	"os"
 )
 
 const (
@@ -72,4 +73,14 @@ func DiscardPartial(receiveDir, key string) error { return core.DiscardPartial(r
 // Cancel the parent for a pause. Delivery of discard is best effort.
 func WithDiscardOnCancel(parent context.Context) (context.Context, context.CancelFunc) {
 	return core.WithDiscardOnCancel(parent)
+}
+
+// Drive publishes a read-only snapshot to selected pinned peers.
+type Drive = core.Drive
+type RemoteDrive = core.RemoteDrive
+type DriveReader = core.DriveReader
+
+// NewDrive indexes the caller's open file. Keep the handle open while serving.
+func NewDrive(ctx context.Context, f *os.File, allowed map[string]string) (*Drive, error) {
+	return core.NewDrive(ctx, f, allowed)
 }

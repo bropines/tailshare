@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"math/rand"
 	"net"
 	"os"
 	"path/filepath"
@@ -40,6 +41,7 @@ func TestPartialV2Resume(t *testing.T) {
 				}
 			})
 			data := make([]byte, 3*chunkSize)
+			rand.New(rand.NewSource(42)).Read(data) // Measure raw bytes without codec savings.
 			data[0] = 1
 			data[chunkSize] = 2
 			data[chunkSize*2] = 3
@@ -228,5 +230,38 @@ func TestPartialV2JournalAdmission(t *testing.T) {
 	if e.reserve(next, 1025) {
 		e.release(next)
 		t.Fatal("over quota")
+	}
+}
+
+func TestSnapshotStableHint(t *testing.T) {
+	a, b := pair(t, 0, -1)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var previous string
+	for i, version := range []string{"same", "same", "updated"} {
+		f := driveFixture(t, []byte("selected data"))
+		stamp := time.Unix(1600000000+int64(i), 0)
+		if err := os.Chtimes(f.Name(), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan error, 1)
+		go func() { result <- a.SendSnapshot(ctx, "peer", f, "file", "", version) }()
+		ev := b.next(t, "offer")
+		b.mu.Lock()
+		var hint string
+		for _, o := range b.pending {
+			hint = o.meta.ResumeKey
+		}
+		b.mu.Unlock()
+		if len(hint) != 64 || i == 1 && hint != previous || i == 2 && hint == previous {
+			t.Fatal("resume hint", i, hint)
+		}
+		previous = hint
+		if err := b.Reject(ev.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-result; err != ErrRejected {
+			t.Fatal(err)
+		}
 	}
 }

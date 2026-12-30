@@ -1,0 +1,121 @@
+package core
+
+import (
+	"bufio"
+	"bytes"
+	"compress/flate"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"sync"
+)
+
+type zeroReader struct{}
+
+func (zeroReader) Read(b []byte) (int, error) { clear(b); return len(b), nil }
+
+func zeroDigest(n int64) string {
+	h := sha256.New()
+	_, _ = io.CopyN(h, zeroReader{}, n)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+var fullZeroDigest = sync.OnceValue(func() string { return zeroDigest(chunkSize) })
+
+// Bound simultaneous compressor workspaces and retained encoded bodies.
+// Saturation simply sends the original bytes.
+var encoders = make(chan struct{}, 2)
+
+const sampleSize = 4096
+
+func validEncoding(coding string, wire, n int64) bool {
+	if n <= 0 || n > chunkSize {
+		return false
+	}
+	switch coding {
+	case "zero":
+		return wire == 0
+	case "deflate":
+		return wire > 0 && wire < n
+	}
+	return false
+}
+
+// A random sample has about 120 repeated adjacent byte pairs in 4096
+// bytes. Skip expensive trial compression for high-entropy input.
+func repetitive(sample []byte) bool {
+	var seen [1024]uint64
+	repeats := 0
+	for i := 1; i < len(sample); i++ {
+		pair := uint16(sample[i-1])<<8 | uint16(sample[i])
+		bit := uint64(1) << (pair & 63)
+		if seen[pair>>6]&bit != 0 {
+			repeats++
+		}
+		seen[pair>>6] |= bit
+	}
+	return repeats > len(sample)/8
+}
+
+func encodeChunk(input io.ReadSeeker, n int64, sum string) (string, []byte, func(), error) {
+	if n == chunkSize && sum == fullZeroDigest() {
+		return "zero", nil, nil, nil
+	}
+	var sample [sampleSize]byte
+	part := sample[:min(n, sampleSize)]
+	if _, err := io.ReadFull(input, part); err != nil {
+		return "", nil, nil, err
+	}
+	if _, err := input.Seek(0, io.SeekStart); err != nil {
+		return "", nil, nil, err
+	}
+	if n < chunkSize && bytes.Count(part, []byte{0}) == len(part) && sum == zeroDigest(n) {
+		return "zero", nil, nil, nil
+	}
+	if n < sampleSize || !repetitive(part) {
+		return "", nil, nil, nil
+	}
+	select {
+	case encoders <- struct{}{}:
+	default:
+		return "", nil, nil, nil
+	}
+	var out bytes.Buffer
+	release := func() { clear(out.Bytes()); <-encoders }
+	w, _ := flate.NewWriter(&out, flate.BestSpeed)
+	_, err := io.CopyN(w, input, n)
+	if closeErr := w.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		release()
+		return "", nil, nil, err
+	}
+	if int64(out.Len()) > n-n/8 {
+		release()
+		_, err = input.Seek(0, io.SeekStart)
+		return "", nil, nil, err
+	}
+	return "deflate", out.Bytes(), release, nil
+}
+
+// flate requires a ByteReader to avoid consuming trailing data. Both
+// buffered and unread wire bytes must be exhausted at the first stream EOF.
+func inflateChunk(dst io.Writer, src io.Reader, wire, n int64) (int64, error) {
+	if !validEncoding("deflate", wire, n) {
+		return 0, ErrProtocol
+	}
+	limited := &io.LimitedReader{R: src, N: wire}
+	br := bufio.NewReader(limited)
+	z := flate.NewReader(br)
+	defer z.Close()
+	written, err := copyBlock(dst, z, n)
+	if err != nil {
+		return written, err
+	}
+	var extra [1]byte
+	if count, err := z.Read(extra[:]); count != 0 || err != io.EOF || br.Buffered() != 0 || limited.N != 0 {
+		return written, ErrProtocol
+	}
+	return written, nil
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math/rand"
 
 	"net"
 	"os"
@@ -171,7 +172,8 @@ func TestLinkInterleavedWithFileProgress(t *testing.T) {
 
 func TestP4InterruptAndPriority(t *testing.T) {
 	a, b := pair(t, 0, -1)
-	data := bytes.Repeat([]byte("abcd"), 3<<20)
+	data := make([]byte, 3*chunkSize)
+	rand.New(rand.NewSource(42)).Read(data) // Ensure the connection reaches the fault threshold.
 	dir := t.TempDir()
 	big := filepath.Join(dir, "large")
 	if err := os.WriteFile(big, data, 0600); err != nil {

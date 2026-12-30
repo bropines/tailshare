@@ -374,16 +374,26 @@ func (e *Engine) SendFile(ctx context.Context, peer, path, name, media string) e
 // SendOpenFile sends from a descriptor already verified by the host. It reads
 // from offset zero and changes the seek position. The caller retains ownership.
 func (e *Engine) SendOpenFile(ctx context.Context, peer string, f *os.File, name, media string) error {
-	return e.sendOpenFile(ctx, peer, f, name, media, e.cfg.DisableFastFiles)
+	return e.sendOpenFile(ctx, peer, f, name, media, e.cfg.DisableFastFiles, "")
 }
 
 // SendOpenFilePrehashed computes SHA-256 before the offer for this call only.
 // As with SendOpenFile, the caller retains ownership of f.
 func (e *Engine) SendOpenFilePrehashed(ctx context.Context, peer string, f *os.File, name, media string) error {
-	return e.sendOpenFile(ctx, peer, f, name, media, true)
+	return e.sendOpenFile(ctx, peer, f, name, media, true, "")
 }
 
-func (e *Engine) sendOpenFile(ctx context.Context, peer string, f *os.File, name, media string, legacy bool) error {
+// SendSnapshot uses a stable local version ID when a private staging file
+// is recreated for each attempt. Only the derived hint crosses the wire.
+// The authenticated transfer still computes and checks the actual SHA-256.
+func (e *Engine) SendSnapshot(ctx context.Context, peer string, f *os.File, name, media, version string) error {
+	if version == "" || len(version) > 256 {
+		return ErrFile
+	}
+	return e.sendOpenFile(ctx, peer, f, name, media, e.cfg.DisableFastFiles, version)
+}
+
+func (e *Engine) sendOpenFile(ctx context.Context, peer string, f *os.File, name, media string, legacy bool, hint string) error {
 	ctx = e.bind(ctx, peer)
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > e.cfg.MaxFileSize {
@@ -416,6 +426,9 @@ func (e *Engine) sendOpenFile(ctx context.Context, peer string, f *os.File, name
 	// A resume hint never authorizes publication. The receiver checks the whole
 	// file against the final digest even when reusing an existing prefix.
 	m.ResumeKey = digest([]byte(fmt.Sprintf("%s\x00%d\x00%d", name, m.Total, info.ModTime().UnixNano())))
+	if hint != "" {
+		m.ResumeKey = digest([]byte(fmt.Sprintf("snapshot/%q/%d/%q", name, m.Total, hint)))
+	}
 	if !validFile(m, e.cfg.MaxFileSize) {
 		return ErrFile
 	}

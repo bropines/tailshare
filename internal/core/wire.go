@@ -19,14 +19,14 @@ import (
 )
 
 type message struct {
-	Reuse      bool `json:"reuse,omitempty"`
-	Streams    int  `json:"streams,omitempty"`
-	auth       string
-	sparse     bool
-	candidates []byte
-	Chunks     bool     `json:"chunks,omitempty"`
-	Entries    manifest `json:"entries,omitempty"`
-	payload    io.Reader
+	Reuse         bool `json:"reuse,omitempty"`
+	Streams       int  `json:"streams,omitempty"`
+	auth          string
+	sparse, codec bool
+	candidates    []byte
+	Chunks        bool     `json:"chunks,omitempty"`
+	Entries       manifest `json:"entries,omitempty"`
+	payload       io.Reader
 	// Local chunk attempt only. A forced dial can still return to the pool.
 	fresh, reused bool
 
@@ -144,6 +144,9 @@ func (e *Engine) handle(c net.Conn) {
 	var negotiated, reuse bool
 	var streams int
 	switch {
+	case e.cfg.Drive != nil && req.Method == "GET" && strings.HasPrefix(req.RequestURI, drivePath) && req.ContentLength == 0:
+		e.serveDrive(conn, peer, digest(conn.ConnectionState().PeerCertificates[0].Raw), strings.TrimPrefix(req.RequestURI, drivePath))
+		return
 	case req.Method == "GET" && strings.HasPrefix(req.RequestURI, sessionStatus) && req.ContentLength == 0:
 		e.mu.Lock()
 		state = "expired"
@@ -179,6 +182,7 @@ func (e *Engine) handle(c net.Conn) {
 		if decodeErr != nil || (req.RequestURI == fastOffers) != (m.ResumeKey != "") || (m.Kind == "batch") != (req.RequestURI == batchOffers) {
 			return
 		}
+		m.codec = e.cfg.Compression && !e.cfg.LowPower && m.Chunks && req.Header.Get("TailShare-Codec") == "1"
 		m.sparse = m.Chunks && req.Header.Get("TailShare-Partial") == "2"
 		m.auth = digest(conn.ConnectionState().PeerCertificates[0].Raw)
 		o, err := e.proposeMessage(peer, m)
@@ -201,11 +205,14 @@ func (e *Engine) handle(c net.Conn) {
 								state = "busy"
 							} else {
 								negotiated = true
+								if o.meta.codec {
+									extra = "TailShare-Codec: 1\r\n"
+								}
 								reuse = m.Reuse
 								streams = e.cfg.MaxStreams
 								offset = o.session.base
 								if o.session.pieces != nil {
-									extra = "TailShare-Partial: 2\r\n"
+									extra += "TailShare-Partial: 2\r\n"
 									if len(o.session.available) > 0 {
 										extra += "TailShare-Blocks: " + base64.StdEncoding.EncodeToString(o.session.available) + "\r\n"
 									}
@@ -384,6 +391,9 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	}
 	if offerPath(path) && body != nil && body.Chunks {
 		req.Header.Set("TailShare-Partial", "2")
+		if e.cfg.Compression && !e.cfg.LowPower && e.cfg.BytesPerSecond == 0 {
+			req.Header.Set("TailShare-Codec", "1")
+		}
 	}
 	if body != nil && body.payload != nil && body.Total == 0 && strings.HasPrefix(path, chunks) {
 		req.Body = http.NoBody
@@ -444,6 +454,7 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 			if reply.Offset < 0 || reply.Offset > body.Total {
 				return ErrProtocol
 			}
+			body.codec = reply.Chunks && req.Header.Get("TailShare-Codec") == "1" && resp.Header.Get("TailShare-Codec") == "1"
 			if reply.Chunks && resp.Header.Get("TailShare-Partial") == "2" {
 				if !body.Chunks || reply.Offset != 0 {
 					return ErrProtocol

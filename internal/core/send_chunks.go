@@ -148,7 +148,12 @@ func (r *blockReader) Read(b []byte) (int, error) {
 
 // blockTiming measures only the last attempt. Time waiting for a slot and
 // retry backoff never enter a controller sample.
-type blockTiming struct{ prepare, local, exchange time.Duration }
+type blockTiming struct {
+	prepare, local, exchange time.Duration
+	payload                  int64
+	reused                   bool
+	retries                  int
+}
 
 func (c *streamController) observe(epoch int, n int64, t blockTiming) {
 	remote := t.exchange - t.local
@@ -169,7 +174,7 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 		}
 		defer release()
 		start := time.Now()
-		var input io.Reader
+		var input io.ReadSeeker
 		sum := src.inlineHash
 		if src.buffer != nil {
 			input = bytes.NewReader(src.buffer)
@@ -209,20 +214,38 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 			input = io.NewSectionReader(f, b.offset, b.n)
 		}
 		route := fmt.Sprintf("%s%s/%d/%d/%s", chunks, id, b.index, b.offset, sum)
-		timing = blockTiming{prepare: time.Since(start)}
+		timing = blockTiming{prepare: time.Since(start), retries: timing.retries}
 		reader := &blockReader{input: input, left: b.n}
 		p := paced{ctx, e, reader, &timing.local}
 		start = time.Now()
 		if src.probe {
 			req.Total, req.payload = 0, strings.NewReader("")
+			timing.payload = req.Total
 			err = e.exchange(ctx, peer, "PUT", route, req, "stored")
 			if err != errMissingPiece {
+				timing.reused = err == nil
 				timing.exchange = time.Since(start)
 				return err
 			}
 			req.reused = false
 		}
 		req.Total, req.payload = b.n, p
+		if src.codec {
+			before := time.Now()
+			coding, payload, release, err := encodeChunk(input, b.n, sum)
+			timing.local += time.Since(before)
+			if release != nil {
+				defer release()
+			}
+			if err != nil {
+				return ErrFile
+			}
+			if coding != "" {
+				route += "/" + coding
+				req.Total, req.payload = int64(len(payload)), bytes.NewReader(payload)
+			}
+		}
+		timing.payload = req.Total
 		err = e.exchange(ctx, peer, "PUT", route, req, "stored")
 		timing.exchange = time.Since(start)
 		if reader.failed {
@@ -237,6 +260,7 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 		// An idle socket can expire between checkout and the PUT. Repeat
 		// this idempotent block once with a new reader and a fresh dial.
 		if req.reused && staleSocket(err) && ctx.Err() == nil && e.ctx.Err() == nil {
+			timing.retries++
 			err = attempt(&message{fresh: true})
 		}
 		switch err {
@@ -250,6 +274,7 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 				return status
 			}
 		}
+		timing.retries++
 		failedBefore = true
 		if failed != nil && ctx.Err() == nil && e.ctx.Err() == nil {
 			failed()
@@ -338,6 +363,7 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 				}
 				preparation = time.Since(start)
 			}
+			src.codec = m.codec
 			src.sparse = m.sparse
 			src.probe = candidates.has(ordinal)
 			ordinal++
@@ -387,6 +413,12 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 		}
 		pool.trim(lanes)
 		ev.Done += r.n
+		ev.PayloadBytes += r.timing.payload
+		ev.Window = lanes
+		ev.Retries += r.timing.retries
+		if r.timing.reused {
+			ev.ReusedBytes += r.n
+		}
 		if sample.update(&ev) {
 			e.mu.Lock()
 			if e.ctx.Err() == nil {
