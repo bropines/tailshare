@@ -19,6 +19,10 @@ class Client:
         self.post("connect", ip=ip)
         info = self.event("ready")
         assert info["quota"] == 8 << 30 and info["rate"] == 0
+        assert not info["quicAvailable"]
+        tools = {item["id"] for item in info["tools"]}
+        assert {"guest", "relay-keygen", "relay-send", "relay-receive"} <= tools
+        assert not {"sync-exchange", "rules-run", "outbox-run"} & tools
         self.id = info["self"]
         self.fp = info["fp"]
         self.code = base / f"{n}.png"
@@ -63,6 +67,8 @@ class Client:
         other.post("accept" if accept else "reject", id=offer["id"])
         result = other.event("received" if accept else "cancelled")
         assert result["id"] == offer["id"]
+        if result["kind"] in {"file", "batch", "image"}:
+            assert other.event("partials")["items"] == []
         finish = self.event("finished")
         assert finish["request"] == request
         assert finish["id"] == start["id"] and bool(finish["message"]) != accept
@@ -79,6 +85,15 @@ with tempfile.TemporaryDirectory() as root:
     d = Path(root)
     a, b = Client(d, 1), Client(d, 2)
     try:
+        keys = d / "keys"
+        keys.mkdir(mode=0o700)
+        a.post("tool", value="relay-keygen", options={"folder": str(keys)}, accepted=True)
+        assert a.event("tool")["action"] == "started"
+        key = a.event("tool")
+        assert key["action"] == "output" and key["value"].startswith("age1")
+        assert a.event("tool")["action"] == "done"
+        a.post("tool", value="rules-run", options={"id": "test"}, accepted=True)
+        assert a.event("tool")["action"] == "error"
         a.pair(b)
         invalid = str(uuid.uuid4())
         a.post("file", id=b.id, request=invalid, value="missing")
@@ -111,7 +126,7 @@ with tempfile.TemporaryDirectory() as root:
         prefs = a.event("ready")
         assert prefs["quota"] == 1 << 40 and prefs["rate"] == 1 << 20
         a.event("peers")
-        print("PASS: QR, pairing, refusal, text, URL, tree, no overwrite, deep link, PNG, batch, limits")
+        print("PASS: tool scope, relay key, partials, QR, pairing, refusal, text, URL, tree, no overwrite, deep link, PNG, batch, limits")
     finally:
         a.close()
         b.close()
