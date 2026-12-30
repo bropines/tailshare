@@ -38,6 +38,15 @@ func (n *node) Getattr(_ context.Context, _ fs.FileHandle, out *fuse.AttrOut) sy
 	return 0
 }
 
+// A signal in the reading process can trigger FUSE_INTERRUPT, even for
+// ordinary Go runtime preemption. Preserve EINTR so the caller can retry.
+func requestErrno(ctx context.Context) syscall.Errno {
+	if ctx.Err() == context.Canceled {
+		return syscall.EINTR
+	}
+	return syscall.EIO
+}
+
 // The bridge serves a fixed snapshot. Cache only successful directory listings.
 func (n *node) list(ctx context.Context) (map[string]entry, syscall.Errno) {
 	if !n.dir {
@@ -51,7 +60,7 @@ func (n *node) list(ctx context.Context) (map[string]entry, syscall.Errno) {
 	if n.children == nil {
 		rows, err := n.dav.list(ctx, n.path)
 		if err != nil {
-			return nil, syscall.EIO
+			return nil, requestErrno(ctx)
 		}
 		n.children = make(map[string]entry, len(rows))
 		for _, e := range rows {
@@ -104,7 +113,7 @@ func (n *node) Open(_ context.Context, flags uint32) (fs.FileHandle, uint32, sys
 func (n *node) Read(ctx context.Context, _ fs.FileHandle, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	count, err := n.dav.read(ctx, n.entry, dest, off)
 	if err != nil {
-		return nil, syscall.EIO
+		return nil, requestErrno(ctx)
 	}
 	return fuse.ReadResultData(dest[:count]), 0
 }

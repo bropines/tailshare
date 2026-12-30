@@ -180,3 +180,30 @@ func TestPrivateMountDir(t *testing.T) {
 		t.Fatal("accepted shared directory")
 	}
 }
+
+func TestInterruptedRequests(t *testing.T) {
+	b := testBridge(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	dir := &node{entry: entry{dir: true}, dav: b}
+	file := &node{entry: entry{path: "a", size: 1}, dav: b}
+	cancel := make(chan struct{})
+	close(cancel)
+	for _, tc := range []struct {
+		ctx  context.Context
+		want syscall.Errno
+	}{
+		{&fuse.Context{Cancel: cancel}, syscall.EINTR},
+		{t.Context(), syscall.EIO},
+	} {
+		if _, got := file.Read(tc.ctx, nil, make([]byte, 1), 0); got != tc.want {
+			t.Errorf("Read: got %v, want %v", got, tc.want)
+		}
+		if _, got := dir.Readdir(tc.ctx); got != tc.want {
+			t.Errorf("Readdir: got %v, want %v", got, tc.want)
+		}
+		if _, got := dir.Lookup(tc.ctx, "a", &fuse.EntryOut{}); got != tc.want {
+			t.Errorf("Lookup: got %v, want %v", got, tc.want)
+		}
+	}
+}
