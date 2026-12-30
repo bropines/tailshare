@@ -7,6 +7,7 @@ This describes the TailShare desktop clients. Embedding applications such as Tai
 | Identity and pairings | The active profile contains `identity.pem` and `pins.json`. Protect them. Removing a peer's trust does not remove copies it already received. |
 | Received files | The profile inbox holds accepted files. Partial transfers may leave resume state. Review the inbox and backups before deleting a profile. |
 | Clipboard, text and links | Desktop sharing is user initiated. Terminals, clipboard managers, notifications, browsers and target applications can retain content. |
+| [MCP diagnostics](docs/mcp-desktop.md) | Session-only access to activity counts. Local paths and a server pin are copied on request. The temporary client key is removed at normal shutdown. The MCP client may share results with its model provider. |
 | Web interface | A loopback server uses a temporary access link. The browser may retain the language preference. Stop the interface to end access. See [web controls](docs/web.md). |
 | Drive | A published tree includes hidden files and relative names. Web session holders can request text and image previews. Local cache blocks, pinned names, indexes and exported files are unencrypted. Clear pins from Drive or use the offline CLI. OS file providers can retain copies. |
 | Sync and delivery | History, outgoing snapshots and the outbox may contain plaintext files, locations and hashes. The optional standalone relay stores encrypted contents and observes size and access times. |

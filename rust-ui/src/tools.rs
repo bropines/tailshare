@@ -180,7 +180,7 @@ impl Tools {
 
     pub(super) fn blocks(&self, cmd: &str) -> bool {
         self.running
-            && cmd != "tool-cancel"
+            && !matches!(cmd, "tool-cancel" | "mcp-disable")
             && (self.exclusive()
                 || matches!(cmd, "connect" | "settings" | "pin" | "unpin" | "tool"))
     }

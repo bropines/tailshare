@@ -26,4 +26,4 @@ The separate Linux tools have independent Go modules. See [FUSE notices](fuse/NO
 
 ## Local IPC
 
-The optional [local adapter](transport/local) uses Microsoft go-winio v0.6.2 and golang.org/x/sys v0.32.0. Their [notices](transport/local/NOTICE) also apply to builds of the [C IPC client](bindings/c) and [MCP stdio adapter](cmd/tailshare-mcp) that link this adapter. Neither dependency is required to import the root SDK.
+Desktop builds use Microsoft go-winio v0.6.2 on Windows and select golang.org/x/sys v0.51.0 across the desktop module. Both are included in the notices archive. The standalone [local adapter](transport/local) uses Microsoft go-winio v0.6.2 and golang.org/x/sys v0.32.0. Their [notices](transport/local/NOTICE) also apply to builds of the [C IPC client](bindings/c) and [MCP stdio adapter](cmd/tailshare-mcp) that link this adapter. Neither dependency is required to import the root SDK.

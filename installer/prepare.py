@@ -2,9 +2,12 @@
 """Generate immutable version URLs and hash-pinned bootstraps after signing."""
 import argparse
 import hashlib
+import io
 from pathlib import Path
 import re
 from zipfile import ZipFile
+
+import legal
 
 FILES = {
     'SOURCE': 'TailShare-Source.tar.gz',
@@ -33,6 +36,12 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?', args.tag):
         parser.error('expected vX.Y.Z or vX.Y.Z-rc.N')
+    if not args.partial:
+        from check_version import check_tag
+        try:
+            check_tag(args.tag)
+        except ValueError as exc:
+            parser.error(str(exc))
     root = args.directory
     source = Path(__file__).resolve().parent
     if root.resolve() == source:
@@ -45,12 +54,15 @@ def main():
         if not p.is_file() or p.is_symlink() or not p.stat().st_size:
             parser.error(f'missing or invalid asset: {name}')
         hashes[name] = digest(p)
+    if FILES['NOTICES'] in hashes and hashes[FILES['NOTICES']] != legal.DIGEST:
+        parser.error('unexpected dependency notices archive')
     if not hashes:
         parser.error('no assets')
     payload = {}
     if FILES['PORTABLE'] in hashes:
         # The portable archive and Setup use the same verified executables.
         with ZipFile(root / FILES['PORTABLE']) as archive:
+            legal.verify(io.BytesIO(archive.read(legal.NAME)))
             for name in ('tailshare.exe', 'tailshare-ui.exe', 'TailShare-Legal.zip'):
                 payload[name] = hashlib.sha256(archive.read(name)).hexdigest()
         payload['TailShare.ico'] = digest(source / 'TailShare.ico')

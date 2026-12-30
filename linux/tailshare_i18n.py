@@ -84,6 +84,20 @@ def size_text(n):
 
 
 RU = {
+    "MCP stopped, but the temporary key may remain on disk.": "MCP остановлен, но временный ключ мог остаться на диске.",
+    "MCP diagnostics": "Диагностика MCP",
+    "Enable…": "Включить…",
+    "Enable": "Включить",
+    "Disable": "Отключить",
+    "Copy JSON": "Копировать JSON",
+    "Allow MCP diagnostics?": "Разрешить диагностику MCP?",
+    "MCP diagnostics failed. Try again.": "Ошибка диагностики MCP. Повторите попытку.",
+    "Share transfer and queue counts with a local AI client. Requires the separate tailshare-mcp program.":
+        "Только счётчики передач и очереди для локального клиента ИИ. Требуется отдельный tailshare-mcp.",
+    "On for this session. Install tailshare-mcp alongside TailShare or update the full path in the JSON. Keep the configuration private.":
+        "До конца сеанса. Установите tailshare-mcp отдельно рядом с TailShare или измените полный путь к программе в JSON. Не публикуйте конфигурацию.",
+    "For this session, a local AI client can read transfer and queue counts. File names, paths and contents stay private. Any app that can read the temporary key gains this access. Disabling MCP deletes the key.":
+        "До конца сеанса локальный клиент ИИ сможет читать число активных передач и запросов в очереди. Имена, пути и содержимое файлов недоступны. Любая программа, способная прочитать временный ключ, получит этот доступ. При отключении ключ будет удалён.",
     "One-time guest download QR code": "QR-код для разового скачивания",
     "Tools": "Инструменты",
     "Tool": "Инструмент",

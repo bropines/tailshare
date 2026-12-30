@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/bropines/tailshare v0.3.7
 	github.com/bropines/tailshare/relay v0.0.0
+	github.com/bropines/tailshare/transport/local v0.0.0
 	github.com/bropines/tailshare/transport/quic v0.0.0
 	github.com/lxn/win v0.0.0-20210218163916-a377121e959e
 	github.com/makiuchi-d/gozxing v0.1.1
@@ -20,6 +21,7 @@ require (
 	filippo.io/age v1.4.0 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
 	filippo.io/hpke v0.4.0 // indirect
+	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/akutz/memconn v0.1.0 // indirect
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/dblohm7/wingoes v0.0.0-20260526185140-fb298caac7ca // indirect
@@ -47,3 +49,5 @@ replace github.com/bropines/tailshare => ..
 replace github.com/bropines/tailshare/transport/quic => ../transport/quic
 
 replace github.com/bropines/tailshare/relay => ../relay
+
+replace github.com/bropines/tailshare/transport/local => ../transport/local

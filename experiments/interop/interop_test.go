@@ -64,6 +64,11 @@ func archive(t *testing.T, root, tag, sha string) string {
 
 func build(t *testing.T, dir, variant string) string {
 	t.Helper()
+	return buildFixture(t, dir, "main", variant)
+}
+
+func buildFixture(t *testing.T, dir, entry, variant string) string {
+	t.Helper()
 	fixture, err := filepath.Abs("testdata")
 	require(t, err)
 	exe := filepath.Join(t.TempDir(), "peer")
@@ -76,7 +81,7 @@ func build(t *testing.T, dir, variant string) string {
 		args = append(args, "-race")
 		cgo = "1"
 	}
-	cmd := exec.Command("go", append(args, filepath.Join(fixture, "main.go"), filepath.Join(fixture, variant+".go"))...)
+	cmd := exec.Command("go", append(args, filepath.Join(fixture, entry+".go"), filepath.Join(fixture, variant+".go"))...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off", "GOPROXY=off", "GOTOOLCHAIN=local", "CGO_ENABLED="+cgo)
 	if log, err := cmd.CombinedOutput(); err != nil {
@@ -105,10 +110,7 @@ func TestInterop(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	require(t, err)
 	bins := map[string]string{"current": build(t, root, "current")}
-	for tag, sha := range map[string]string{
-		"v0.3.6": "121c479d6dbe2738a4b96649cdb1a5f31fb1f568",
-		"v0.3.7": "7b5956fbbf1785a798f11a314d8ebba1bc038d06",
-	} {
+	for tag, sha := range released {
 		bins[tag] = build(t, archive(t, root, tag, sha), "legacy")
 	}
 	src := filepath.Join(t.TempDir(), "source")
@@ -176,4 +178,9 @@ func TestInterop(t *testing.T) {
 			})
 		}
 	}
+}
+
+var released = map[string]string{
+	"v0.3.6": "121c479d6dbe2738a4b96649cdb1a5f31fb1f568",
+	"v0.3.7": "7b5956fbbf1785a798f11a314d8ebba1bc038d06",
 }

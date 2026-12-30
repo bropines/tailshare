@@ -7,6 +7,7 @@ mod direct;
 mod drive;
 mod locale;
 mod material;
+mod mcp;
 #[cfg(any(windows, test))]
 mod picker;
 #[cfg(any(windows, test))]
@@ -233,6 +234,7 @@ struct App {
     start_hidden: bool,
     hidden: bool,
     web: bool,
+    mcp: mcp::Diagnostics,
 }
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -279,6 +281,7 @@ impl App {
             exit: false,
             hidden: false,
             web: false,
+            mcp: Default::default(),
         };
         if a.bridge.is_some() {
             a.send(json!({"cmd":"connect","ip":"resume"}));
@@ -306,6 +309,7 @@ impl App {
         false
     }
     fn reset(&mut self) {
+        self.mcp = Default::default();
         self.peers.clear();
         self.direct = Default::default();
         self.tools = Default::default();
@@ -396,6 +400,7 @@ impl App {
             }
             "partials" => self.partials = v["items"].as_array().cloned().unwrap_or_default(),
             "resumable" => self.resumable = v["items"].as_array().cloned().unwrap_or_default(),
+            "mcp" if !self.me.is_empty() => self.mcp.receive(&v),
             "web" => self.web = yes(&v, "running"),
             "shell" => self.shell_request(ctx, &v),
             "drive" => {
@@ -408,12 +413,16 @@ impl App {
                 if self
                     .confirm
                     .as_ref()
-                    .is_some_and(|d| d.command["cmd"] == "tool")
+                    .is_some_and(|d| matches!(s(&d.command, "cmd"), "tool" | "mcp-enable"))
                 {
                     self.confirm = None;
                 }
                 self.drive.reset();
                 self.me = s(&v, "self").into();
+                self.mcp.set_session(s(&v, "mcpSession"));
+                if self.mcp.enabled {
+                    self.send(json!({"cmd":"mcp-status"}));
+                }
                 self.network = if s(&v, "ip") == "auto:" {
                     "Tailscale".into()
                 } else if s(&v, "ip").starts_with("auto:") {
@@ -1346,6 +1355,7 @@ impl eframe::App for App {
                         });
                         ui.label(RichText::new(tr("Только для Tailscale на этом компьютере. Браузер покажет новые сообщения и ссылки. Не передавайте адрес страницы другим людям.","Only on this PC in Tailscale mode. The browser shows new messages and links. Keep the page address private.")).small().color(c.muted));
                     });
+                    self.mcp_settings(ui);
                 }
 
                 let cmd = match self.tab {

@@ -68,16 +68,19 @@ type session struct {
 }
 
 func newAuthority(c Config) (*authority, error) {
-	cfg := c.IPC
-	server := ts.Fingerprint(cfg.Certificate)
-	if server == "" || cfg.Certificate.PrivateKey == nil || len(cfg.Clients) == 0 || len(cfg.Clients) > 64 || c.Engine.Pin == nil {
+	if c.Engine.Pin == nil {
 		return nil, ts.ErrUntrusted
 	}
 	forbidden := map[string]bool{ts.Fingerprint(c.Engine.Certificate): true}
 	for _, peer := range c.Peers {
 		forbidden[c.Engine.Pin(peer)] = true
 	}
-	if forbidden[server] {
+	return makeAuthority(c.IPC, forbidden)
+}
+
+func makeAuthority(cfg *Access, forbidden map[string]bool) (*authority, error) {
+	server := ts.Fingerprint(cfg.Certificate)
+	if server == "" || cfg.Certificate.PrivateKey == nil || len(cfg.Clients) == 0 || len(cfg.Clients) > 64 || forbidden[server] {
 		return nil, ts.ErrUntrusted
 	}
 	a := &authority{serveAgent: cfg.ServeAgent, sessionInfo: cfg.SessionInfo, idempotentEnqueue: cfg.IdempotentEnqueue, allowObservers: cfg.AllowObservers, identity: cfg.Certificate, grants: map[string]Role{}, sessions: map[*session]bool{}, slots: make(chan struct{}, maxHandshakes)}

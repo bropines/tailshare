@@ -28,6 +28,7 @@ def modules():
         "github.com/bropines/tailshare@v0.3.7",
         "github.com/bropines/tailshare/relay@v0.0.0",
         "github.com/bropines/tailshare/transport/quic@v0.0.0",
+        "github.com/bropines/tailshare/transport/local@v0.0.0",
     }
     return result
 

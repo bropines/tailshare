@@ -8,6 +8,8 @@ on:
       - '**/go.mod'
       - '**/go.sum'
       - 'bindings/c/**'
+      - 'installer/**'
+      - 'SOURCE.txt'
       - '.github/workflows/sdk-check.yml'
       - '.github/scripts/check-sdk.sh'
   pull_request:
@@ -16,6 +18,8 @@ on:
       - '**/go.mod'
       - '**/go.sum'
       - 'bindings/c/**'
+      - 'installer/**'
+      - 'SOURCE.txt'
       - '.github/workflows/sdk-check.yml'
       - '.github/scripts/check-sdk.sh'
 permissions:
@@ -45,6 +49,8 @@ jobs:
         run: go -C experiments/daemon test ./...
       - name: MCP stdio adapter
         run: go -C cmd/tailshare-mcp test -timeout 8m ./...
+      - name: Desktop MCP lifecycle
+        run: go -C desktop test -timeout 8m -run '^TestDesktopMCP$' .
       - name: macOS client and Share extension
         if: runner.os == 'macOS'
         run: sh macos/test.sh
@@ -82,6 +88,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - run: python3 -m unittest discover -s installer -p test_release.py
       - run: sh .github/scripts/check-sdk.sh
       - run: INTEROP_RACE=1 go -C experiments/interop test -race -count=1 ./...
       - run: sh bindings/c/embedded/check.sh

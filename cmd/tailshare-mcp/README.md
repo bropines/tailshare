@@ -16,8 +16,11 @@ The example uses a disposable profile with device traffic disabled.
 [Integration tests](main_test.go) exercise a real child process.
 
 For production, integrate the [agent package](../../agent) into a daemon
-host first. Existing desktop installations do not automatically provide
-this endpoint. Example client settings for a provisioned host follow.
+host first. Desktop users who start a temporary MCP session can extract the proxy next
+to the Go desktop backend, or edit the generated JSON to point at the
+absolute path of a separately installed proxy. Prefer the latter for signed
+application bundles and read-only installations. Do not copy the temporary
+identity or save the temporary profile as a permanent configuration. Example client settings for a provisioned host follow.
 
 ```json
 {

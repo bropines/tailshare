@@ -79,7 +79,8 @@ func TestHostedWeb(t *testing.T) {
 		t.Fatal("hosted reconnect allowed")
 	}
 	fp := strings.Repeat("cd", 32)
-	h.Broadcast(uiMsg{"type": "ready", "self": "nSelf", "qr": "PRIVATE"})
+	h.Broadcast(uiMsg{"type": "ready", "self": "nSelf", "qr": "PRIVATE", "mcpSession": "PRIVATE"})
+	h.Broadcast(uiMsg{"type": "mcp", "enabled": true, "config": "PRIVATE"})
 	h.Broadcast(uiMsg{"type": "peers", "peers": []uiMsg{{"id": "nPeer", "trusted": true, "fp": fp}, {"id": "PRIVATE", "trusted": false, "fp": fp}}})
 	h.Broadcast(uiMsg{"type": "offer", "id": "pending", "kind": "text", "peer": "nPeer", "value": "PRIVATE"})
 	h.Broadcast(uiMsg{"type": "offer", "id": "file", "kind": "file", "name": "PRIVATE"})
@@ -93,7 +94,7 @@ func TestHostedWeb(t *testing.T) {
 		}
 	}
 	check(`{"cmd":"state"}`, 200)
-	for _, cmd := range []string{"save", "file", "files", "folder", "decode-image", "clipboard-image", "pin", "unpin", "host-image", "handler", "open-link", "settings", "quit", "web", "inbox", "interfaces", "clipboard"} {
+	for _, cmd := range []string{"mcp-enable", "mcp-status", "mcp-disable", "save", "file", "files", "folder", "decode-image", "clipboard-image", "pin", "unpin", "host-image", "handler", "open-link", "settings", "quit", "web", "inbox", "interfaces", "clipboard"} {
 		check(fmt.Sprintf(`{"cmd":%q,"value":"test"}`, cmd), 400)
 	}
 	for _, bad := range []string{`{"cmd":"accept","id":"file"}`, `{"cmd":"accept","id":"missing"}`, `{"cmd":"peers","paths":["private"]}`, `{"cmd":"connect","ip":"127.0.0.1"}`, `{"cmd":"state"}{}`, strings.Repeat(" ", 401<<10) + `{"cmd":"state"}`} {

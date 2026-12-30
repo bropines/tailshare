@@ -11,15 +11,19 @@ import (
 // ListenIPC serves a private listener until cancellation or service shutdown.
 // Use transport/local to enforce OS-level peer checks. No TCP fallback.
 func (s *Service) ListenIPC(parent context.Context, l net.Listener) error {
+	return listenLocal(parent, s.ctx, l, s.auth != nil, s.ServeIPC)
+}
+
+func listenLocal(parent, lifetime context.Context, l net.Listener, enabled bool, serve func(context.Context, net.Conn) error) error {
 	if l == nil {
 		return ts.ErrProtocol
 	}
 	defer l.Close()
-	if s.auth == nil || !localAddress(l.Addr()) {
+	if !enabled || !localAddress(l.Addr()) {
 		return ts.ErrRejected
 	}
 	ctx, cancel := context.WithCancel(parent)
-	stop := context.AfterFunc(s.ctx, cancel)
+	stop := context.AfterFunc(lifetime, cancel)
 	defer stop()
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -39,7 +43,7 @@ func (s *Service) ListenIPC(parent context.Context, l net.Listener) error {
 		select {
 		case slots <- struct{}{}:
 			wg.Add(1)
-			go func() { defer wg.Done(); defer func() { <-slots }(); _ = s.ServeIPC(ctx, c) }()
+			go func() { defer wg.Done(); defer func() { <-slots }(); _ = serve(ctx, c) }()
 		default:
 			c.Close()
 		}

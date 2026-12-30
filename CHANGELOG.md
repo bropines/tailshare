@@ -1,6 +1,9 @@
 # TailShare changelog
 
-## 1.0.0 development preview · unpublished
+## 1.0.0-beta.1 · unreleased
+
+- Add opt-in [Extensions](extensions/README.md), per-principal JSON grants and a separate [MCP stdio adapter](cmd/tailshare-mcp/README.md). No desktop installer registers an AI agent.
+- Wait for active chunk receivers to save recovery information when closing an engine.
 
 - Add [embedded engine bindings](docs/embedded.md) and a [TypeScript IPC client](bindings/c/typescript/README.md).
 - Add optional daemon snapshots and resumable event subscriptions, resource presets and explicit memory pressure signals.

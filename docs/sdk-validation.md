@@ -88,3 +88,28 @@ A 60-second run of TestDaemonSoak on the updated development tree completed
 at 8, and live Go heap after GC changed from 847,016 to 1,117,048 bytes.
 The short test uses an in-memory pipe. It does not validate day-long stability
 or the resident memory of a platform client.
+
+## Beta profile migration
+
+The [profile upgrade tests](../experiments/interop/upgrade_test.go) ran
+on Linux amd64 under WSL using private directories, mTLS and local TCP.
+For each 9,449,529-byte source the historical process retained 4,194,304
+bytes and the upgraded receiver obtained fresh consent. Each final SHA-256
+matched. The counts below include sender-side protocol overhead from one
+run. The two de985b1 Eco cases start from 1 MiB checkpoints.
+
+| Historical producer and mode | Resume block | Resumed wire bytes |
+| --- | ---: | ---: |
+| v0.3.6 prehash | 4 MiB | 5,271,438 |
+| v0.3.7 Fast Send | 4 MiB | 5,271,507 |
+| de985b1 Partial v2 | 4 MiB | 5,273,698 |
+| de985b1 Eco, adaptive on restart | 1 MiB | 5,289,675 |
+| de985b1 Eco, default on restart | 4 MiB | 5,273,698 |
+
+A separate de985b1 process stopped inside its received callback before
+acknowledging the first of two jobs. The new SDK preserved both jobs and
+the original index when the journal was unavailable. Reconciliation with
+the restored journal confirmed the first delivery without another offer.
+It wrote queue version 1, delivered the pending snapshot after source
+deletion and reclaimed both snapshots. The test verifies two file hashes
+and an empty queue. It exercises process interruption on a live filesystem.

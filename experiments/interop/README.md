@@ -42,3 +42,42 @@ request counts on a clean loopback connection with no injected failures.
 - For historical senders the check of block geometry uses request counts.
   The test does not decode TLS traffic or inject network loss. It covers
   ordinary single-file delivery, excluding queued delivery, Drive and batches.
+
+## Upgrading existing profiles
+
+Run just the storage checks from this directory with
+`INTEROP_RACE=1 go test -race -v -count=1 -run '^TestProfileUpgrade$' .`.
+The compatibility workflow runs both suites.
+
+[The upgrade harness](upgrade_test.go) builds fresh binaries from both
+release tags, the pre-versioned SDK at
+`de985b1eecc570c570f1f7860aa9db232210bc71` and the working tree. Each
+[child process](testdata/upgrade.go) owns two loopback engines. It exits
+before the next binary opens the profile. Tests use disposable certificates
+and files of 9 MiB + 12,345 bytes.
+
+- A v0.3.6 sender prehashes. The new sender uses the same mode for this
+  resume. The v0.3.7 pair uses Fast Send. Both leave a verified contiguous
+  prefix. Changing the mode may require a fresh transfer.
+- The release tags predate Partial v2, durable receipts and the SDK outbox.
+  For those formats the historical producer is de985b1. Exercise both
+  4 MiB blocks and an Eco transfer paused with 1 MiB blocks. With
+  AdaptiveBlocks enabled after restart, the smaller size is retained.
+  Without it, a complete group of four such blocks can be verified again
+  as one 4 MiB candidate.
+- The first process cancels from the transport at 4.5 MiB including
+  overhead. A single upload lane leaves 4 MiB verified. Each new pair
+  requires fresh consent. The coordinator compares the received SHA-256
+  with the source, checks the resumed wire count against the remaining
+  length with 512 KiB allowance, and rejects leftover partials.
+- Separately the historical process exits from the first received callback
+  after receipt publication and before the finish reply. One uncertain
+  job and one pending job must survive. With the journal temporarily
+  absent, the new binary must leave the index untouched. Restoring it
+  allows reconciliation without a second offer. This mutation writes
+  index version 1. The pending job uses its snapshot after source deletion.
+  The coordinator verifies both delivered hashes and snapshot removal.
+
+These tests cover local process replacement. They cannot establish
+durability after power loss, platform-specific installer rollback or
+compatibility with arbitrary private development snapshots.

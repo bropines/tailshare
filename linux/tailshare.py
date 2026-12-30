@@ -1248,6 +1248,15 @@ class Window(Adw.ApplicationWindow):
         self.open_tools.set_activatable(True)
         self.open_tools.connect("activated", self.show_tools)
         features.add(self.open_tools)
+        self.mcp_enabled = False
+        self.mcp_config = ""
+        self.mcp = row(tr("MCP diagnostics"), icon="utilities-system-monitor-symbolic")
+        self.mcp_copy = button(self.copy_mcp, icon="edit-copy-symbolic", tip=tr("Copy JSON"))
+        self.mcp_action = button(self.toggle_mcp, label=tr("Enable…"))
+        self.mcp.add_suffix(self.mcp_copy)
+        self.mcp.add_suffix(self.mcp_action)
+        features.add(self.mcp)
+        self.set_mcp(False)
         page.append(features)
         limits = Adw.PreferencesGroup(title=tr("Profile limits"),
             description=tr("Applies to all outgoing files combined. Set to 0 for unlimited speed."))
@@ -1293,6 +1302,43 @@ class Window(Adw.ApplicationWindow):
         note = Gtk.Label(label=tr("Keep the app open while receiving."), wrap=True)
         note.add_css_class("dim-label")
         page.append(note)
+
+    def mcp_session(self):
+        value = (self.session or {}).get("mcpSession")
+        return value if isinstance(value, str) and re.fullmatch(r"[a-fA-F0-9]{32}", value) else None
+
+    def set_mcp(self, enabled, config="", error=""):
+        self.mcp_enabled = enabled
+        self.mcp_config = config if enabled and not error and isinstance(config, str) else ""
+        self.mcp.set_sensitive(enabled or bool(self.mcp_session()))
+        self.mcp_action.set_label(tr("Disable") if enabled else tr("Enable…"))
+        self.mcp_copy.set_visible(bool(self.mcp_config))
+        if error == "cleanup":
+            self.toast(tr("MCP stopped, but the temporary key may remain on disk."))
+        if error:
+            self.mcp.set_subtitle(tr("MCP diagnostics failed. Try again."))
+        elif enabled:
+            self.mcp.set_subtitle(tr("On for this session. Install tailshare-mcp alongside TailShare or update the full path in the JSON. Keep the configuration private."))
+        else:
+            self.mcp.set_subtitle(tr("Share transfer and queue counts with a local AI client. Requires the separate tailshare-mcp program."))
+
+    def copy_mcp(self):
+        if self.session and self.mcp_config:
+            self.copy(self.mcp_config)
+
+    def toggle_mcp(self):
+        if not self.session:
+            return
+        if self.mcp_enabled:
+            self.post("mcp-disable")
+            return
+        session = self.mcp_session()
+        if not session:
+            return
+        self.confirm(tr("Allow MCP diagnostics?"),
+                     tr("For this session, a local AI client can read transfer and queue counts. File names, paths and contents stay private. Any app that can read the temporary key gains this access. Disabling MCP deletes the key."),
+                     tr("Enable"), lambda: self.post("mcp-enable", accepted=True, value=session)
+                     if self.mcp_session() == session and not self.mcp_enabled else None)
 
     def show_tools(self, *_):
         if self.session and self.session.get("tools") and self.tools is None:
@@ -1381,9 +1427,11 @@ class Window(Adw.ApplicationWindow):
             return False
         return True
 
-    def disconnected(self):
+    def disconnected(self, *, preserve_mcp=False):
         self.generation += 1
         self.session = None
+        if not preserve_mcp:
+            self.set_mcp(False)
         self.open_tools.set_visible(False)
         if self.tools:
             self.tools.clear_output()
@@ -2070,9 +2118,17 @@ class Window(Adw.ApplicationWindow):
             self.tools.event(e)
         elif kind == "drive" and self.session:
             self.drive.event(e)
+        elif kind == "mcp" and self.session:
+            if "mcpSession" in e:
+                self.session["mcpSession"] = e["mcpSession"]
+            if isinstance(e.get("enabled"), bool):
+                self.set_mcp(e["enabled"], e.get("config"), e.get("error"))
         elif kind == "ready":
-            self.disconnected()
+            self.disconnected(preserve_mcp=True)
             self.session = e
+            self.mcp.set_sensitive(self.mcp_enabled or bool(self.mcp_session()))
+            if self.mcp_enabled:
+                self.post("mcp-status")
             self.open_tools.set_visible(bool(e.get("tools")))
             self.quic.set_sensitive(e.get("quicAvailable", True) and (not e.get("ip") or e["ip"].startswith("auto:")))
             self.quic.set_active(self.quic.get_sensitive() and e.get("quic", False))

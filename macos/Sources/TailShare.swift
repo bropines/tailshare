@@ -577,6 +577,26 @@ struct NetworkPane: View {
                        "Запускайте операции встроенного клиента. Перед запуском проверьте параметры."))
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section(L("MCP diagnostics", "Диагностика MCP")) {
+                LabeledContent(model.mcp.enabled ? L("This session", "До конца сеанса") : L("Off", "Выключена")) {
+                    if !model.mcp.config.isEmpty {
+                        Button(L("Copy JSON", "Копировать JSON")) { model.copy(model.mcp.config) }
+                    }
+                    Button(model.mcp.enabled ? L("Disable", "Отключить") : L("Enable…", "Включить…")) {
+                        model.toggleMCP()
+                    }
+                }
+                .disabled(!model.connected || (!model.mcp.enabled && model.mcp.session == nil))
+                Text(model.mcp.enabled
+                     ? L("Install tailshare-mcp separately and set its full path in the JSON. Keep the configuration private.",
+                         "Установите tailshare-mcp отдельно и укажите полный путь к программе в JSON. Не публикуйте конфигурацию.")
+                     : L("Share transfer and queue counts with a local AI client. Requires the separate tailshare-mcp program.",
+                         "Только счётчики передач и очереди для локального клиента ИИ. Требуется отдельный tailshare-mcp."))
+                    .font(.caption).foregroundStyle(.secondary)
+                if let failure = model.mcp.failure {
+                    Text(failure.text).font(.caption).foregroundStyle(.red)
+                }
+            }
             Section("Drive") {
                 Toggle(L("Show Drive", "Показывать Drive"), isOn: $model.driveEnabled).disabled(!model.drive.idle)
                 Text(model.drive.idle

@@ -43,7 +43,7 @@ def main(folder):
     desktop = ROOT / "desktop"
     go_sums = set((desktop / "go.sum").read_text().splitlines())
     optional = set()
-    for folder_name in ("relay", "fuse"):
+    for folder_name in ("relay", "fuse", "cmd/tailshare-mcp", "transport/local"):
         sums = (ROOT / folder_name / "go.sum").read_text().splitlines()
         go_sums.update(sums)
         for line in sums:

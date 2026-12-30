@@ -88,3 +88,35 @@ func (s *uploadSlots) passLocked() {
 		s.active--
 	}
 }
+
+// ActivityStats contains counts only. No job, peer, path or transport metadata.
+type ActivityStats struct {
+	UploadBlocks    int `json:"uploadBlocks"`
+	UploadStreams   int `json:"uploadStreams"`
+	WaitingUploads  int `json:"waitingUploads"`
+	ReceivingBlocks int `json:"receivingBlocks"`
+	PendingOffers   int `json:"pendingOffers"`
+}
+
+// Activity samples independent counters. A slot can change between samples.
+func (e *Engine) Activity() ActivityStats {
+	sample := func(s *uploadSlots) (int, int) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.active, s.small.Len() + s.large.Len()
+	}
+	var stats ActivityStats
+	stats.UploadBlocks, stats.WaitingUploads = sample(&e.uploads)
+	streams, queued := sample(&e.streamUploads)
+	stats.UploadStreams = streams
+	stats.WaitingUploads += queued
+	e.mu.Lock()
+	stats.ReceivingBlocks = e.receiving
+	for _, o := range e.pending {
+		if !o.accepted {
+			stats.PendingOffers++
+		}
+	}
+	e.mu.Unlock()
+	return stats
+}

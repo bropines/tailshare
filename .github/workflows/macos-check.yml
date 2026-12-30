@@ -2,8 +2,8 @@ name: macOS package check
 on:
   workflow_dispatch:
   push:
-    branches: [review/desktop-installers-mtu]
-    paths: ['macos/**', 'installer/build-macos.sh', 'installer/install.sh', 'installer/prepare.py', '.github/workflows/macos-check.yml']
+    branches: [review/desktop-installers-mtu, 'feat/beta-*']
+    paths: ['macos/**', 'installer/**', 'SOURCE.txt', 'desktop/**', '.github/workflows/macos-check.yml']
 permissions:
   contents: read
 jobs:
@@ -23,7 +23,8 @@ jobs:
       - name: Test in a temporary home
         run: |
           set -eu
-          python3 installer/prepare.py --partial v0.0.0-review dist
+          tag=$(python3 installer/check_version.py)
+          python3 installer/prepare.py --partial "$tag" dist
           export HOME="$(mktemp -d)"
           sh dist/install.sh install dist
           sh dist/install.sh install dist

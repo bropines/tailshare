@@ -665,3 +665,26 @@ func testGuestQR() {
 }
 testGuestQR()
 print("PASS: transient guest QR, cancellation and URL cleanup")
+
+
+func testMCPDiagnostics() throws {
+    var state = MCPDiagnostics()
+    precondition(!state.enabled && state.config.isEmpty)
+    state.receive(decode(#"{"type":"mcp","enabled":true,"config":"fixture"}"#))
+    precondition(state.enabled && state.config == "fixture")
+    state.receive(decode(#"{"type":"ready"}"#))
+    precondition(state.enabled && state.config == "fixture")
+    state.receive(decode(#"{"type":"mcp","enabled":false,"config":"stale","error":"cleanup"}"#))
+    precondition(!state.enabled && state.config.isEmpty && state.failure != nil)
+    state.receive(decode(#"{"type":"ready","mcpSession":"wrong"}"#))
+    precondition(state.session == nil)
+    state.receive(decode(#"{"type":"ready","mcpSession":"0123456789abcdef0123456789abcdef"}"#))
+    let nonce = state.session!
+    state.receive(decode(#"{"type":"ready"}"#))
+    precondition(state.session == nil)
+    let line = try Command("mcp-enable", value: nonce, accepted: true).line()
+    let cmd = try JSONSerialization.jsonObject(with: line) as! [String: Any]
+    precondition(cmd["accepted"] as? Bool == true && cmd["cmd"] as? String == "mcp-enable" && cmd["value"] as? String == nonce)
+}
+try testMCPDiagnostics()
+print("PASS: MCP status, configuration lifetime and explicit opt-in")

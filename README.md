@@ -10,7 +10,7 @@
 
 </div>
 
-[Development preview · opt-in features and commands](docs/one.md) · [Standalone Android preview](android/README.md) · [Device ACLs](docs/acl.md)
+[Development preview · opt-in features and commands](docs/one.md) · [Standalone Android preview](android/README.md) · [Device ACLs](docs/acl.md) · [MCP diagnostics](docs/mcp-desktop.md)
 
 TailShare uses an existing Tailscale connection or a direct connection over your LAN. On Android, sharing is built into [TailSocks](https://github.com/bropines/tailsocks) and works in SOCKS-only mode with no TUN interface.
 

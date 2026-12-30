@@ -122,6 +122,7 @@ final class Model: ObservableObject {
             if !driveEnabled { drive = Drive() }
         }
     }
+    @Published var mcp = MCPDiagnostics()
     @Published var drive = Drive()
     @Published var ram = "0"
     @Published var disk = "0"
@@ -138,6 +139,7 @@ final class Model: ObservableObject {
     var selected: Peer? { peers.first { $0.id == recipient && $0.usable } }
 
     func close() {
+        mcp = MCPDiagnostics()
         tools = Tools()
         generation = UUID()
         client?.stop()
@@ -150,7 +152,7 @@ final class Model: ObservableObject {
 
     @discardableResult
     func send(_ command: Command) -> Bool {
-        if tools.exclusive && command.cmd != "tool-cancel" { return false }
+        if tools.exclusive && command.cmd != "tool-cancel" && command.cmd != "mcp-disable" { return false }
         guard client?.send(command) == true else {
             note = Notice("Couldn’t queue the command. Check the data size and connection.", "Не удалось поставить команду в очередь. Проверьте размер данных и подключение.")
             failed = true
@@ -237,7 +239,8 @@ final class Model: ObservableObject {
         if send(command) { finderSelection = nil }
     }
 
-    private func clearSession() {
+    private func clearSession(preserveMCP: Bool = false) {
+        if !preserveMCP { mcp = MCPDiagnostics() }
         tools = Tools()
         allowsQUIC = false
         quic = false
@@ -329,8 +332,12 @@ final class Model: ObservableObject {
             if drive.needsStop { driveSend(Command("drive-stop")) }
         case "partials": partials = event.items ?? []
         case "resumable": resumable = event.items ?? []
+        case "mcp" where connected:
+            mcp.receive(event)
         case "ready":
-            clearSession()
+            clearSession(preserveMCP: true)
+            mcp.receive(event)
+            if mcp.enabled { send(Command("mcp-status")) }
             node = event.node ?? ""
             fp = event.fp ?? ""
             route = event.ip ?? ""
@@ -402,6 +409,22 @@ final class Model: ObservableObject {
         prompt.addButton(withTitle: L("Cancel", "Отмена"))
         prompt.addButton(withTitle: positive)
         return prompt.runModal() == .alertSecondButtonReturn
+    }
+
+    func toggleMCP() {
+        guard connected else { return }
+        if mcp.enabled {
+            send(Command("mcp-disable"))
+            return
+        }
+        guard let nonce = mcp.session else { return }
+        let current = session
+        let question = L("Allow MCP diagnostics?", "Разрешить диагностику MCP?")
+        let detail = L("For this session, a local AI client can read transfer and queue counts. File names, paths and contents stay private. Any app that can read the temporary key gains this access. Disabling MCP deletes the key.",
+                       "До конца сеанса локальный клиент ИИ сможет читать число активных передач и запросов в очереди. Имена, пути и содержимое файлов недоступны. Любая программа, способная прочитать временный ключ, получит этот доступ. При отключении ключ будет удалён.")
+        guard confirm(question, detail, L("Enable", "Включить")), current == session,
+              connected, !mcp.enabled, nonce == mcp.session else { return }
+        send(Command("mcp-enable", value: nonce, accepted: true))
     }
 
     func changeNetwork(_ ip: String) {

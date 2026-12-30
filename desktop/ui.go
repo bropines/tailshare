@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,7 +20,7 @@ import (
 	"github.com/bropines/tailshare/lan"
 )
 
-// Private stdio protocol for platform frontends. There is deliberately no IPC listener.
+// Private stdio protocol for platform frontends. Agent access requires an explicit native opt-in.
 var requestID = regexp.MustCompile("^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
 
 func correlated(request string, m uiMsg) uiMsg {
@@ -110,7 +112,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 	var webInput <-chan uiCommand
 	write := func(m uiMsg) {
 		localizeMessage(m)
-		if web != nil && m["type"] != "drive" && m["type"] != "tool" {
+		if web != nil && m["type"] != "drive" && m["type"] != "tool" && m["type"] != "mcp" {
 			web.Broadcast(m)
 		}
 		if writeErr != nil {
@@ -158,7 +160,24 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			write(uiMsg{"type": "web", "running": false})
 		}
 	}
+	var mcp *mcpSession
+	var mcpSessionID string
+	var mcpDone <-chan struct{}
+	stopMCP := func(code string) {
+		if mcp != nil {
+			mcp.stop()
+			<-mcp.done
+			if mcp.cleanupErr != nil {
+				code = "cleanup"
+			}
+			mcp, mcpDone = nil, nil
+		}
+		write(mcp.status(code))
+	}
 	closeSession := func() {
+		if mcp != nil {
+			stopMCP("")
+		}
 		if tool.stop != nil {
 			tool.stop()
 			tool = activeTool{}
@@ -293,7 +312,12 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 				clips = clipRing{}
 				write(uiMsg{"type": "disconnected"})
 			}
-			write(uiMsg{"type": "ready", "tools": nativeTools(s.local != nil), "quicAvailable": quicAvailable && s.local == nil, "quic": s.local == nil && s.prefs.QUIC && quicAvailable, "prehash": s.prefs.Prehash, "ram": s.prefs.RAM, "disk": s.prefs.Disk, "prefetch": s.prefs.Prefetch, "compression": s.prefs.Compression, "eco": s.prefs.Eco, "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
+			// An approval dialog can outlive a profile switch. Bind its
+			// reply to this native UI generation, independent of the client key.
+			var nonce [16]byte
+			rand.Read(nonce[:])
+			mcpSessionID = hex.EncodeToString(nonce[:])
+			write(uiMsg{"type": "ready", "mcpSession": mcpSessionID, "tools": nativeTools(s.local != nil), "quicAvailable": quicAvailable && s.local == nil, "quic": s.local == nil && s.prefs.QUIC && quicAvailable, "prehash": s.prefs.Prehash, "ram": s.prefs.RAM, "disk": s.prefs.Disk, "prefetch": s.prefs.Prefetch, "compression": s.prefs.Compression, "eco": s.prefs.Eco, "quota": s.prefs.Quota, "streams": s.prefs.Streams, "rate": s.prefs.Rate, "self": s.id, "fp": s.fp, "ip": s.ip, "qr": base64.StdEncoding.EncodeToString(png)})
 		}
 		if s.quicDegraded {
 			report(errors.New("QUIC unavailable for incoming connections. TCP remains active. / Для входящих доступен только TCP."))
@@ -311,6 +335,32 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		write(uiMsg{"type": "resumable", "items": rows})
 	}
 	dispatch := func(c uiCommand) error {
+		switch c.Cmd {
+		case "mcp-status":
+			write(mcp.status(""))
+			return nil
+		case "mcp-disable":
+			stopMCP("")
+			return nil
+		case "mcp-enable":
+			switch {
+			case !c.Accepted || c.Value == "" || c.Value != mcpSessionID:
+				write(mcp.status("confirmation"))
+			case s == nil || s.ctx.Err() != nil:
+				write(mcp.status("disconnected"))
+			case mcp != nil:
+				write(mcp.status(""))
+			default:
+				next, err := startMCP(s)
+				if err != nil {
+					write(mcp.status("unavailable"))
+					return nil
+				}
+				mcp, mcpDone = next, next.done
+				write(mcp.status(""))
+			}
+			return nil
+		}
 		if c.Cmd == "tool-cancel" {
 			if tool.stop != nil {
 				tool.stop()
@@ -353,6 +403,9 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 					return tailshare.ErrBusy
 				}
 				stopWeb()
+				if mcp != nil {
+					stopMCP("")
+				}
 				resumeID, resumeFP, resumeDir = s.id, s.fp, s.dir
 				s.close()
 				s = nil
@@ -691,6 +744,12 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-mcpDone:
+			if s == nil || s.ctx.Err() != nil {
+				stopMCP("")
+			} else {
+				stopMCP("closed")
+			}
 		case <-disconnected:
 			closeSession()
 			report(errors.New("Соединение закрыто"))

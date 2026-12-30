@@ -129,3 +129,13 @@ func (p Peer) Probe() x.Capability {
 	c.Kind = x.Provider
 	return c
 }
+
+// Activity is an opt-in provider for hosts without a shared resource budget.
+func Activity(e *ts.Engine) x.Capability {
+	return x.Capability{ID: "sdk.activity", Version: 1, Kind: x.Provider, Description: "Read current transfer slot and queue counts", Permission: "activity.read", Handler: func(context.Context, x.Request) (json.RawMessage, error) {
+		if e == nil {
+			return nil, x.ErrDenied
+		}
+		return json.Marshal(e.Activity())
+	}}
+}

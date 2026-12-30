@@ -115,6 +115,7 @@ type (
 	ResourceBudget      = core.ResourceBudget
 	ResourceLimits      = core.ResourceLimits
 	ResourceStats       = core.ResourceStats
+	ActivityStats       = core.ActivityStats
 	PowerProfile        = core.PowerProfile
 	ThermalLevel        = core.ThermalLevel
 	TransferDiagnostics = core.TransferDiagnostics

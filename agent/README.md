@@ -67,6 +67,7 @@ its grants after re-pairing, alias changes or profile switches.
 
 | MCP name | Permission | Input and effect |
 | --- | --- | --- |
+| sdk.activity_v1 | activity.read | Five live engine counters for desktop diagnostics |
 | sdk.resources_v1 | resources.read | Aggregate SDK counters for this budget |
 | peer.probe.phone_v1 | peer.probe | Connect to the pinned peer to query support |
 | send.text.phone_v1 | text.send | Confirm and send a short single-line text via `text` |

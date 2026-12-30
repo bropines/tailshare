@@ -24,7 +24,36 @@ struct FileItem: Decodable, Identifiable {
     let peer: String?
 }
 
+struct MCPDiagnostics {
+    private(set) var enabled = false
+    private(set) var config = ""
+    private(set) var failure: Notice?
+    private(set) var session: String?
+
+    mutating func receive(_ event: Message) {
+        guard event.type == "mcp" || event.type == "ready" else { return }
+        if event.type == "ready" || event.mcpSession != nil {
+            session = event.mcpSession.flatMap { value in
+                value.utf8.count == 32 && value.allSatisfy({ $0.isASCII && $0.isHexDigit }) ? value : nil
+            }
+        }
+        guard event.type == "mcp", let active = event.enabled else { return }
+        enabled = active
+        switch event.error ?? "" {
+        case "": failure = nil
+        case "cleanup":
+            failure = Notice("MCP stopped, but the temporary key may remain on disk.",
+                             "MCP остановлен, но временный ключ мог остаться на диске.")
+        default:
+            failure = Notice("MCP diagnostics failed. Try again.", "Ошибка диагностики MCP. Повторите попытку.")
+        }
+        config = enabled && failure == nil ? (event.config ?? "") : ""
+    }
+}
+
 struct Message: Decodable {
+    var enabled: Bool?
+    var config, error, mcpSession: String?
     var tools: [ToolSpec]?
     var items: [FileItem]? = nil
     let type: String
@@ -51,6 +80,7 @@ struct Message: Decodable {
     enum CodingKeys: String, CodingKey {
         case items, type, ips, auto, route, peers, id, peer, kind, value, name, fp, ip, qr, message, messageEn, total, done, outgoing, count, speed, eta, quota, rate
         case tools, quic, quicAvailable, prehash, request, streams, eco, compression, action, ram, disk, prefetch
+        case enabled, config, error, mcpSession
         case node = "self"
     }
 
