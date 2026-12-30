@@ -15,7 +15,7 @@ git checkout --detach "$EXPECTED_SHA"
 test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
 git diff --stat v1.0.0-beta.1...HEAD > ../scope.txt
 go env GOOS GOARCH GOVERSION CGO_ENABLED
-unset TAILSHARE_TEST_100G TAILSHARE_TEST_10G TAILSHARE_DRIVE_MIB TAILSHARE_RESUME_MIB TAILSHARE_SYNC_MIB TAILSHARE_SOAK
+unset TAILSHARE_TEST_100G TAILSHARE_TEST_10G TAILSHARE_DRIVE_MIB TAILSHARE_RESUME_MIB TAILSHARE_SYNC_MIB TAILSHARE_SYNC_RESUME_MIB TAILSHARE_SOAK
 sh .github/scripts/check-sdk-one.sh 2>&1 | tee ../sdk.log
 git status --short
 ```
@@ -59,16 +59,20 @@ TAILSHARE_TEST_10G=1 go test -v -count=1 -timeout=10m -run '^TestPowerCycle$' ./
 В локальном клоне можно начать с команд ниже. Для 1 ГиБ выделите 4 ГиБ временного места. Сверьте число повторно использованных байтов и объём TLS-трафика второго вызова. Тест 10 ГиБ запускать только отдельно при запасе от 35 ГиБ.
 
 ```bash
-go test -race -count=5 -cpu=1,4,16 -timeout=12m -run 'TestDriveResume|TestSync(Channel|TwoWay|Tree|ACL)' ./internal/core ./daemon ./acl
+go test -race -count=5 -cpu=1,4,16 -timeout=12m -run 'TestDriveResume|TestSync(Channel|TwoWay|Tree|ACL|Prefix|Partial|Resume)' ./internal/core ./daemon ./acl
 TAILSHARE_RESUME_MIB=1024 go test -count=3 -v -timeout=30m -run '^TestDriveResumeLarge$' ./internal/core
 # Два разных файла по 1 ГиБ. Нужно 10 ГиБ свободного места для обеих служб.
 TAILSHARE_SYNC_MIB=1024 go test -count=1 -v -timeout=35m -run '^TestSyncTwoWayLarge$' ./daemon
+TAILSHARE_SYNC_RESUME_MIB=1024 go test -count=1 -v -timeout=40m -run '^TestSyncResumeLarge$' ./daemon
 ```
 
 1. Повторить обрыв после первого блока и перезапуск приёмника. Проверить новый запрос согласия. При неповреждённом префиксе пересылается остаток, после подмены байта — весь файл. Проверить отказ без ResumeDir, отмену с сохранением, удаление одной части и отсутствие изменения ранее опубликованной версии.
 2. Запустить две службы с TwoWay и одинаковым ID, разными ключами, собственными каталогами и явными ACL. Выполнить три раунда со сменой инициатора и три с одновременным запуском. Сравнить деревья по относительным путям и SHA. Отредактировать один файл параллельно, проверить обе версии. Проверить удаление с флагом Delete на одной стороне и на обеих. Убедиться в наличии резервной копии.
 3. Отклонить изменения на B. Обе стороны должны ждать локального решения. Выполнить ArmSync на B и RetrySync на A. Подтвердить повторно с обеих сторон. После паузы и отзыва прав удалённый запуск запрещён. Отдельно проверить наблюдателя IPC, неверный pin, смену корня и совпадение имён с разным регистром.
 4. На отдельной VM остановить одну службу после подготовки данных и во время фиксации. Проверить журнал и резервные версии до повтора. Файлы должны быть целыми, предыдущие версии доступны для восстановления. Договорённости об атомарной фиксации сразу двух деревьев нет.
+
+5. Для TwoWay с Resume на обоих хостах сравните checkpoint и retry wire в обоих направлениях. При обрыве на середине 1 ГиБ ожидается примерно 512 МиБ сохранённых блоков и трафик остатка плюс TLS. Обе службы перезапускаются, инициатор меняется. Проверьте нулевую повторную передачу уже полного объекта при обрыве второго файла. При неверном префиксе нужен полный повтор. При смене SHA с тем же размером и временем устаревшая часть освобождает квоту после подтверждения.
+6. Проверьте отказ при повторном подтверждении, очистку во время активной записи и потерю финального подтверждения. После успешного повтора ListSyncPartials должен быть пуст. Проверьте режим с одним отключённым Resume и пару со старым feafccf. Старый протокол передаёт незавершённый файл целиком без создания частей.
 
 ## 4. Сети и сутки
 

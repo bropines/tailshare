@@ -46,7 +46,7 @@ func (e *Engine) serveSync(c net.Conn, peer, pin string) {
 		return
 	}
 	c.SetDeadline(time.Now().Add(ioTimeout))
-	if _, err := io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+syncUpgrade+"\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+syncUpgrade+"\r\nTailShare-Sync-Partial: 2\r\n\r\n"); err != nil {
 		return
 	}
 	_ = fn(e.ctx, peer, pin, c)
@@ -54,7 +54,8 @@ func (e *Engine) serveSync(c net.Conn, peer, pin string) {
 
 type syncConn struct {
 	net.Conn
-	r *bufio.Reader
+	r       *bufio.Reader
+	partial bool
 }
 
 func (c *syncConn) Read(p []byte) (int, error) { return c.r.Read(p) }
@@ -110,7 +111,7 @@ func OpenSync(ctx context.Context, e *Engine, peer, pin string) (net.Conn, error
 	}
 	lim.N = 1 << 62
 	ok = true
-	return &syncConn{c, br}, nil
+	return &syncConn{c, br, res.Header.Get("TailShare-Sync-Partial") == "2"}, nil
 }
 
 func SyncUpload(ctx context.Context, e *Engine, source io.Reader) (io.Reader, func(), error) {
@@ -126,4 +127,11 @@ func SyncUpload(ctx context.Context, e *Engine, source io.Reader) (io.Reader, fu
 		return paced{ctx: ctx, engine: e, input: source}, func() { b.releaseUpload(); release() }, nil
 	}
 	return paced{ctx: ctx, engine: e, input: source}, release, nil
+}
+
+// SyncPartialCapable reports support advertised in the authenticated
+// response. An old responder must never see a new manifest field.
+func SyncPartialCapable(c net.Conn) bool {
+	conn, ok := c.(*syncConn)
+	return ok && conn.partial
 }

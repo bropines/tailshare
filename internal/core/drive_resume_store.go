@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -80,14 +81,28 @@ func (p *driveResume) checkQuota(ctx context.Context, left int64) error {
 	if left < 0 {
 		return ErrFile
 	}
-	dir := filepath.Dir(p.path)
+	own := filepath.Base(p.path)
+	count := 0
+	return walkResumeFiles(ctx, filepath.Dir(p.path), func(payload string, n int64) error {
+		if payload != own {
+			count++
+			left -= n
+			if count > 4093 || left < 0 {
+				return ErrFile
+			}
+		}
+		return nil
+	})
+}
+
+// Visit only regular Partial v2 files in a private, reserved directory.
+// The payload is charged once. Map files count against the entry limit.
+func walkResumeFiles(ctx context.Context, dir string, visit func(string, int64) error) error {
 	f, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	own := filepath.Base(p.path)
-	count := 0
 	for {
 		entries, err := f.ReadDir(64)
 		if err == io.EOF {
@@ -112,17 +127,12 @@ func (p *driveResume) checkQuota(ctx context.Context, left int64) error {
 			if err != nil || !st.Mode().IsRegular() {
 				return ErrFile
 			}
-			if payload != own {
-				count++
-				if count > 4093 {
-					return ErrFile
-				}
-				if name == payload {
-					left -= st.Size()
-				}
-				if left < 0 {
-					return ErrFile
-				}
+			var n int64
+			if name == payload {
+				n = st.Size()
+			}
+			if err := visit(payload, n); err != nil {
+				return err
 			}
 		}
 	}
@@ -145,32 +155,42 @@ func (e *Engine) openDriveResume(ctx context.Context, g *writeGrant, o DriveWrit
 	if err := p.checkQuota(ctx, g.Quota-o.Size); err != nil {
 		return nil, err
 	}
-	if err := p.checkDir(); err != nil {
+	if err := e.loadSequential(ctx, p, filepath.Base(o.Name), o.Size, sha256.New()); err != nil {
 		return nil, err
 	}
-	name := filepath.Base(o.Name)
-	n := (o.Size + chunkSize - 1) / chunkSize
-	m := pieceMap{Partial: Partial{Key: pieceKey(p.path), Kind: "file", Name: name, Total: o.Size}, Bits: make([]byte, (n+7)/8)}
+	ready = true
+	return p, nil
+}
+
+// loadSequential restores a contiguous prefix and leaves h ready to
+// authenticate the remaining bytes. Caller owns the file reservation.
+func (e *Engine) loadSequential(ctx context.Context, p *driveResume, name string, size int64, h hash.Hash) error {
+	if err := p.checkDir(); err != nil {
+		return err
+	}
+
+	n := (size + chunkSize - 1) / chunkSize
+	m := pieceMap{Partial: Partial{Key: pieceKey(p.path), Kind: "file", Name: name, Total: size}, Bits: make([]byte, (n+7)/8)}
 	before, err := os.Lstat(p.path)
 	flags := os.O_RDWR
 	switch {
 	case os.IsNotExist(err):
 		flags |= os.O_CREATE | os.O_EXCL
 	case err != nil || !before.Mode().IsRegular():
-		return nil, ErrFile
+		return ErrFile
 	}
 	p.File, err = os.OpenFile(p.path, flags, 0600)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	st, err := p.File.Stat()
 	if err != nil || !st.Mode().IsRegular() || before != nil && !os.SameFile(before, st) {
-		return nil, ErrFile
+		return ErrFile
 	}
 	prev, err := readMap(p.path)
-	if err == nil && prev.Name == name && prev.Kind == "file" && prev.Total == o.Size && prev.BlockSize == 0 && len(prev.Bits) == len(m.Bits) {
-		for i := 0; m.Done < o.Size && prev.has(i); i++ {
-			end := min(m.Done+chunkSize, o.Size)
+	if err == nil && prev.Name == name && prev.Kind == "file" && prev.Total == size && prev.BlockSize == 0 && len(prev.Bits) == len(m.Bits) {
+		for i := 0; m.Done < size && prev.has(i); i++ {
+			end := min(m.Done+chunkSize, size)
 			if end > prev.Done || end > st.Size() {
 				break
 			}
@@ -178,31 +198,30 @@ func (e *Engine) openDriveResume(ctx context.Context, g *writeGrant, o DriveWrit
 			m.Done = end
 		}
 	} else if err != nil && !os.IsNotExist(err) && !errors.Is(err, ErrFile) {
-		return nil, err
+		return err
 	}
 	if err := p.File.Truncate(m.Done); err != nil {
-		return nil, err
+		return err
 	}
 	p.pieces = m
 	p.Offset = m.Done
-	p.PrefixSHA = digest(nil)
+
 	if m.Done > 0 {
-		p.PrefixSHA, err = e.fileHash(ctx, io.NewSectionReader(p.File, 0, m.Done))
-		if err != nil {
-			return nil, err
+		if err = e.hashReader(ctx, io.NewSectionReader(p.File, 0, m.Done), h); err != nil {
+			return err
 		}
 	}
+	p.PrefixSHA = hex.EncodeToString(h.Sum(nil))
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if err := p.checkDir(); err != nil {
-		return nil, err
+		return err
 	}
 	if err := m.save(p.path); err != nil {
-		return nil, err
+		return err
 	}
-	ready = true
-	return p, nil
+	return nil
 }
 
 func (p *driveResume) Write(b []byte) (int, error) {
@@ -267,10 +286,17 @@ func (p *driveResume) Close(discard bool) error {
 		return nil
 	}
 	defer p.release()
+	return p.closePayload(discard, false)
+}
+
+func (p *driveResume) closePayload(discard, flush bool) error {
 	discard = discard || p.pieces.Done == 0
 	var err error
 	if !discard && p.Offset != p.pieces.Done {
 		err = p.File.Truncate(p.pieces.Done)
+	}
+	if flush && !discard {
+		err = errors.Join(err, p.File.Sync())
 	}
 	err = errors.Join(err, p.File.Close())
 	p.File = nil

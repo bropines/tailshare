@@ -17,6 +17,9 @@ import (
 // covers disclosure of relative names, sizes and content hashes. Confirm
 // must approve the exact proposed changes before any payload is exchanged.
 type TwoWaySync struct {
+	// Resume retains verified incoming prefixes across interruptions when
+	// both endpoints opt in. A retry still requires a new review.
+	Resume  bool
 	Delete  bool // propagate unchanged deletions only if enabled at both ends
 	Confirm func(context.Context, SyncReview) bool
 }
@@ -59,6 +62,7 @@ type treeManifest struct {
 	Limit  int64
 	Delete bool
 	Files  syncTree
+	Resume bool `json:",omitempty"`
 }
 
 func treeDigest(v any) string {

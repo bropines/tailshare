@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"io"
 	"maps"
 	"net"
@@ -153,10 +154,11 @@ func (s *Service) treeConn(ctx context.Context, t *syncTask, incoming net.Conn) 
 
 type treeSession struct {
 	*Service
-	t     *syncTask
-	ctx   context.Context
-	c     net.Conn
-	first bool
+	t      *syncTask
+	ctx    context.Context
+	c      net.Conn
+	first  bool
+	resume bool
 }
 
 func (x treeSession) round(send, receive func() error) error {
@@ -173,6 +175,11 @@ func (x treeSession) exchangeManifest(local treeManifest) (treeManifest, error) 
 	var other treeManifest
 	const limit = 12 << 20
 	err := x.round(func() error {
+		// A legacy initiator sends the original manifest. Only echo a
+		// resume offer when that initiator has opted in as well.
+		if !x.first {
+			local.Resume = local.Resume && other.Resume
+		}
 		b, err := json.Marshal(local)
 		if err != nil || len(b) > limit {
 			return ts.ErrFile
@@ -236,9 +243,8 @@ func (x treeSession) barrier(phase, digest string) error {
 	})
 }
 
-func (x treeSession) copyBlob(src io.Reader, dst io.Writer, b treeBlob, out bool, buf []byte) error {
-	h := sha256.New()
-	for left := b.file.Bytes; left > 0; {
+func (x treeSession) copyBlob(src io.Reader, dst io.Writer, b treeBlob, out bool, buf []byte, offset int64, h hash.Hash) error {
+	for left := b.file.Bytes - offset; left > 0; {
 		if err := x.ctx.Err(); err != nil {
 			return err
 		}
@@ -282,15 +288,38 @@ func (x treeSession) sendBlob(b treeBlob, buf []byte) error {
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	if _, err = treeRead(x.ctx, root, rel, b.file, buf, tmp); err != nil {
+	prefix := new(syncPrefix)
+	prefix.h = sha256.New()
+	if x.resume && b.file.Bytes > 0 {
+		if err = prefix.read(x.c, b.file.Bytes); err != nil {
+			return err
+		}
+	}
+	var dst io.Writer = tmp
+	if prefix.offset > 0 {
+		dst = io.MultiWriter(tmp, prefix)
+	}
+	if _, err = treeRead(x.ctx, root, rel, b.file, buf, dst); err != nil {
 		return err
 	}
-	paced, release, err := core.SyncUpload(x.ctx, x.engine, io.NewSectionReader(tmp, 0, b.file.Bytes))
+	if !prefix.matches() {
+		prefix.offset = 0
+		prefix.h.Reset()
+	}
+	paced, release, err := core.SyncUpload(x.ctx, x.engine, io.NewSectionReader(tmp, prefix.offset, b.file.Bytes-prefix.offset))
 	if err != nil {
 		return err
 	}
 	defer release()
-	return x.copyBlob(paced, x.c, b, true, buf)
+	if x.resume && b.file.Bytes > 0 {
+		if err = x.syncFileAllowed(x.ctx, x.t, b.path, b.file.Bytes, true); err != nil {
+			return err
+		}
+		if err = binary.Write(x.c, binary.BigEndian, prefix.offset); err != nil {
+			return err
+		}
+	}
+	return x.copyBlob(paced, x.c, b, true, buf, prefix.offset, prefix.h)
 }
 
 func (s *Service) exchangeTrees(ctx context.Context, t *syncTask, previous map[string]string, incoming net.Conn) (map[string]string, error) {
@@ -308,15 +337,20 @@ func (s *Service) exchangeTrees(ctx context.Context, t *syncTask, previous map[s
 	}
 	d, _ := ctx.Deadline()
 	c.SetDeadline(d)
-	x := treeSession{s, t, ctx, c, first}
+	x := treeSession{Service: s, t: t, ctx: ctx, c: c, first: first}
 	mine, err := s.scanTree(ctx, t)
 	if err != nil {
 		return nil, err
 	}
-	local := treeManifest{treeDigest(previous), t.plan.MaxBytes, t.plan.TwoWay.Delete, mine}
+	local := treeManifest{Base: treeDigest(previous), Limit: t.plan.MaxBytes, Delete: t.plan.TwoWay.Delete, Files: mine,
+		Resume: t.plan.TwoWay.Resume && (!first || core.SyncPartialCapable(c))}
 	remote, err := x.exchangeManifest(local)
 	if err != nil {
 		return nil, err
+	}
+	x.resume = local.Resume && remote.Resume
+	if first && remote.Resume && !local.Resume {
+		return nil, ts.ErrProtocol
 	}
 	next, conflicts, err := reconcileTrees(local, remote, previous)
 	if err != nil {
@@ -340,12 +374,33 @@ func (s *Service) exchangeTrees(ctx context.Context, t *syncTask, previous map[s
 		return nil, err
 	}
 	digest := treeDigest(next)
+	if x.resume {
+		digest = syncDigest("partial2/" + digest)
+	}
 	if err = x.barrier("approve", digest); err != nil {
 		return nil, err
 	}
+	var parts *core.SyncPartials
+	if x.resume {
+		parts, err = x.partialStore()
+		if err != nil {
+			return nil, err
+		}
+		defer parts.Close()
+		keep := make([]core.SyncKeep, 0, len(receive))
+		for _, blob := range receive {
+			if blob.file.Bytes > 0 {
+				keep = append(keep, core.SyncKeep{Name: blob.path, SHA: blob.file.SHA, Size: blob.file.Bytes})
+			}
+		}
+		if err = parts.Prune(ctx, keep); err != nil {
+			return nil, err
+		}
+	}
+	var retained, temporary []string
 	blobs := map[string]string{}
 	defer func() {
-		for _, tmp := range blobs {
+		for _, tmp := range temporary {
 			os.Remove(tmp)
 		}
 	}()
@@ -362,12 +417,22 @@ func (s *Service) exchangeTrees(ctx context.Context, t *syncTask, previous map[s
 			if err := x.syncFileAllowed(ctx, t, b.path, b.file.Bytes, false); err != nil {
 				return err
 			}
+			if parts != nil && b.file.Bytes > 0 {
+				path, err := x.receivePartial(parts, b, buf)
+				if err != nil {
+					return err
+				}
+				blobs[b.file.SHA] = path
+				retained = append(retained, path)
+				continue
+			}
 			tmp, err := os.CreateTemp(s.cfg.OutboxDir, ".sync-payload-")
 			if err != nil {
 				return err
 			}
 			blobs[b.file.SHA] = tmp.Name()
-			err = x.copyBlob(c, tmp, b, false, buf)
+			temporary = append(temporary, tmp.Name())
+			err = x.copyBlob(c, tmp, b, false, buf, 0, sha256.New())
 			closeErr := tmp.Close()
 			if err != nil {
 				return err
@@ -393,6 +458,11 @@ func (s *Service) exchangeTrees(ctx context.Context, t *syncTask, previous map[s
 	}
 	if err = x.barrier("committed", digest); err != nil {
 		return nil, err
+	}
+	for _, path := range retained {
+		if err = parts.Discard(path); err != nil {
+			return nil, err
+		}
 	}
 	return treeIndex(next), nil
 }
