@@ -341,7 +341,7 @@ func (q *outbox) deliver(ctx context.Context, n network, j outboxItem) error {
 	if err != nil {
 		return err
 	}
-	e, err := tailshare.New(tailshare.Config{Certificate: cert, Pin: pin, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, BytesPerSecond: prefs.Rate, Compression: prefs.Compression, LowPower: prefs.Eco, MaxStreams: prefs.Streams, Event: func(tailshare.Event) {}})
+	e, err := tailshare.New(tailshare.Config{Authorize: profileACL(q.dir), Certificate: cert, Pin: pin, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, BytesPerSecond: prefs.Rate, Compression: prefs.Compression, LowPower: prefs.Eco, MaxStreams: prefs.Streams, Event: func(tailshare.Event) {}})
 	if err != nil {
 		return err
 	}

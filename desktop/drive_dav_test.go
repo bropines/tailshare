@@ -59,7 +59,19 @@ func TestCatalogDAV(t *testing.T) {
 			t.Fatal(w.Body.String())
 		}
 	}
-	if opened != 1 {
+	for tag, code := range map[string]int{`"abcdef"`: 206, `"older"`: 200, `W/"abcdef"`: 200} {
+		req := httptest.NewRequest("GET", "/secret/tree/a%20&%20b", nil)
+		req.Host = h.host
+		req.RemoteAddr = "127.0.0.1:8888"
+		req.Header.Set("Range", "bytes=1-3")
+		req.Header.Set("If-Range", tag)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != code || w.Header().Get("ETag") != `"abcdef"` {
+			t.Fatal(tag, w.Code, w.Header())
+		}
+	}
+	if opened != 4 {
 		t.Fatal(opened)
 	}
 }

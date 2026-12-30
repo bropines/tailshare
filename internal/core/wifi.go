@@ -76,7 +76,9 @@ func (e *Engine) SendWiFi(ctx context.Context, peer string, w WiFi) error {
 	if err != nil {
 		return err
 	}
-	if err = e.exchange(ctx, peer, "POST", offers, &message{ID: id, Kind: "wifi"}, "accepted"); err != nil {
+	m := message{ID: id, Kind: "wifi"}
+	ctx = e.withUpload(ctx, peer, m)
+	if err = e.exchange(ctx, peer, "POST", offers, &m, "accepted"); err != nil {
 		return err
 	}
 	data, err := json.Marshal(w)

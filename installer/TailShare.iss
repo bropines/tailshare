@@ -4,6 +4,9 @@
 #ifndef Version
 #error Supply /DVersion=X.Y.Z
 #endif
+#ifndef NumericVersion
+#define NumericVersion Version
+#endif
 #ifndef Stage
 #error Supply /DStage=absolute-path-to-extracted-Windows-zip
 #endif
@@ -22,7 +25,7 @@ AppName=TailShare
 AppVersion={#Version}
 AppPublisher=bropines
 AppPublisherURL=https://github.com/bropines/tailshare
-VersionInfoVersion={#Version}
+VersionInfoVersion={#NumericVersion}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0

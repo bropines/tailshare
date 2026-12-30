@@ -136,7 +136,7 @@ func webProbe(ctx context.Context, s *guiSession, c uiCommand) error {
 	if err != nil || tailshare.Fingerprint(cert) != s.fp {
 		return tailshare.ErrUntrusted
 	}
-	cfg := tailshare.Config{Certificate: cert, Dial: n.dial, Identify: n.identify, ValidateReuse: n.validateReuse, Event: func(tailshare.Event) {}, Pin: func(id string) string {
+	cfg := tailshare.Config{Authorize: profileACL(s.dir), Certificate: cert, Dial: n.dial, Identify: n.identify, ValidateReuse: n.validateReuse, Event: func(tailshare.Event) {}, Pin: func(id string) string {
 		pins, err := openPins(s.dir)
 		if err != nil || id != c.ID || pins.get(id) != c.FP || s.pins.get(id) != c.FP {
 			return ""

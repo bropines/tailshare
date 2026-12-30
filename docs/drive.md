@@ -14,9 +14,27 @@ tailshare drive mount --peers A,B --ttl 30m SNAPSHOT
 tailshare drive project --peers A --ttl 15m SNAPSHOT
 ```
 
-Share the snapshot ID privately. It commits to the content and can identify matching data. Every mirror must publish identical bytes independently and authorize the reader. The reader chooses up to 16 different pinned devices. A peer cannot add mirrors. A failed or corrupt extent can be fetched from another source. Fetch rotates requests across mirrors with up to four concurrent reads, bounded by the local stream setting. Only an explicit local basis file can supply matching data. Its bytes and index stay local. The aggregate size is bounded by the configured quota per snapshot, without reserving that space against concurrent exports. Use a private output directory on a filesystem supporting hard links. A complete download uses a temporary file and an exclusive final link.
+Share the snapshot ID privately. It commits to the content and can identify matching data. Every mirror must publish identical bytes independently and authorize the reader. The reader chooses up to 16 different pinned devices. A peer cannot add mirrors. A failed or corrupt extent can be fetched from another source. Fetch rotates requests across mirrors with up to four concurrent reads, bounded by the local stream setting. A local basis file or a verified cache can supply matching data. Their bytes and indexes stay local. The aggregate size is bounded by the configured quota per snapshot, without reserving that space against concurrent exports. Use a private output directory on a filesystem supporting hard links. A complete download uses a temporary file and an exclusive final link.
 
-The [local player bridge](dav.md) exposes a temporary session URL. Treat it as a secret. The CLI writes raw bytes for cat. Each returned extent is verified before use. Pipes cannot retract data if later reads fail. A full get also verifies the aggregate SHA-256 before publication. Partial v2 is for push transfers. Drive fetches do not yet persist interrupted staging files.
+The [local player bridge](dav.md) exposes a temporary session URL. Treat it as a secret. The CLI writes raw bytes for cat. Each returned extent is verified before use. Pipes cannot retract data if later reads fail. A full get also verifies the aggregate SHA-256 before publication. Push transfers use Partial v2. Drive downloads use the verified extent cache described below.
+
+## Resuming a Drive download
+
+Enable a nonzero Drive disk cache budget in the desktop profile before saving. For the CLI, pass a budget in MiB on **both** attempts. For example, run the following command again after a network interruption.
+
+```sh
+tailshare drive get --peers PUBLISHER_ID --disk 2048 SNAPSHOT ./new.mp4
+```
+
+Choose the same snapshot in the same profile and an unused destination path. The path can change between attempts. A fresh request must still reach a trusted publisher of the same snapshot. No automatic reconnect or background retry is started. Changing the content changes the snapshot ID. An explicit `--basis OLD_FILE` allows matching extents from another version to be reused in addition to the cache.
+
+The SDK's `SmartReader.Fetch(ctx, writer, basis)` checks the size and SHA-256 of each cached extent. It fetches missing or corrupt extents from an allowed peer and verifies the whole-file SHA-256. The CLI and native `drive-get` completion messages report `reused` as plaintext bytes supplied locally by cache hits, basis matches and duplicate in-flight reads. This is separate from network overhead.
+
+The disk quota covers cached block contents shared by snapshots in this profile. Allow additional space for the output and metadata. Before retrying, blocks may be evicted to satisfy the quota. During a full export, retained blocks waiting to be read are protected from eviction by earlier misses. If space is unavailable the transfer can still continue without caching new blocks. A small budget can save only part of the transfer. With a zero budget nothing persists between readers. An interrupted export never creates an offline pin.
+
+A handled failure or cancellation discards the temporary output file. Verified cache blocks can remain until eviction or explicit cache clearing. A process kill can leave a hidden `.tailshare-drive-*` staging file near the destination. It is never trusted or reused. Only remove known abandoned staging files after stopping the client. The private disk cache is unencrypted. Clearing it also removes offline pins. See [cache management](cache.md).
+
+To reproduce the restart test, run `go -C desktop test -count=1 -run '^TestDriveRecovery$' -v .`. Set `TAILSHARE_DRIVE_LARGE=1` for a 512 MiB + 123 byte fixture. A loopback publisher serves two independent client processes over mTLS, with a forced connection loss on the first attempt.
 
 ## Windows projection
 
@@ -54,3 +72,9 @@ The pin command prints PROFILE and the snapshot ID. Offline CLI operations work 
 `tailshare drive dav --peers PUBLISHER_ID --ttl 30m` prints a private loopback HTTP URL. The URL grants local access to a fixed catalog. Keep it out of logs, browser history and chat. The bridge supports OPTIONS, PROPFIND at depth 0 or 1, HEAD and GET with a single range. It rejects writes, redirects to other hosts and browser-origin requests. It serializes reads and can retain one reader across requests for two seconds before rechecking the remote index. Cached bytes and metadata may outlive revocation. End the local bridge to discard its catalog. GUI mounts use memory only inside TailShare. System caches are independent.
 
 These adapters never propagate local writes. Use [sync exchange](sync.md) for two-way edits.
+
+### Verified inbox downloads
+
+An SDK host can call `RemoteDrive.SaveToInbox(ctx)` after an explicit download action. It reserves the snapshot size against the same inbox quota as ordinary transfers, checks the digest and publishes a randomly named `.bin` in the private receive directory. The caller gets the path and manages export and deletion. This method does not retain failed downloads or emit receive offers. Use SmartReader for a resumable external destination.
+
+For a Finder smoke test run `python3 tests/mac-drive/finder.py --manual` on macOS with a graphical session. The test uses a synthetic catalog and a read-only WebDAV mount. The Mac privacy settings for an SSH session can prevent reads even when Finder and Quick Look work.

@@ -254,3 +254,7 @@ Android hosts can keep importing the root BSD SDK with no new dependencies. Do n
 ## Optional Drive catalogs
 
 Use `PublishDrive(ctx, peer, fingerprint, items, ttl)` only after local folder selection and approval. Keep the checked Item.Open callbacks available through revocation. Keep the engine serving. Cancellation, expiration, StopDrive or replacement closes the dynamic publication. A separately configured static Drive remains independent. ListDrive returns portable display paths and opaque content IDs. Treat paths as untrusted display text. Request bytes with OpenDrive and verify complete exports against SHA256. See [Drive](docs/drive.md), [SmartReader](docs/cache.md) and the [Apple bridge](apple/README.md).
+
+## Дополнительные ограничения по устройствам
+
+Пакет `github.com/bropines/tailshare/acl` принимает [JSON версии 1](docs/acl.md). Передайте `policy.Allow` в `Config.Authorize` после успешного `policy, err := acl.Parse(data)`. При ошибке отклоните изменение или запретите обмен. Отсутствие обработчика сохраняет прежнее поведение. Для смены правил без перезапуска можно использовать atomic.Pointer[acl.Policy] и передать замыкание, читающее текущую политику. Обработчик вызывается конкурентно, включая проверки блоков. Он не должен изменять состояние передачи или выдавать согласие.

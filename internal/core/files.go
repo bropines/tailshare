@@ -432,6 +432,7 @@ func (e *Engine) sendOpenFile(ctx context.Context, peer string, f *os.File, name
 	if !validFile(m, e.cfg.MaxFileSize) {
 		return ErrFile
 	}
+	ctx = e.withUpload(ctx, peer, m)
 	if !legacy {
 		err = e.exchange(ctx, peer, "POST", fastOffers, &m, "accepted")
 		if err != nil && err != errLegacyOffer {
@@ -566,6 +567,10 @@ var writing sync.Map
 
 func (e *Engine) receiveFile(peer, id string, r io.Reader, length int64, c net.Conn) (result error) {
 	e.mu.Lock()
+	if !e.payloadAllowedLocked(peer, id) {
+		e.mu.Unlock()
+		return ErrRejected
+	}
 	o := e.pending[id]
 	if o == nil || o.peer != peer || o.pin != e.cfg.Pin(peer) || !o.accepted || o.abort != nil || e.ctx.Err() != nil || (o.meta.Kind != "file" && o.meta.Kind != "image") || !o.timer.Stop() {
 		e.mu.Unlock()
@@ -661,9 +666,10 @@ func (e *Engine) receiveFile(peer, id string, r io.Reader, length int64, c net.C
 		os.Remove(part)
 		return ErrFile
 	}
+	allowed := e.admits(o)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if ctx.Err() != nil || e.pending[id] != o || e.cfg.Pin(peer) != o.pin {
+	if !allowed || ctx.Err() != nil || e.pending[id] != o || e.cfg.Pin(peer) != o.pin {
 		return ErrClosed
 	}
 	dst := filepath.Join(e.cfg.ReceiveDir, o.localID+".bin")

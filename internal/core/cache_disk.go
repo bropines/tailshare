@@ -23,6 +23,7 @@ func (k cacheKey) name() string { return hex.EncodeToString(k.hash[:]) + ".blk" 
 type cacheEntry struct {
 	key  cacheKey
 	data []byte // nil in the disk LRU
+	held bool   // present at the start of an export and still needed
 }
 type cacheLRU struct {
 	limit, used int64
@@ -35,14 +36,20 @@ func newLRU(limit int64) cacheLRU {
 }
 func (l *cacheLRU) touch(k cacheKey) *cacheEntry {
 	if e := l.entries[k]; e != nil {
-		l.order.MoveToFront(e)
-		return e.Value.(*cacheEntry)
+		item := e.Value.(*cacheEntry)
+		if item.held {
+			item.held = false
+			l.entries[k] = l.order.PushFront(item)
+		} else {
+			l.order.MoveToFront(e)
+		}
+		return item
 	}
 	return nil
 }
 func (l *cacheLRU) add(k cacheKey, b []byte) {
 	if l.touch(k) == nil {
-		l.entries[k] = l.order.PushFront(&cacheEntry{k, b})
+		l.entries[k] = l.order.PushFront(&cacheEntry{key: k, data: b})
 		l.used += int64(k.size)
 	}
 }
@@ -53,8 +60,31 @@ func (l *cacheLRU) remove(k cacheKey) {
 		l.used -= int64(k.size)
 	}
 }
+
+// During a full export, a miss at the beginning of a large file must not
+// evict a saved extent near the end. Take the initial entries out of the
+// eviction queue. touch requeues each after its first read, even if corrupt.
+// The bytes remain included in the quota until actually removed.
+func (l *cacheLRU) hold() {
+	for _, e := range l.entries {
+		l.order.Remove(e)
+		e.Value.(*cacheEntry).held = true
+	}
+}
+
+func (l *cacheLRU) release() {
+	for k, e := range l.entries {
+		if e.Value.(*cacheEntry).held {
+			l.touch(k)
+		}
+	}
+}
+
 func (l *cacheLRU) reserve(n int64, dir string) error {
 	for l.used > l.limit-n {
+		if l.order.Len() == 0 {
+			return ErrBusy
+		}
 		k := l.order.Back().Value.(*cacheEntry).key
 		if dir != "" {
 			if err := removeCacheFile(filepath.Join(dir, k.name())); err != nil {

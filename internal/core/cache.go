@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"io"
+	"os"
 	"path/filepath"
 	"sync"
 )
@@ -21,6 +22,7 @@ type cacheFlight struct {
 	done          chan struct{}
 	cancel        context.CancelFunc
 	waiters       int
+	remote        bool
 	data          []byte
 	err, storeErr error
 }
@@ -28,20 +30,20 @@ type cacheFlight struct {
 // SmartReader shares immutable blocks across concurrent requests. Close
 // releases the directory lease and cancels outstanding requests.
 type SmartReader struct {
-	drive             *RemoteDrive
-	ctx               context.Context
-	cancel            context.CancelFunc
-	mu                sync.Mutex
-	wg                sync.WaitGroup
-	once              sync.Once
-	ram, disk         cacheLRU
-	dir               string
-	pool              *cachePool
-	unique            int64
-	pending           map[cacheKey]*cacheFlight
-	prefetch, pinning bool
-	speculative       *cacheFlight
-	last              int
+	drive                        *RemoteDrive
+	ctx                          context.Context
+	cancel                       context.CancelFunc
+	mu                           sync.Mutex
+	wg                           sync.WaitGroup
+	once                         sync.Once
+	ram, disk                    cacheLRU
+	dir                          string
+	pool                         *cachePool
+	unique                       int64
+	pending                      map[cacheKey]*cacheFlight
+	prefetch, pinning, exporting bool
+	speculative                  *cacheFlight
+	last                         int
 }
 
 func (r *RemoteDrive) SmartReader(ctx context.Context, cfg CacheConfig) (*SmartReader, error) {
@@ -124,6 +126,7 @@ func (c *SmartReader) start(i int) *cacheFlight {
 				f.err = ErrFile
 			} else {
 				c.mu.Unlock()
+				f.remote = true
 				f.data, f.err = c.drive.block(ctx, i)
 				c.mu.Lock()
 			}
@@ -145,6 +148,13 @@ func (c *SmartReader) start(i int) *cacheFlight {
 }
 
 func (c *SmartReader) block(ctx context.Context, i int, pin bool) ([]byte, error) {
+	return c.readBlock(ctx, i, pin, nil)
+}
+
+func (c *SmartReader) readBlock(ctx context.Context, i int, pin bool, reused *bool) ([]byte, error) {
+	if !c.drive.canRead() {
+		return nil, ErrRejected
+	}
 	k := keyOf(c.drive.parts[i])
 	c.mu.Lock()
 	if err := c.status(ctx); err != nil {
@@ -153,7 +163,12 @@ func (c *SmartReader) block(ctx context.Context, i int, pin bool) ([]byte, error
 	}
 	if !pin {
 		if hit := c.ram.touch(k); hit != nil {
-			c.ahead(i)
+			if reused != nil {
+				*reused = true
+				c.disk.touch(k)
+			} else {
+				c.ahead(i)
+			}
 			c.mu.Unlock()
 			return hit.data, nil
 		}
@@ -177,6 +192,9 @@ func (c *SmartReader) block(ctx context.Context, i int, pin bool) ([]byte, error
 	case <-c.ctx.Done():
 		return nil, ErrClosed
 	case <-f.done:
+		if !c.drive.canRead() {
+			return nil, ErrRejected
+		}
 		if err := c.status(ctx); err != nil {
 			return nil, err
 		}
@@ -185,6 +203,10 @@ func (c *SmartReader) block(ctx context.Context, i int, pin bool) ([]byte, error
 		}
 		if pin {
 			return f.data, f.storeErr
+		}
+		if reused != nil {
+			*reused = !f.remote
+			return f.data, nil
 		}
 		c.mu.Lock()
 		c.ahead(i)
@@ -243,6 +265,37 @@ func (c *SmartReader) WriteRange(ctx context.Context, w io.Writer, offset, lengt
 	return nil
 }
 
+// Fetch writes the full snapshot to a private staging writer and verifies
+// the aggregate SHA-256. The return value counts bytes served by the cache,
+// a matching local basis, or an already requested extent. Disk caching is
+// best effort. Reopen the same snapshot with the same cache directory after
+// an interruption. Only one Fetch or Pin can run per reader at a time.
+func (c *SmartReader) Fetch(ctx context.Context, w io.Writer, basis *os.File) (int64, error) {
+	c.mu.Lock()
+	if c.pinning || c.exporting {
+		c.mu.Unlock()
+		return 0, ErrBusy
+	}
+	if err := c.status(ctx); err != nil {
+		c.mu.Unlock()
+		return 0, err
+	}
+	c.exporting = true
+	c.disk.hold()
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.disk.release()
+		c.exporting = false
+		c.mu.Unlock()
+	}()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(c.ctx, cancel)
+	defer stop()
+	return c.drive.fetch(ctx, w, basis, c)
+}
+
 // Pin persists every verified extent and publishes the index only once
 // the complete file matches its declared SHA-256.
 func (c *SmartReader) Pin(ctx context.Context) error { return c.PinNamed(ctx, "") }
@@ -254,7 +307,7 @@ func (c *SmartReader) PinNamed(ctx context.Context, name string) error {
 		return ErrFile
 	}
 	c.mu.Lock()
-	if c.pinning {
+	if c.pinning || c.exporting {
 		c.mu.Unlock()
 		return ErrBusy
 	}
@@ -284,6 +337,9 @@ func (c *SmartReader) PinNamed(ctx context.Context, name string) error {
 		}
 		h.Write(b)
 	}
+	if !c.drive.canRead() {
+		return ErrRejected
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.status(ctx); err != nil {
@@ -304,7 +360,7 @@ func (c *SmartReader) PinNamed(ctx context.Context, name string) error {
 func (c *SmartReader) Clear() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.pinning || len(c.pending) != 0 {
+	if c.exporting || c.pinning || len(c.pending) != 0 {
 		return ErrBusy
 	}
 	if c.ctx.Err() != nil {

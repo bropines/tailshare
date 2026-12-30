@@ -104,6 +104,8 @@ func main() {
 		err = runBrowser(ctx, os.Args[1:])
 	case len(os.Args) == 2 && os.Args[1] == "browser-host":
 		err = runBrowser(ctx, nil)
+	case len(os.Args) > 1 && os.Args[1] == "acl":
+		err = aclCLI(ctx, &local.Client{}, os.Args[2:], os.Stdout)
 	case len(os.Args) > 1 && os.Args[1] == "rules":
 		err = runRules(ctx, os.Args[2:])
 	case len(os.Args) > 1 && os.Args[1] == "nearby":
@@ -284,7 +286,7 @@ func runConsole(ctx context.Context, n network, a *lan.Adapter, selfID, host str
 		return err
 	}
 	events := make(chan tailshare.Event, 128)
-	listener, engine, err := listenAndOpen(n, a, net.Listen, tailshare.Config{
+	listener, engine, err := listenAndOpen(n, a, net.Listen, tailshare.Config{Authorize: profileACL(dir),
 		MarkFile: markDownload, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, Compression: prefs.Compression, LowPower: prefs.Eco, MaxStreams: prefs.Streams, ReceiveDir: inbox, Certificate: cert, Identify: identify, Dial: dial, Pin: pins.get,
 		Event: func(e tailshare.Event) {
 			if e.Type == "progress" && len(events) > 32 {

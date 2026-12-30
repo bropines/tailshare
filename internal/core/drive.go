@@ -170,19 +170,21 @@ func (e *Engine) serveDrive(c net.Conn, peer, pin, path string) {
 	}
 	defer release()
 	var data []byte
+	var publication *catalog
 	if d == nil || id != d.id || d.acl[peer] != pin {
 		var done func()
-		var scope context.Context
-		scope, d, data, done = e.catalogRequest(c, peer, pin, id, key)
+		publication, d, data, done = e.catalogRequest(c, peer, pin, id, key)
 		if done == nil {
 			return
 		}
 		defer done()
-		cancelScope := context.AfterFunc(scope, cancel)
+		cancelScope := context.AfterFunc(publication.ctx, cancel)
 		defer cancelScope()
-		if scope.Err() != nil {
+		if publication.ctx.Err() != nil {
 			return
 		}
+	} else if !e.driveAllowed(peer, pin, "drive-publish", "", true) || !e.driveAllowed(peer, pin, "drive", id, true) {
+		return
 	}
 	if d != nil {
 		if d.total > e.cfg.MaxFileSize {
@@ -204,7 +206,16 @@ func (e *Engine) serveDrive(c net.Conn, peer, pin, path string) {
 			return
 		}
 	}
-	if ctx.Err() != nil || e.cfg.Pin(peer) != pin {
+	// The file provider and storage may have blocked since the first check.
+	// Revalidate the original publication, even if a new one has replaced it.
+	root := ""
+	if publication != nil {
+		root = publication.root
+	}
+	if !e.driveAllowed(peer, pin, "drive-publish", root, true) || !e.driveAllowed(peer, pin, "drive", id, true) {
+		return
+	}
+	if ctx.Err() != nil || publication != nil && publication.ctx.Err() != nil || e.cfg.Pin(peer) != pin {
 		return
 	}
 	c.SetDeadline(time.Now().Add(5 * time.Minute))
@@ -237,6 +248,9 @@ func (r *RemoteDrive) get(ctx context.Context, p drivePeer, key string, limit in
 	if r.e.cfg.Pin(p.id) != p.pin {
 		return nil, ErrUntrusted
 	}
+	if !r.e.driveAllowed(p.id, p.pin, "drive", r.id, false) {
+		return nil, ErrRejected
+	}
 	raw, err := r.e.cfg.Dial(ctx, p.id)
 	if err != nil {
 		return nil, err
@@ -249,7 +263,11 @@ func (r *RemoteDrive) get(ctx context.Context, p drivePeer, key string, limit in
 	if err != nil {
 		return nil, err
 	}
-	if digest(c.ConnectionState().PeerCertificates[0].Raw) != p.pin {
+	// Recheck after dial and TLS before disclosing the snapshot ID.
+	if !r.e.driveAllowed(p.id, p.pin, "drive", r.id, false) {
+		return nil, ErrRejected
+	}
+	if digest(c.ConnectionState().PeerCertificates[0].Raw) != p.pin || r.e.cfg.Pin(p.id) != p.pin {
 		return nil, ErrUntrusted
 	}
 	c.SetDeadline(time.Now().Add(5 * time.Minute))
@@ -264,6 +282,9 @@ func (r *RemoteDrive) get(ctx context.Context, p drivePeer, key string, limit in
 	lim.N = int64(limit)
 	b := make([]byte, res.ContentLength)
 	_, err = io.ReadFull(res.Body, b)
+	if err == nil && !r.e.driveAllowed(p.id, p.pin, "drive", r.id, false) {
+		return nil, ErrRejected
+	}
 	if err == nil && r.e.cfg.Pin(p.id) != p.pin {
 		return nil, ErrUntrusted
 	}
@@ -366,6 +387,9 @@ func (c *DriveReader) readBlock(ctx context.Context, i int) ([]byte, error) {
 	if c.drive.e.ctx.Err() != nil {
 		return nil, ErrClosed
 	}
+	if !c.drive.canRead() {
+		return nil, ErrRejected
+	}
 	c.mu.Lock()
 	slot := &c.slots[i%2]
 	if slot.index == i && slot.data != nil {
@@ -412,11 +436,24 @@ func (r *RemoteDrive) ReadAt(b []byte, off int64) (int, error) {
 // successful return also verifies the whole-file hash. Never publish earlier.
 // Optional basis is read-only and stays local. Return value counts reused bytes.
 func (r *RemoteDrive) Fetch(ctx context.Context, w io.Writer, basis *os.File) (int64, error) {
+	return r.fetch(ctx, w, basis, nil)
+}
+
+func (r *RemoteDrive) fetch(ctx context.Context, w io.Writer, basis *os.File, cache *SmartReader) (int64, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stop := context.AfterFunc(r.e.ctx, cancel)
-	defer stop()
-	if r.e.ctx.Err() != nil {
+	window := 1
+	if r.e != nil {
+		stop := context.AfterFunc(r.e.ctx, cancel)
+		defer stop()
+		if r.e.ctx.Err() != nil {
+			return 0, ErrClosed
+		}
+		window = min(4, r.e.cfg.MaxStreams)
+		if !r.canRead() {
+			return 0, ErrRejected
+		}
+	} else if cache == nil {
 		return 0, ErrClosed
 	}
 	local := map[[32]byte]extent{}
@@ -439,7 +476,6 @@ func (r *RemoteDrive) Fetch(ctx context.Context, w io.Writer, basis *os.File) (i
 	}
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
-	window := min(4, r.e.cfg.MaxStreams)
 	// One future per distinct in-flight chunk. Repeated extents share a
 	// read without retaining any payload after the last reference is written.
 	type future struct {
@@ -471,6 +507,10 @@ func (r *RemoteDrive) Fetch(ctx context.Context, w io.Writer, basis *os.File) (i
 					return
 				}
 			}
+			if cache != nil {
+				f.data, f.err = cache.readBlock(ctx, i, false, &f.local)
+				return
+			}
 			b, err := r.block(ctx, i)
 			f.result = result{data: b, err: err}
 		}()
@@ -497,6 +537,9 @@ func (r *RemoteDrive) Fetch(ctx context.Context, w io.Writer, basis *os.File) (i
 		if err := ctx.Err(); err != nil {
 			return reused, err
 		}
+		if r.e != nil && !r.canRead() {
+			return reused, ErrRejected
+		}
 		if _, err := dest.Write(v.data); err != nil {
 			return reused, err
 		}
@@ -509,6 +552,9 @@ func (r *RemoteDrive) Fetch(ctx context.Context, w io.Writer, basis *os.File) (i
 	}
 	if !bytes.Equal(h.Sum(nil), r.sum[:]) {
 		return reused, ErrFile
+	}
+	if !r.canRead() {
+		return reused, ErrRejected
 	}
 	return reused, ctx.Err()
 }

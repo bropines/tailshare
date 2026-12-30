@@ -1,0 +1,219 @@
+//go:build windows && (amd64 || arm64)
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/bropines/tailshare"
+	"golang.org/x/sys/windows"
+)
+
+// Compare the registered root with the same volume's unregistered baseline.
+func rootStatus(name string) uint32 {
+	var buf [4096]byte
+	var used uint32
+	r, _, _ := cloudDLL.NewProc("CfGetSyncRootInfoByPath").Call(uintptr(unsafe.Pointer(wide(name))), 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&used)))
+	return uint32(r)
+}
+
+func TestCloudRealWindows(t *testing.T) {
+	dir, err := os.MkdirTemp("", "TS-cloud-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(dir)
+	base := rootStatus(dir)
+	if base == 0 {
+		t.Fatal("temporary folder already managed")
+	}
+	data := map[string][]byte{}
+	rows := []tailshare.DriveEntry{}
+	for i, name := range []string{"Ranges.bin", "Catalog/Sample.bin"} {
+		b := make([]byte, (64-i*62)<<20+137)
+		for j := range b {
+			b[j] = byte(j*73 + j/7919 + i)
+		}
+		key := fmt.Sprintf("%x", sha256.Sum256(b))
+		data[key] = b
+		rows = append(rows, tailshare.DriveEntry{Name: name, Size: int64(len(b)), ID: key})
+	}
+	plan, err := planProjection(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := catalogHydration{plan: plan, gate: make(chan struct{}, 1), open: func(ctx context.Context, key string) (projectionReader, error) {
+		b, ok := data[key]
+		if !ok {
+			return nil, tailshare.ErrFile
+		}
+		return &cloudTestReader{testSource: &testSource{Reader: bytes.NewReader(b)}}, nil
+	}}
+	var counts [2]atomic.Int64
+	var partial atomic.Bool
+	read := func(ctx context.Context, id [32]byte, n, off, length int64, emit func(int64, []byte) error) error {
+		i := 0
+		if fmt.Sprintf("%x", id) == rows[1].ID {
+			i = 1
+		}
+		err := h.read(ctx, id, n, off, length, emit)
+		if err == nil {
+			counts[i].Add(length)
+			if i == 0 && off == 35<<20 && length == 4096 {
+				partial.Store(true)
+			}
+		}
+		t.Logf("FETCH_DATA file=%d offset=%d length=%d result=%v", i, off, length, err)
+		return err
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 90*time.Second)
+	defer stop()
+	r, w := io.Pipe()
+	defer r.Close()
+	done := make(chan error, 1)
+	go func() {
+		err := cloudRun(ctx, dir, time.Minute*2, w, plan, false, read)
+		w.CloseWithError(err)
+		done <- err
+	}()
+	var m struct{ Path string }
+	err = json.NewDecoder(r).Decode(&m)
+	if err != nil {
+		stop()
+		t.Fatalf("projection: %v (provider %v)", err, <-done)
+	}
+	defer func() {
+		stop()
+		if err := <-done; err != nil {
+			t.Errorf("disconnect/unregister: %v", err)
+			return
+		}
+		if filepath.Dir(m.Path) != dir {
+			t.Error("unexpected root")
+			return
+		}
+		if _, err := os.Stat(m.Path); os.IsNotExist(err) {
+			if err = os.Mkdir(m.Path, 0700); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+		if got := rootStatus(m.Path); got != 0x80070000|uint32(windows.ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT) && !(got == base && got == 0x80070001) {
+			t.Errorf("root still registered or unexpected status %#x baseline %#x", got, base)
+			return
+		}
+		t.Logf("unregistered, status %#x (outside a sync root)", base)
+		// Only remove the known test files after unregistering. Never recurse.
+		for _, row := range rows {
+			p := filepath.Join(m.Path, row.Name)
+			if fi, e := os.Lstat(p); e == nil && fi.Mode().IsRegular() {
+				if e = os.Chmod(p, 0600); e == nil {
+					e = os.Remove(p)
+				}
+				if e != nil {
+					t.Error(e)
+				}
+			}
+		}
+		os.Remove(filepath.Join(m.Path, "Catalog"))
+		if err := os.Remove(m.Path); err != nil {
+			t.Error(err)
+		}
+	}()
+	if filepath.Dir(m.Path) != dir || rootStatus(m.Path) != 0 {
+		t.Fatal("not registered")
+	}
+	t.Log("registered")
+	filename := filepath.Join(m.Path, rows[0].Name)
+	body := data[rows[0].ID]
+	func() {
+		const start = 35 << 20
+		meta, e := windows.CreateFile(wide(filename), windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer windows.CloseHandle(meta)
+		if e = cloudCall(cloudDLL.NewProc("CfHydratePlaceholder"), uintptr(meta), start, 4096, 0, 0); e != nil {
+			t.Fatal(e)
+		}
+		h, e := windows.CreateFile(wide(filename), windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_NO_BUFFERING|windows.FILE_FLAG_RANDOM_ACCESS, 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer windows.CloseHandle(h)
+
+		if _, e = windows.Seek(h, start, io.SeekStart); e != nil {
+			t.Fatal(e)
+		}
+		buf := make([]byte, 8192)
+		index := int(-uintptr(unsafe.Pointer(&buf[0])) & 4095)
+		page := buf[index : index+4096]
+		var n uint32
+		if e = windows.ReadFile(h, page, &n, nil); e != nil || n != 4096 || !bytes.Equal(page, body[start:start+4096]) {
+			t.Fatalf("direct read: %v bytes=%d", e, n)
+		}
+		t.Log("unbuffered read 4096 bytes OK")
+	}()
+	f, err := os.Open(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, pos := range []int{3<<20 + 53, len(body) - 137, 0} {
+		b := make([]byte, 8193)
+		n, err := f.ReadAt(b, int64(pos))
+		want := body[pos:min(len(body), pos+len(b))]
+		if !bytes.Equal(b[:n], want) || (n < len(b) && err != io.EOF) || (n == len(b) && err != nil) {
+			t.Fatalf("range %d: %v (%d bytes)", pos, err, n)
+		}
+		t.Logf("ReadAt offset=%d bytes=%d OK", pos, n)
+	}
+	dst := filepath.Join(dir, "Copy")
+	if err = os.Mkdir(dst, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(dst)
+	copyPath := filepath.Join(dst, "Sample.bin")
+	defer func() { os.Chmod(copyPath, 0600); os.Remove(copyPath) }()
+	// Use the Explorer shell copy engine without changing the clipboard.
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop';$shell=New-Object -ComObject Shell.Application;$src=$shell.NameSpace($env:TS_SRC);$dst=$shell.NameSpace($env:TS_DST);$item=$src.ParseName('Sample.bin');if(!$item -or !$dst){throw 'shell namespace'};$dst.CopyHere($item,0x614)`)
+	cmd.Env = append(os.Environ(), "TS_SRC="+filepath.Join(m.Path, "Catalog"), "TS_DST="+dst)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Explorer Shell: %v %s", err, out)
+	}
+	for {
+		b, e := os.ReadFile(copyPath)
+		if e == nil && int64(len(b)) == rows[1].Size {
+			if fmt.Sprintf("%x", sha256.Sum256(b)) != rows[1].ID {
+				t.Fatal("shell copy checksum")
+			}
+			t.Logf("Explorer CopyHere bytes=%d SHA256=%s", len(b), rows[1].ID)
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("copy timed out: %v", e)
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	if !partial.Load() {
+		t.Error("expected 4 KiB FETCH_DATA at 35 MiB; check for eager hydration")
+	}
+	for i := range counts {
+		if counts[i].Load() == 0 {
+			t.Errorf("no hydration for file %d", i)
+		}
+	}
+}

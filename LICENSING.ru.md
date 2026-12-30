@@ -4,7 +4,7 @@
 
 | Компонент | Лицензия |
 | --- | --- |
-| Go SDK, включая `go.mod`, `tailshare.go`, `internal/`, `lan/`, `apple/`, `examples/` и `SDK.md` | [BSD-3-Clause](LICENSES/BSD-3-Clause.txt) |
+| Go SDK, включая `go.mod`, `tailshare.go`, `internal/`, `acl/`, `lan/`, `apple/`, `examples/` и `SDK.md` | [BSD-3-Clause](LICENSES/BSD-3-Clause.txt) |
 | Настольные клиенты, CLI, веб-интерфейс, расширения, установщики и остальные собственные материалы проекта | [AGPL-3.0-only](LICENSES/AGPL-3.0-only.txt) |
 | Зависимости и сторонние материалы | [Собственные условия](THIRD_PARTY.md) |
 

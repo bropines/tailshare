@@ -95,7 +95,7 @@ func syncCLI(ctx context.Context, api localAPI, args []string, out, diag io.Writ
 		if err != nil {
 			return err
 		}
-		e, err := tailshare.New(tailshare.Config{Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, BytesPerSecond: prefs.Rate, Compression: prefs.Compression, LowPower: prefs.Eco, MaxStreams: prefs.Streams, Event: func(tailshare.Event) {}, Pin: func(peer string) string {
+		e, err := tailshare.New(tailshare.Config{Authorize: profileACL(dir), Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, BytesPerSecond: prefs.Rate, Compression: prefs.Compression, LowPower: prefs.Eco, MaxStreams: prefs.Streams, Event: func(tailshare.Event) {}, Pin: func(peer string) string {
 			current, err := openPins(dir)
 			if err != nil || peer != *id || current.get(peer) != pin {
 				return ""

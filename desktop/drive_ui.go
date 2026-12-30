@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -264,7 +263,11 @@ func (s *guiSession) readDrive(ctx context.Context, c uiCommand, m uiMsg) error 
 		if len(c.Paths) != 1 || !filepath.IsAbs(c.Paths[0]) {
 			return errUsage
 		}
-		return saveDrive(ctx, r, c.Paths[0])
+		reused, err := saveDrive(ctx, r, c.Paths[0], nil)
+		if err == nil {
+			m["reused"] = reused
+		}
+		return err
 	case "drive-preview":
 		var b bytes.Buffer
 		if err := r.WriteRange(ctx, &b, 0, min(65536, r.Size())); err != nil {
@@ -284,33 +287,72 @@ func (s *guiSession) readDrive(ctx context.Context, c uiCommand, m uiMsg) error 
 	}
 	return errUsage
 }
-func saveDrive(ctx context.Context, r *tailshare.SmartReader, path string) error {
+
+// Both the plain SDK and a cache-backed reader verify every extent and the
+// complete SHA-256 before returning successfully. Never expose a partial copy.
+type driveFetcher interface {
+	Size() int64
+	Fetch(context.Context, io.Writer, *os.File) (int64, error)
+}
+
+func saveDrive(ctx context.Context, r driveFetcher, path string, basis *os.File) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return 0, err
+	}
+	if _, err = os.Lstat(path); !os.IsNotExist(err) {
+		return 0, fmt.Errorf("destination unavailable")
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".tailshare-drive-*")
 	if err != nil {
-		return err
+		return 0, err
 	}
-	defer os.Remove(f.Name())
+	created, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return 0, err
+	}
+	// A concurrent replacement must never be published or removed.
+	owned := func() bool {
+		info, err := os.Lstat(f.Name())
+		return err == nil && info.Mode().IsRegular() && os.SameFile(created, info)
+	}
+	defer func() {
+		if owned() {
+			os.Remove(f.Name())
+		}
+	}()
 	defer f.Close()
-	h := sha256.New()
-	if err = r.WriteRange(ctx, io.MultiWriter(f, h), 0, r.Size()); err != nil {
-		return err
+	saved, err := r.Fetch(ctx, f, basis)
+	if err != nil {
+		return saved, err
 	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != r.SHA256() {
-		return tailshare.ErrFile
+	info, err := f.Stat()
+	if err != nil {
+		return saved, err
+	}
+	if info.Size() != r.Size() {
+		return saved, tailshare.ErrFile
 	}
 	if err = f.Sync(); err != nil {
-		return err
+		return saved, err
 	}
 	if err = f.Close(); err != nil {
-		return err
+		return saved, err
+	}
+	if !owned() {
+		return saved, tailshare.ErrFile
 	}
 	if err = markDownload(f.Name()); err != nil {
-		return err
+		return saved, err
 	}
 	if err = ctx.Err(); err != nil {
-		return err
+		return saved, err
 	}
-	return os.Link(f.Name(), path)
+	return saved, os.Link(f.Name(), path)
 }
 
 type driveReady func(string) error

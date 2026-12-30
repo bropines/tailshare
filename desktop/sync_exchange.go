@@ -111,7 +111,7 @@ func syncCommand(ctx context.Context, api localAPI, args []string, out, diag io.
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	cfg := tailshare.Config{Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, ReceiveDir: tmp, MarkFile: markDownload, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, Compression: prefs.Compression, LowPower: prefs.Eco, MaxStreams: prefs.Streams,
+	cfg := tailshare.Config{Authorize: profileACL(profile), Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, ReceiveDir: tmp, MarkFile: markDownload, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, Compression: prefs.Compression, LowPower: prefs.Eco, MaxStreams: prefs.Streams,
 		Pin: func(id string) string {
 			p, err := openPins(profile)
 			if err != nil || id != peer || p.get(id) != pin {

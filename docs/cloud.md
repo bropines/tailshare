@@ -1,6 +1,6 @@
 # Experimental Windows folder projection
 
-Use a disposable local NTFS profile on Windows x64 or ARM64 with the [Cloud Files API](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/nf-cfapi-cfregistersyncroot). Explorer lifecycle tests on a real Windows system are pending.
+Use a disposable local NTFS profile on Windows x64 or ARM64 with the [Cloud Files API](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/nf-cfapi-cfregistersyncroot). On Windows x64 the [integration test](../tests/windows-cloud/run.ps1) verified registration, a 4 KiB hydration request at 36 MiB, a hash-checked copy through Explorer Shell automation, and unregistration. An ordinary open hydrated the remaining ranges. ARM64 runtime behaviour is unverified.
 
 Pair the two peers first. On the publisher, share a folder with the reader's trusted ID and leave the process running.
 

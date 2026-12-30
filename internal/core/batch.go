@@ -228,6 +228,7 @@ func (e *Engine) sendBatch(ctx context.Context, peer string, items []Item, parts
 		return err
 	}
 	m := message{ID: id, Kind: "batch", Name: fmt.Sprintf("%d items", len(list)), Total: total, Entries: list, Chunks: true}
+	ctx = e.withUpload(ctx, peer, m)
 	if err = e.exchange(ctx, peer, "POST", batchOffers, &m, "accepted"); err != nil {
 		return err
 	}

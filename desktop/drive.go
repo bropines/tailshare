@@ -103,7 +103,7 @@ func runDrive(ctx context.Context, api localAPI, args []string, out io.Writer) e
 	if err = prefs.validate(); err != nil {
 		return err
 	}
-	cfg := tailshare.Config{Certificate: cert, Identify: n.identify, Dial: n.dial, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, LowPower: prefs.Eco, MaxStreams: prefs.Streams,
+	cfg := tailshare.Config{Authorize: profileACL(dir), Certificate: cert, Identify: n.identify, Dial: n.dial, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, LowPower: prefs.Eco, MaxStreams: prefs.Streams,
 		Pin: func(id string) string {
 			p, err := openPins(dir)
 			if err != nil || p.get(id) != allowed[id] {
@@ -195,7 +195,8 @@ func runDrive(ctx context.Context, api localAPI, args []string, out io.Writer) e
 	if err != nil {
 		return err
 	}
-	if args[0] != "get" || (*basis == "" && (prefs.RAM > 0 || prefs.Disk > 0 || prefs.Prefetch)) {
+	var src driveFetcher = r
+	if args[0] != "get" || prefs.RAM > 0 || prefs.Disk > 0 || prefs.Prefetch {
 		cfg := prefs.cache(dir)
 		release, err := cacheLease(dir, cfg.DiskBytes > 0)
 		if err != nil {
@@ -213,12 +214,7 @@ func runDrive(ctx context.Context, api localAPI, args []string, out io.Writer) e
 			}
 			return enc.Encode(uiMsg{"profile": n.profile, "id": fs.Arg(0), "bytes": r.Size()})
 		}
-		if args[0] == "get" {
-			if err = saveDrive(ctx, reader, fs.Arg(1)); err != nil {
-				return err
-			}
-			return enc.Encode(uiMsg{"bytes": r.Size(), "sha256": r.SHA256(), "reused": 0})
-		}
+		src = reader
 		if args[0] == "project" {
 			if projectDrive == nil {
 				return fmt.Errorf("project requires Windows x64 or ARM64")
@@ -236,7 +232,7 @@ func runDrive(ctx context.Context, api localAPI, args []string, out io.Writer) e
 				*length = r.Size() - *off
 			}
 			if *off == 0 && *length == r.Size() {
-				_, err = r.Fetch(ctx, out, nil)
+				_, err = reader.Fetch(ctx, out, nil)
 				return err
 			}
 			return reader.WriteRange(ctx, out, *off, *length)
@@ -250,33 +246,8 @@ func runDrive(ctx context.Context, api localAPI, args []string, out io.Writer) e
 		}
 		defer ref.Close()
 	}
-	path, err := filepath.Abs(fs.Arg(1))
+	saved, err := saveDrive(ctx, src, fs.Arg(1), ref)
 	if err != nil {
-		return err
-	}
-	if _, err = os.Lstat(path); !os.IsNotExist(err) {
-		return fmt.Errorf("destination unavailable")
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".tailshare-drive-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	saved, err := r.Fetch(ctx, f, ref)
-	if err != nil {
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = markDownload(f.Name()); err != nil {
-		return err
-	}
-	if err = os.Link(f.Name(), path); err != nil {
 		return err
 	}
 	return enc.Encode(uiMsg{"bytes": r.Size(), "sha256": r.SHA256(), "reused": saved})
@@ -326,7 +297,7 @@ func offlineDrive(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		defer r.Close()
-		if err = saveDrive(ctx, r, args[3]); err != nil {
+		if _, err = saveDrive(ctx, r, args[3], nil); err != nil {
 			return err
 		}
 		return enc.Encode(uiMsg{"bytes": r.Size(), "sha256": r.SHA256()})

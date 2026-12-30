@@ -69,6 +69,7 @@ func nativeTools(manual bool) []toolSpec {
 		add("usb", "USB network addresses", "Адреса USB", "Choose the listed address in LAN settings.", "Выберите найденный адрес в настройках LAN.", false)
 	}
 	all = append(all, relayTools()...)
+	all = append(all, aclTools()...)
 	if manual {
 		return all
 	}
@@ -177,6 +178,12 @@ func validateTool(s *guiSession, c uiCommand) (toolSpec, error) {
 func executeTool(ctx context.Context, s *guiSession, c uiCommand, clips *clipRing, out io.Writer) error {
 	o := c.Options
 	key := c.Value
+	if key == "acl-device" {
+		return setDeviceACL(s, c, out)
+	}
+	if strings.HasPrefix(key, "acl-") {
+		return aclOperation(s.dir, strings.TrimPrefix(key, "acl-"), o["file"], o["sha256"], out)
+	}
 	if strings.HasPrefix(key, "relay-") {
 		return executeRelay(ctx, c, out)
 	}

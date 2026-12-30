@@ -101,7 +101,9 @@ func (h driveStreamHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	size := h.drive.Size()
 	start, length, status := int64(0), size, http.StatusOK
 	hdr.Set("Accept-Ranges", "bytes")
-	if ranges := req.Header.Values("Range"); len(ranges) != 0 && req.Header.Get("If-Range") == "" {
+	validators := req.Header.Values("If-Range")
+	canRange := len(validators) == 0 || (len(validators) == 1 && validators[0] != "" && validators[0] == hdr.Get("ETag"))
+	if ranges := req.Header.Values("Range"); len(ranges) != 0 && canRange {
 		var ok bool
 		start, length, ok = driveRange(ranges[0], size)
 		if len(ranges) != 1 || !ok {

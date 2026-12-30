@@ -26,7 +26,7 @@ func isCLICommand(name string) bool {
 		return shellIntegration != nil
 	}
 	switch name {
-	case "rules", "nearby", "guest", "clip", "sync", "drive", "outbox", "partials", "send", "receive", "probe", "peers", "whoami", "listen", "web", "stdio", "lan", "lan-addresses":
+	case "acl", "rules", "nearby", "guest", "clip", "sync", "drive", "outbox", "partials", "send", "receive", "probe", "peers", "whoami", "listen", "web", "stdio", "lan", "lan-addresses":
 		return true
 	}
 	return false
@@ -41,6 +41,7 @@ const programHelp = `Usage:
   tailshare share -- ABSOLUTE_PATH...             Windows GUI review, no auto-send
   tailshare whoami [--lan PRIVATE_IP] [--qr NEW.png]
   tailshare peers [--lan PRIVATE_IP]
+  tailshare acl show [--lan IP] | check FILE | apply [--lan IP] --sha256 HASH FILE
   tailshare rules create|list|remove|run ...
   tailshare drive project --peers IDs [--ttl 1h] SNAPSHOT  (Windows preview)
   tailshare drive mount --peers IDs [--ttl 1h] SNAPSHOT
@@ -307,7 +308,7 @@ func oneShot(ctx context.Context, api localAPI, command string, args []string, i
 	if !o.compressSet {
 		o.compress = prefs.Compression
 	}
-	cfg := tailshare.Config{Compression: o.compress, LowPower: o.eco || prefs.Eco, DisableFastFiles: o.prehash, Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: o.streams, MarkFile: markDownload,
+	cfg := tailshare.Config{Authorize: profileACL(dir), Compression: o.compress, LowPower: o.eco || prefs.Eco, DisableFastFiles: o.prehash, Certificate: cert, Identify: n.identify, Dial: n.dial, ValidateReuse: n.validateReuse, MaxInboxBytes: prefs.Quota, BytesPerSecond: prefs.Rate, MaxStreams: o.streams, MarkFile: markDownload,
 		Event: func(tailshare.Event) {},
 		Pin: func(id string) string {
 			if id != o.id {

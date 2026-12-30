@@ -119,15 +119,31 @@ func validLink(s string) bool {
 }
 
 func (e *Engine) decide(id string, accept bool) error {
+	var cancelled *offer
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer func() {
+		e.mu.Unlock()
+		if cancelled != nil {
+			e.cfg.Event(cancelled.event("cancelled"))
+		}
+	}()
 	for wireID, o := range e.pending {
 		if o.localID != id || o.accepted || e.ctx.Err() != nil {
 			continue
 		}
+		allowed := !accept || e.checkLocked(o)
+		if e.pending[wireID] != o || o.accepted || e.ctx.Err() != nil {
+			return ErrOffer
+		}
 		// A timer which has already fired owns the transition to expired.
 		if !o.timer.Stop() {
 			return ErrOffer
+		}
+		if !allowed {
+			delete(e.pending, wireID)
+			o.decision <- false
+			cancelled = o
+			return ErrRejected
 		}
 		if accept {
 			o.accepted = true
@@ -216,6 +232,13 @@ func (e *Engine) proposeMessage(peer string, m message) (*offer, error) {
 	default:
 		return nil, ErrProtocol
 	}
+	pin := e.cfg.Pin(peer)
+	if m.auth != "" && pin != m.auth {
+		return nil, ErrUntrusted
+	}
+	if !e.allowed(m.access(peer, pin, false)) {
+		return nil, ErrRejected
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.ctx.Err() != nil {
@@ -255,7 +278,7 @@ func (e *Engine) proposeMessage(peer string, m message) (*offer, error) {
 		return nil, err
 	}
 	o := &offer{pin: e.cfg.Pin(peer), localID: localID, peer: peer, meta: m, decision: make(chan bool, 1)}
-	if m.auth != "" && o.pin != m.auth {
+	if o.pin != pin {
 		return nil, ErrUntrusted
 	}
 	e.pending[id] = o
@@ -271,6 +294,9 @@ func (e *Engine) deliver(peer, id, s string) error {
 func (e *Engine) deliverMessage(peer, id string, m message) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.payloadAllowedLocked(peer, id) {
+		return ErrRejected
+	}
 	o := e.pending[id]
 	if e.ctx.Err() != nil || o == nil || o.peer != peer || o.pin != e.cfg.Pin(peer) || !o.accepted {
 		return ErrOffer

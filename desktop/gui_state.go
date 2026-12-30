@@ -135,6 +135,7 @@ func startListedSession(ctx context.Context, api localAPI, ip string, listed map
 	cfg.DisableFastFiles = s.prefs.Prehash
 	cfg.ReceiveDir = s.inbox
 	cfg.Pin = s.pins.get
+	cfg.Authorize = profileACL(dir)
 	cfg.Event = func(e tailshare.Event) {
 		if ctx.Err() == nil && !emit(e) && e.Type != "progress" {
 			cancel()

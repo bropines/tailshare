@@ -10,6 +10,7 @@ These changes are under test. The latest published installer does not include th
 | [Drive](drive.md) | Enable Drive or run `drive share` | Read-only folders, local player bridge, [cache and offline pins](cache.md), optional [Cloud Files](cloud.md), FUSE and Apple providers |
 | [Deferred relay](../relay/README.md) | [Desktop tools](relay.md) and separate Linux service | Explicit encrypted deposit and pickup over HTTPS |
 | [Outbox and groups](outbox.md) | `outbox add` followed by `outbox run` | A pass processes due jobs. Use a scheduler for unattended use. |
+| [Access policy](acl.md) | Access control in Tools or `acl check`, `acl apply` | Per-profile restrictions on sending, receiving and Drive. No implicit consent. |
 | [Consent rules](rules.md) | `rules create`, then `rules run` | One file or image per invocation within peer, quota, count and expiry limits |
 | [Incremental folders](sync.md) | `sync push` and optional `sync inbox` | Two-way exchange, conflict copies, history and optional trash with `sync exchange`. |
 | [Clipboard](clipring.md) | `clip send`, `paste`, `open` or `history` | Manual only. History is session-local. Remote open needs confirmation. |

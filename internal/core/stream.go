@@ -67,6 +67,9 @@ func (s *streamReader) Read(b []byte) (int, error) {
 	}
 	s.ev.Done += int64(n)
 	if n > 0 && s.speed.update(&s.ev) {
+		if !s.e.allowed(AccessRequest{PeerID: s.ev.PeerID, Pin: s.pin, Kind: "stream", Name: s.ev.Name, MIME: s.ev.MIME, Size: s.ev.Total, Outgoing: s.ev.Outgoing}) {
+			return 0, ErrRejected
+		}
 		if s.e.cfg.Pin(s.ev.PeerID) != s.pin {
 			return 0, ErrUntrusted
 		}
@@ -94,6 +97,7 @@ func (e *Engine) SendStream(ctx context.Context, peer, name, media string, size 
 	if src == nil || !validStream(m, e.cfg.MaxFileSize) {
 		return ErrFile
 	}
+	ctx = e.withUpload(ctx, peer, m)
 	// Even older receivers start a 20 s PUT deadline at consent. Queue
 	// before making the offer, without holding a file upload slot.
 	release, err := e.streamUploads.acquire(ctx, e.cfg.MaxStreams, false)
@@ -122,6 +126,10 @@ func (e *Engine) SendStream(ctx context.Context, peer, name, media string, size 
 
 func (e *Engine) receiveStream(peer, id string, r io.Reader, n int64, c net.Conn) error {
 	e.mu.Lock()
+	if !e.payloadAllowedLocked(peer, id) {
+		e.mu.Unlock()
+		return ErrRejected
+	}
 	o := e.pending[id]
 	if o == nil || o.meta.Kind != "stream" || !o.accepted || o.peer != peer || o.pin != e.cfg.Pin(peer) || e.cfg.ConsumeStream == nil || o.abort != nil || e.ctx.Err() != nil || n != o.meta.Total+sha256.Size || !o.timer.Stop() {
 		e.mu.Unlock()
@@ -145,13 +153,14 @@ func (e *Engine) receiveStream(peer, id string, r io.Reader, n int64, c net.Conn
 	} else {
 		err = ErrFile
 	}
+	allowed := e.admits(o)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.pending[id] != o {
 		return ErrClosed
 	}
 	delete(e.pending, id)
-	if ctx.Err() != nil || o.cancelled || o.pin != e.cfg.Pin(peer) {
+	if !allowed || ctx.Err() != nil || o.cancelled || o.pin != e.cfg.Pin(peer) {
 		e.cfg.Event(o.event("cancelled"))
 		return ErrClosed
 	}

@@ -189,6 +189,7 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 			_ = os.Truncate(s.part, min(n, o.meta.Total))
 		}
 	}
+	allowed := success && e.admits(o)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if s.pieces != nil && (o.discard || (!success && s.commit && s.ctx.Err() == nil)) {
@@ -208,7 +209,7 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 	ev := o.event(state)
 	if o.cancelled {
 		ev.Type = "cancelled"
-	} else if success && s.ctx.Err() == nil && o.pin == e.cfg.Pin(o.peer) && os.Rename(s.part, dst) == nil {
+	} else if allowed && s.ctx.Err() == nil && o.pin == e.cfg.Pin(o.peer) && os.Rename(s.part, dst) == nil {
 		if s.pieces != nil {
 			_ = os.Remove(s.part + ".map")
 		}
@@ -415,6 +416,10 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 		return "invalid"
 	}
 	e.mu.Lock()
+	if !e.payloadAllowedLocked(peer, args[0]) {
+		e.mu.Unlock()
+		return "failed"
+	}
 	s := e.session(peer, args[0])
 	if s == nil || (*bound != nil && s != *bound) || s.closed || s.commit || idx >= len(s.targets) || off < s.base || (off-s.base)%chunkSize != 0 {
 		e.mu.Unlock()

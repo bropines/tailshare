@@ -25,11 +25,11 @@ type catalogFile struct {
 	open func() (*os.File, error)
 }
 type catalog struct {
-	ctx       context.Context
-	stop      context.CancelFunc
-	peer, pin string
-	files     map[string]catalogFile
-	index     []byte
+	ctx             context.Context
+	stop            context.CancelFunc
+	peer, pin, root string
+	files           map[string]catalogFile
+	index           []byte
 }
 type publication struct {
 	sync.Mutex
@@ -62,7 +62,11 @@ func (e *Engine) PublishDrive(ctx context.Context, peer, pin string, items []Ite
 	if peer == "" || !validDigest(pin) || e.cfg.Pin(peer) != pin {
 		return ErrUntrusted
 	}
-	c := &catalog{peer: peer, pin: pin}
+	root := publicationRoot(items)
+	if !e.driveAllowed(peer, pin, "drive-publish", root, true) {
+		return ErrRejected
+	}
+	c := &catalog{peer: peer, pin: pin, root: root}
 	c.ctx, c.stop = context.WithTimeout(ctx, ttl)
 	pub := &e.pub
 	pub.Lock()
@@ -140,6 +144,9 @@ func (e *Engine) PublishDrive(ctx context.Context, peer, pin string, items []Ite
 	if err != nil || len(data) > maxCatalog {
 		return ErrFile
 	}
+	if !e.driveAllowed(peer, pin, "drive-publish", root, true) {
+		return ErrRejected
+	}
 	if e.cfg.Pin(peer) != pin {
 		return ErrUntrusted
 	}
@@ -179,7 +186,7 @@ func (e *Engine) ListDrive(ctx context.Context, peer string) ([]DriveEntry, erro
 	}
 	return rows, nil
 }
-func (e *Engine) catalogRequest(conn net.Conn, peer, pin, id, key string) (context.Context, *Drive, []byte, func()) {
+func (e *Engine) catalogRequest(conn net.Conn, peer, pin, id, key string) (*catalog, *Drive, []byte, func()) {
 	p := &e.pub
 	p.Lock()
 	c := p.active
@@ -193,9 +200,12 @@ func (e *Engine) catalogRequest(conn net.Conn, peer, pin, id, key string) (conte
 	if !exists && (id != "catalog" || key != "index") {
 		return nil, nil, nil, nil
 	}
+	if !e.driveAllowed(peer, pin, "drive-publish", c.root, true) || !e.driveAllowed(peer, pin, "drive", id, true) {
+		return nil, nil, nil, nil
+	}
 	stop := context.AfterFunc(c.ctx, func() { conn.Close() })
 	if !exists {
-		return c.ctx, nil, index, func() { stop() }
+		return c, nil, index, func() { stop() }
 	}
 	f, err := item.open()
 	if err != nil {
@@ -204,5 +214,5 @@ func (e *Engine) catalogRequest(conn net.Conn, peer, pin, id, key string) (conte
 	}
 	d := *item.d
 	d.file = f
-	return c.ctx, &d, nil, func() { stop(); f.Close() }
+	return c, &d, nil, func() { stop(); f.Close() }
 }

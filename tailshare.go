@@ -16,12 +16,13 @@ const (
 )
 
 type (
-	Config = core.Config
-	Engine = core.Engine
-	Event  = core.Event
-	Item   = core.Item
-	Part   = core.Part
-	WiFi   = core.WiFi
+	AccessRequest = core.AccessRequest
+	Config        = core.Config
+	Engine        = core.Engine
+	Event         = core.Event
+	Item          = core.Item
+	Part          = core.Part
+	WiFi          = core.WiFi
 )
 
 var (

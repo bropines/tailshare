@@ -186,7 +186,9 @@ func (e *Engine) handle(c net.Conn) {
 		m.sparse = m.Chunks && req.Header.Get("TailShare-Partial") == "2"
 		m.auth = digest(conn.ConnectionState().PeerCertificates[0].Raw)
 		o, err := e.proposeMessage(peer, m)
-		if err == ErrBusy {
+		if err == ErrRejected {
+			state = "rejected"
+		} else if err == ErrBusy {
 			state = "busy"
 		} else if err == nil {
 			conn.SetDeadline(time.Now().Add(e.cfg.OfferTTL + ioTimeout))
@@ -289,6 +291,21 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	if e.ctx.Err() != nil {
 		return ErrClosed
 	}
+	var policy AccessRequest
+	if e.cfg.Authorize != nil && !strings.HasPrefix(path, abort) && !strings.HasPrefix(path, discard) && path != hello {
+		if offerPath(path) {
+			pin, ok := parent.Value(expectedPin{}).(string)
+			if !ok {
+				pin = e.cfg.Pin(peer)
+			}
+			policy = body.access(peer, pin, true)
+		} else {
+			policy, _ = parent.Value(uploadPolicyKey{}).(AccessRequest)
+		}
+		if policy.PeerID != peer || policy.Kind == "" || !e.allowed(policy) {
+			return ErrRejected
+		}
+	}
 	ctx, cancel := context.WithTimeout(parent, ioTimeout)
 	defer cancel()
 	unhook := context.AfterFunc(e.ctx, cancel)
@@ -347,6 +364,9 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	}
 	if pin, ok := parent.Value(expectedPin{}).(string); ok && pin != digest(conn.ConnectionState().PeerCertificates[0].Raw) {
 		return ErrUntrusted
+	}
+	if policy.Kind != "" && (policy.Pin != digest(conn.ConnectionState().PeerCertificates[0].Raw) || !e.allowed(policy)) {
+		return ErrRejected
 	}
 	if e.cfg.OnRoute != nil && path != hello {
 		e.cfg.OnRoute(peer, c, true)
@@ -523,7 +543,9 @@ func (e *Engine) SendLink(ctx context.Context, peer, s string) error {
 	if err != nil {
 		return err
 	}
-	if err = e.exchange(ctx, peer, "POST", offers, &message{ID: id, Kind: "link", Size: len(s)}, "accepted"); err != nil {
+	m := message{ID: id, Kind: "link", Size: len(s)}
+	ctx = e.withUpload(ctx, peer, m)
+	if err = e.exchange(ctx, peer, "POST", offers, &m, "accepted"); err != nil {
 		return err
 	}
 	return e.exchange(ctx, peer, "PUT", transfers+id, &message{URL: s}, "delivered")
@@ -543,7 +565,9 @@ func (e *Engine) SendText(ctx context.Context, peer, s string) error {
 	if err != nil {
 		return err
 	}
-	if err = e.exchange(ctx, peer, "POST", offers, &message{ID: id, Kind: "text", Size: len(s)}, "accepted"); err != nil {
+	m := message{ID: id, Kind: "text", Size: len(s)}
+	ctx = e.withUpload(ctx, peer, m)
+	if err = e.exchange(ctx, peer, "POST", offers, &m, "accepted"); err != nil {
 		return err
 	}
 	return e.exchange(ctx, peer, "PUT", transfers+id, &message{Text: s}, "delivered")

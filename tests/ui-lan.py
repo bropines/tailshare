@@ -121,12 +121,23 @@ with tempfile.TemporaryDirectory() as root:
         assert mixed["count"] == 4 and mixed["kind"] == "batch"
         result = b.send(a, "files", [str(a.code), str(b.code)])
         assert result["count"] == 2 and result["kind"] == "batch"
+        # Apply a live restriction without restarting either process.
+        a.post("tool", value="acl-device", options={"peer": b.id, "receive": "link"},
+               fp=b.fp, accepted=True)
+        for action in ("started", "output", "done"):
+            assert a.event("tool")["action"] == action
+        b.post("text", id=a.id, fp=a.fp, value="blocked by ACL")
+        b.event("started")
+        assert b.event("finished")["message"]
+        b.event("error")
+        # No text offer may be queued ahead of the permitted link.
+        assert b.send(a, "send", "https://example.org/acl")["kind"] == "link"
         a.post("settings", quota=1 << 40, rate=1 << 20)
         a.event("disconnected")
         prefs = a.event("ready")
         assert prefs["quota"] == 1 << 40 and prefs["rate"] == 1 << 20
         a.event("peers")
-        print("PASS: tool scope, relay key, partials, QR, pairing, refusal, text, URL, tree, no overwrite, deep link, PNG, batch, limits")
+        print("PASS: live ACL, tool scope, relay key, partials, QR, pairing, refusal, text, URL, tree, no overwrite, deep link, PNG, batch, limits")
     finally:
         a.close()
         b.close()

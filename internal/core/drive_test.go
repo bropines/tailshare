@@ -178,3 +178,60 @@ func TestDriveMirrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDriveInboxSharedBudget(t *testing.T) {
+	ctx := context.Background()
+	data := bytes.Repeat([]byte("d"), 1<<20)
+	src := driveFixture(t, data)
+	var drive *Drive
+	var fail atomic.Bool
+	a, _ := pairConfigured(t, 0, -1, [2]int{}, func(i int, c *Config) {
+		if i == 0 {
+			c.MaxInboxBytes = int64(len(data))
+			c.MarkFile = func(string) error {
+				if fail.Load() {
+					return ErrFile
+				}
+				return nil
+			}
+			return
+		}
+		var err error
+		drive, err = NewDrive(ctx, src, map[string]string{"peer": c.Pin("peer")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Drive = drive
+	})
+	r, err := a.OpenDrive(ctx, drive.ID(), "peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := filepath.Join(a.cfg.ReceiveDir, "other.part")
+	if !a.reserve(part, 1) {
+		t.Fatal("reserve")
+	}
+	if _, err = r.SaveToInbox(ctx); !errors.Is(err, ErrBusy) {
+		t.Fatal(err)
+	}
+	a.release(part)
+	fail.Store(true)
+	if _, err = r.SaveToInbox(ctx); !errors.Is(err, ErrFile) {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(a.cfg.ReceiveDir); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+	fail.Store(false)
+	path, err := r.SaveToInbox(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, data) || filepath.Ext(path) != ".bin" {
+		t.Fatal(path, err)
+	}
+	if a.reserve(part, 1) {
+		a.release(part)
+		t.Fatal("inbox exceeded")
+	}
+}

@@ -106,6 +106,9 @@ func TestPanelOffline(t *testing.T) {
 	if m := run("preview", id, true); m["value"] != "hello" {
 		t.Fatal(m)
 	}
+	if m := run("get", id, true, filepath.Join(t.TempDir(), "online.txt")); m["action"] != "get" || m["reused"] != int64(5) {
+		t.Fatal("preview block not reused", m)
+	}
 	if m := run("pin", id, true); m["action"] != "pin" {
 		t.Fatal(m)
 	}
@@ -167,5 +170,73 @@ func TestPanelOffline(t *testing.T) {
 	}
 	if m := run("preview", id, false); m["action"] != "error" {
 		t.Fatal("not cleared", m)
+	}
+}
+
+type testDriveFetch func(io.Writer) error
+
+func (testDriveFetch) Size() int64 { return 4 }
+func (fetch testDriveFetch) Fetch(_ context.Context, w io.Writer, _ *os.File) (int64, error) {
+	return 0, fetch(w)
+}
+
+func TestSaveDriveExclusive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "target")
+	create := func() error { return os.WriteFile(path, []byte("existing"), 0600) }
+	if err := create(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveDrive(t.Context(), testDriveFetch(func(io.Writer) error { t.Fatal("started transfer to existing file"); return nil }), path, nil); err == nil {
+		t.Fatal("existing destination accepted")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	fetch := testDriveFetch(func(w io.Writer) error {
+		if _, err := io.WriteString(w, "data"); err != nil {
+			return err
+		}
+		return create()
+	})
+	if _, err := saveDrive(t.Context(), fetch, path, nil); err == nil {
+		t.Fatal("published over concurrent creation")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "existing" {
+		t.Fatal(string(data), err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatal("staging leak", entries, err)
+	}
+}
+
+func TestSaveDriveAbort(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "target")
+	for _, cause := range []string{"cancel", "truncate", "connection lost"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		fetch := testDriveFetch(func(w io.Writer) error {
+			if _, err := io.WriteString(w, "ab"); err != nil {
+				return err
+			}
+			switch cause {
+			case "cancel":
+				cancel()
+				_, err := io.WriteString(w, "cd")
+				return err
+			case "truncate":
+				return nil
+			default:
+				return net.ErrClosed
+			}
+		})
+		_, err := saveDrive(ctx, fetch, path, nil)
+		cancel()
+		if err == nil {
+			t.Fatal("published incomplete file", cause)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+			t.Fatal("staging leak", cause, entries, err)
+		}
 	}
 }

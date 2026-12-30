@@ -16,6 +16,11 @@ const Port = 28116
 const StreamLimit = 32
 
 type Config struct {
+	// Authorize optionally restricts transfers in addition to pins and consent.
+	// False denies access. Called repeatedly and concurrently without
+	// holding engine locks. Return promptly, including for every file block.
+	// Local offline copies remain host-managed.
+	Authorize func(AccessRequest) bool
 	// Drive optionally publishes one read-only snapshot to explicitly authorized peers.
 	Drive       *Drive
 	Certificate tls.Certificate

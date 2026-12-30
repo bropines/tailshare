@@ -299,3 +299,137 @@ func TestNamedPin(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 }
+
+// A small cache can contain the tail of an interrupted download. Earlier
+// misses on retry must not evict the tail before it has been checked.
+func TestSmartFetchAfterRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	b := make([]byte, 17<<20+123)
+	rand.New(rand.NewSource(2026)).Read(b)
+	cfg := CacheConfig{Dir: t.TempDir(), DiskBytes: 5 << 20, Prefetch: true}
+	r := cacheDrive(t, b, nil)
+	c := cacheReader(t, r, cfg)
+	dial := r.e.cfg.Dial
+	var requests atomic.Int64
+	r.e.cfg.Dial = func(ctx context.Context, id string) (net.Conn, error) {
+		if requests.Add(1) > 9 {
+			return nil, net.ErrClosed
+		}
+		return dial(ctx, id)
+	}
+	if _, err := c.Fetch(ctx, io.Discard, nil); !errors.Is(err, net.ErrClosed) {
+		t.Fatal("expected network interruption", err)
+	}
+	c.Close()
+	r.e.Close()
+	if c.disk.used <= 0 || c.disk.used > cfg.DiskBytes || len(c.disk.entries) == 0 {
+		t.Fatal("invalid budget after outage", c.disk.used)
+	}
+	if ids, err := ListPinned(cfg.Dir); err != nil || len(ids) != 0 {
+		t.Fatal("partially cached snapshot published", ids, err)
+	}
+	// Simulate starting new processes. The immutable snapshot ID is identical.
+	r = cacheDrive(t, b, nil)
+	c = cacheReader(t, r, cfg)
+	want := c.disk.used
+	hits := len(c.disk.entries)
+	if hits == 0 || want == 0 {
+		t.Fatal("no retained blocks")
+	}
+	var output bytes.Buffer
+	got, err := c.Fetch(ctx, &output, nil)
+	if err != nil || got != want || !bytes.Equal(b, output.Bytes()) {
+		t.Fatal("resume", got, want, err)
+	}
+	if int(r.next.Load()) != len(r.parts)-hits {
+		t.Fatal("downloaded cached extents", r.next.Load(), len(r.parts), hits)
+	}
+	if c.disk.used > cfg.DiskBytes {
+		t.Fatal("cache exceeded quota")
+	}
+	c.Close()
+}
+
+func TestSmartFetchBasisAndCorruption(t *testing.T) {
+	ctx := context.Background()
+	b := make([]byte, 8<<20)
+	rand.New(rand.NewSource(555)).Read(b)
+	r := cacheDrive(t, b, nil)
+	cfg := CacheConfig{Dir: t.TempDir(), DiskBytes: r.Size()}
+	c := cacheReader(t, r, cfg)
+	p := r.parts[1]
+	if err := c.WriteRange(ctx, io.Discard, p.start, r.Size()-p.start); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if err := os.WriteFile(filepath.Join(c.dir, keyOf(p).name()), make([]byte, p.size), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c = cacheReader(t, r, cfg)
+	start := r.next.Load()
+	basis := driveFixture(t, b[:p.start])
+	var out bytes.Buffer
+	n, err := c.Fetch(ctx, &out, basis)
+	if err != nil || n != r.Size()-int64(p.size) || !bytes.Equal(out.Bytes(), b) || r.next.Load() != start+1 {
+		t.Fatal(n, err, r.next.Load()-start)
+	}
+	// A mismatched whole-file digest is fatal even if each extent verifies.
+	r.sum[0] ^= 1
+	if _, err := c.Fetch(ctx, io.Discard, basis); err != ErrFile {
+		t.Fatal("aggregate mismatch accepted", err)
+	}
+}
+
+func TestSmartFetchBusyAndCancel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wait := make(chan struct{})
+	r := cacheDrive(t, []byte("sensitive"), wait)
+	c := cacheReader(t, r, CacheConfig{Dir: t.TempDir(), DiskBytes: 1 << 20})
+	result := make(chan error, 1)
+	go func() { _, err := c.Fetch(ctx, io.Discard, nil); result <- err }()
+	for r.next.Load() == 0 {
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if c.Clear() != ErrBusy || c.Pin(ctx) != ErrBusy {
+		t.Fatal("cache in use")
+	}
+	if _, err := c.Fetch(ctx, io.Discard, nil); err != ErrBusy {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	close(wait)
+	if _, err := c.Fetch(context.Background(), io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type revokeOnWrite struct{ denied *atomic.Bool }
+
+func (w revokeOnWrite) Write(b []byte) (int, error) {
+	w.denied.Store(true)
+	return len(b), nil
+}
+
+func TestSmartFetchRevocationBeforeCommit(t *testing.T) {
+	ctx := context.Background()
+	r := cacheDrive(t, []byte("last extent"), nil)
+	var denied atomic.Bool
+	r.e.cfg.Authorize = func(AccessRequest) bool { return !denied.Load() }
+	c := cacheReader(t, r, CacheConfig{Dir: t.TempDir(), DiskBytes: 1 << 20})
+	if err := c.Pin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := r.next.Load()
+	n, err := c.Fetch(ctx, revokeOnWrite{&denied}, nil)
+	if err != ErrRejected || n != r.Size() || before != r.next.Load() {
+		t.Fatal("revoked export committed", n, err)
+	}
+}

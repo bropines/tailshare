@@ -105,6 +105,7 @@ func (h *catalogDAV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(502)
 			return
 		}
+		w.Header().Set("ETag", `"`+entry.ID+`"`)
 		driveStreamHandler{reader, h.host, raw}.ServeHTTP(w, r)
 	default:
 		w.WriteHeader(405)
