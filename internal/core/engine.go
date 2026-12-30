@@ -101,6 +101,8 @@ func New(cfg Config) (*Engine, error) {
 
 // Close stops listening and cancels outstanding calls. The engine cannot restart.
 // Each outstanding incoming offer emits cancelled before Close returns.
+// Close waits for chunk receivers to finish writing recovery data. Call it
+// outside host callbacks and without locks required by those callbacks.
 func (e *Engine) Close() error {
 	e.mu.Lock()
 	defer func() { e.mu.Unlock(); e.finalizers.Wait() }()

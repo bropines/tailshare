@@ -171,6 +171,15 @@ func TestReceiptVisibleInsideReceived(t *testing.T) {
 }
 
 func TestCloseWaitsForFinalReceiptEvent(t *testing.T) {
+	checkCloseDuringReception(t, false)
+}
+
+func TestCloseWaitsForCancelledReception(t *testing.T) {
+	checkCloseDuringReception(t, true)
+}
+
+func checkCloseDuringReception(t *testing.T, beforePublish bool) {
+	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})
 	defer func() {
 		select {
@@ -184,6 +193,15 @@ func TestCloseWaitsForFinalReceiptEvent(t *testing.T) {
 			return
 		}
 		c.ReceiptDir = filepath.Join(t.TempDir(), "receipts")
+		if beforePublish {
+			// Hold the receiver before publication while Close cancels it.
+			c.MarkFile = func(string) error {
+				close(entered)
+				<-release
+				return nil
+			}
+			return
+		}
 		emit := c.Event
 		c.Event = func(ev Event) {
 			if ev.Type == "received" {
@@ -211,7 +229,7 @@ func TestCloseWaitsForFinalReceiptEvent(t *testing.T) {
 	<-b.Engine.ctx.Done()
 	select {
 	case <-done:
-		t.Fatal("Close returned before received callback")
+		t.Fatal("Close returned while the reception was still active")
 	case <-time.After(25 * time.Millisecond):
 	}
 	close(release)
@@ -221,7 +239,14 @@ func TestCloseWaitsForFinalReceiptEvent(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	cancel()
-	<-sent
+	if err := <-sent; beforePublish && err == nil {
+		t.Fatal("cancelled reception reported success")
+	}
+	if beforePublish {
+		if ev := fileResult(t, b); ev.Type != "cancelled" {
+			t.Fatal(ev)
+		}
+	}
 }
 
 func TestRejectSharedWritableInbox(t *testing.T) {

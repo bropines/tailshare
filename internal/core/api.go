@@ -15,6 +15,8 @@ const Port = 28116
 // StreamLimit is the largest supported per-direction chunk budget.
 const StreamLimit = 32
 
+// Config supplies host policies and callbacks. Callbacks must not call or
+// wait for Engine.Close synchronously, including during file verification.
 type Config struct {
 	// NotifyDecision emits accepted and rejected for local consent decisions.
 	NotifyDecision bool

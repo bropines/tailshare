@@ -62,7 +62,9 @@ func (e *Engine) startReception(o *offer, basis *os.File) {
 	s := &reception{basis: basis, codec: o.meta.codec, reuse: o.meta.Reuse, ctx: ctx, ready: make(chan struct{}), batch: o.meta.Kind == "batch", signal: make(chan struct{}, 1), ev: o.event("progress")}
 	o.session = s
 	o.abort = cancel
-	go e.runReception(o, s, checkpoint)
+	// Register under e.mu before Close can remove the offer. Even a
+	// cancelled receiver may still be flushing its recovery map.
+	e.finalizers.Go(func() { e.runReception(o, s, checkpoint) })
 }
 
 func (e *Engine) setup(o *offer, s *reception) error {
@@ -222,9 +224,6 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 		}
 		return
 	}
-	// Close removes all remaining offers under the same lock before waiting.
-	e.finalizers.Add(1)
-	defer e.finalizers.Done()
 	delete(e.pending, id)
 	state := "failed"
 	ev := o.event(state)
