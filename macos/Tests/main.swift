@@ -367,6 +367,9 @@ func testDrive() throws {
         let cmd = drive.request(action, file: file, path: action == "drive-get" ? "/dest" : nil)!
         precondition(cmd.id == "phone" && cmd.fp == fp && cmd.value == "abc")
     }
+    precondition(drive.request("drive-pin", file: file)?.paths == ["docs/file"])
+    precondition(drive.request("drive-remove", file: file) == nil)
+    precondition(drive.request("drive-thumbnail", file: file) == nil) // 4 GiB
     drive.sent(drive.request("drive-preview", file: file)!)
     drive.receive(decode(#"{"type":"drive","action":"preview","peer":"phone","value":"hello"}"#))
     precondition(drive.preview == "hello")
@@ -446,6 +449,46 @@ func testDrive() throws {
     drive.receive(stopped)
     precondition(drive.idle && drive.revealedURL == nil)
 
+    let images = decode(#"{"type":"drive","action":"list","peer":"phone","items":[{"name":"picture","id":"img","size":16777216}]}"#)
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    func thumbnail(_ data: String, _ peer: String) -> Message {
+        decode(#"{"type":"drive","action":"thumbnail","peer":"\#(peer)","value":"\#(data)"}"#)
+    }
+    drive.sent(list)
+    drive.receive(images)
+    let remote = drive.request("drive-thumbnail", file: drive.files[0])!
+    precondition(remote.id == device.id && remote.fp == fp && remote.value == "img")
+    drive.sent(remote)
+    drive.receive(thumbnail(png, device.id))
+    precondition(drive.thumbnail == Data(base64Encoded: png))
+    drive.sent(remote)
+    drive.receive(thumbnail(png, "other"))
+    precondition(drive.thumbnail == nil)
+    drive.sent(Command("drive-pins"))
+    drive.receive(decode(#"{"type":"drive","action":"pins","items":[{"name":"saved","id":"img"},{"name":"keep","id":"keep"}]}"#))
+    let pinned = drive.files[0]
+    let image = drive.request("drive-thumbnail", file: pinned)!
+    precondition(image.id == nil && image.fp == nil && image.paths == nil)
+    var tooWide = Data(base64Encoded: png)!
+    tooWide[18] = 2
+    for bad in ["invalid", tooWide.base64EncodedString()] {
+        drive.sent(image)
+        drive.receive(thumbnail(bad, ""))
+        precondition(drive.thumbnail == nil && drive.status != nil)
+    }
+    drive.sent(image)
+    drive.receive(thumbnail(png, ""))
+    precondition(drive.thumbnail != nil)
+    let remove = drive.request("drive-remove", file: pinned)!
+    precondition(remove.value == "img" && remove.id == nil && remove.fp == nil && remove.paths == nil)
+    drive.sent(remove)
+    drive.receive(decode(#"{"type":"drive","action":"error","value":"busy"}"#))
+    precondition(drive.files.count == 2)
+    drive.sent(remove)
+    drive.receive(decode(#"{"type":"drive","action":"remove"}"#))
+    precondition(drive.files.map(\.id) == ["keep"] && drive.thumbnail == nil)
+    precondition(drive.request("drive-remove", file: pinned) == nil)
+
     let ready = decode(#"{"type":"ready","ram":512,"disk":65536,"prefetch":true}"#)
     func settings(_ ram: String, _ disk: String) -> Command? {
         limits(quotaMiB: "1", rateKiB: "0", streams: 0, eco: false, ram: ram, disk: disk, prefetch: ready.prefetch!)
@@ -458,4 +501,4 @@ func testDrive() throws {
     precondition(settings("-1", "0") == nil && settings("0", "-1") == nil)
 }
 try testDrive()
-print("PASS: Drive trust, previews, sharing, offline saves and cache settings")
+print("PASS: Drive trust, Finder, text and image previews, sharing, offline saves, removal and cache settings")

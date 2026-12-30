@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -222,10 +226,14 @@ func TestWebDriveScopedResults(t *testing.T) {
 				}
 				return request
 			}
+			photo := strings.Repeat("11", 32)
+			huge := strings.Repeat("22", 32)
 			state := webRequest{Cmd: "state", ID: "peer", FP: fp, Request: submit(list)}
 			emit(uiMsg{"type": "drive", "peer": "peer", "action": "list", "items": []uiMsg{{"name": "PRIVATE", "id": id}}})
 			post(state, 200)
-			emit(uiMsg{"type": "drive", "peer": "peer", "action": "list", "request": state.Request, "items": []uiMsg{{"name": "notes", "id": id, "path": "PRIVATE"}, {"name": "folder", "id": fp, "dir": true}}})
+			emit(uiMsg{"type": "drive", "peer": "peer", "action": "list", "request": state.Request, "items": []uiMsg{{"name": "notes", "id": id, "path": "PRIVATE"}, {"name": "folder", "id": fp, "dir": true},
+				{"name": "album/photo.JPEG", "id": photo, "size": 16 << 20},
+				{"name": "huge.png", "id": huge, "size": (16 << 20) + 1}}})
 			if !strings.Contains(post(state, 200), "notes") {
 				t.Fatal("missing catalog")
 			}
@@ -246,6 +254,27 @@ func TestWebDriveScopedResults(t *testing.T) {
 			if strings.Contains(post(webRequest{Cmd: "state"}, 200), "notes") {
 				t.Fatal("content leaked to general state")
 			}
+			thumbnail := webRequest{Cmd: "drive-thumbnail", ID: "peer", FP: fp, Request: state.Request, Value: photo}
+			post(thumbnail, 400)
+			thumbnail.Confirm = true
+			for _, bad := range []string{id, huge, fp, "", strings.Repeat("00", 32)} {
+				thumbnail.Value = bad
+				post(thumbnail, 400)
+			}
+			thumbnail.Value = photo
+			state.Request = submit(thumbnail)
+			emit(uiMsg{"type": "drive", "peer": "peer", "action": "thumbnail", "request": thumbnail.Request, "value": webTestPNG(t, 2, 2)})
+			emit(uiMsg{"type": "drive", "peer": "peer", "action": "thumbnail", "request": state.Request, "value": "PRIVATE"})
+			if !strings.Contains(post(state, 200), "error") {
+				t.Fatal("invalid PNG accepted")
+			}
+			thumbnail.Request = state.Request
+			state.Request = submit(thumbnail)
+			pngData := webTestPNG(t, 320, 320)
+			emit(uiMsg{"type": "drive", "peer": "peer", "action": "thumbnail", "request": state.Request, "value": pngData})
+			if !strings.Contains(post(state, 200), pngData) || strings.Contains(post(webRequest{Cmd: "state"}, 200), pngData) {
+				t.Fatal("thumbnail not scoped")
+			}
 			preview.Request = state.Request
 			state.Request = submit(preview)
 			emit(uiMsg{"type": "drive", "peer": "peer", "action": "error", "request": state.Request, "value": "PRIVATE"})
@@ -257,5 +286,24 @@ func TestWebDriveScopedResults(t *testing.T) {
 			preview.Request = state.Request
 			post(preview, 400)
 		})
+	}
+}
+
+func webTestPNG(t *testing.T, width, height int) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func TestWebThumbnailLimits(t *testing.T) {
+	good := webTestPNG(t, 2, 3)
+	raw, _ := base64.StdEncoding.DecodeString(good)
+	for _, bad := range []string{"", good + "\n", strings.Repeat("A", 700000), webTestPNG(t, 321, 1), webTestPNG(t, 1, 321), base64.StdEncoding.EncodeToString(raw[:len(raw)-1]), base64.StdEncoding.EncodeToString(append(raw, 1))} {
+		if validWebThumbnail(bad) {
+			t.Fatal("invalid thumbnail accepted")
+		}
 	}
 }

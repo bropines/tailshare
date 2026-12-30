@@ -245,7 +245,14 @@ func (c *SmartReader) WriteRange(ctx context.Context, w io.Writer, offset, lengt
 
 // Pin persists every verified extent and publishes the index only once
 // the complete file matches its declared SHA-256.
-func (c *SmartReader) Pin(ctx context.Context) error {
+func (c *SmartReader) Pin(ctx context.Context) error { return c.PinNamed(ctx, "") }
+
+// PinNamed also retains a portable display name in the private cache.
+// Never use the label as a trusted path.
+func (c *SmartReader) PinNamed(ctx context.Context, name string) error {
+	if name != "" && !safeName(name) {
+		return ErrFile
+	}
 	c.mu.Lock()
 	if c.pinning {
 		c.mu.Unlock()
@@ -285,6 +292,11 @@ func (c *SmartReader) Pin(ctx context.Context) error {
 	if !bytes.Equal(h.Sum(nil), c.drive.sum[:]) || c.disk.used != c.unique {
 		return ErrFile
 	}
+	if name != "" {
+		if err := writeCacheFile(filepath.Join(c.dir, "label"), []byte(name)); err != nil {
+			return err
+		}
+	}
 	return writeCacheFile(filepath.Join(c.dir, "index"), c.drive.encode())
 }
 
@@ -308,6 +320,9 @@ func (c *SmartReader) Clear() error {
 	}
 	cacheLock.Lock()
 	defer cacheLock.Unlock()
+	if err := removeCacheFile(filepath.Join(c.dir, "label")); err != nil {
+		return err
+	}
 	return c.disk.reserve(c.disk.limit, c.dir)
 }
 

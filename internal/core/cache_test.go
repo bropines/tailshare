@@ -273,3 +273,29 @@ func TestSmartEvict(t *testing.T) {
 		t.Fatal("retained oldest")
 	}
 }
+
+func TestNamedPin(t *testing.T) {
+	ctx := context.Background()
+	cfg := CacheConfig{Dir: t.TempDir(), DiskBytes: 1 << 20}
+	r, err := cacheDrive(t, []byte("named"), nil).SmartReader(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err = r.PinNamed(ctx, "../unsafe"); err != ErrFile {
+		t.Fatal(err)
+	}
+	if err = r.PinNamed(ctx, "фото.png"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := PinnedEntries(ctx, cfg.Dir)
+	if err != nil || len(rows) != 1 || rows[0].Name != "фото.png" || rows[0].Size != 5 {
+		t.Fatal(rows, err)
+	}
+	if err = r.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err = PinnedEntries(ctx, cfg.Dir); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+}

@@ -98,6 +98,30 @@ class AppTest(unittest.TestCase):
             ask.call_args.args[3]()
             self.pipe.post.assert_not_called()
 
+    def test_drive_thumbnail_and_single_removal(self):
+        d = self.enable_drive()
+        item = dict(name="image.png", id="snap", size=128)
+        d.request("pins")
+        self.pipe.post.reset_mock()
+        self.w.event(dict(type="drive", action="pins", items=[item]))
+        self.pipe.post.assert_not_called()
+        d.request("thumbnail", value=item["id"])
+        self.pipe.post.assert_called_once_with("drive-thumbnail", value="snap")
+        with patch("tailshare.Adw.AlertDialog") as dialog:
+            self.w.event(dict(type="drive", action="thumbnail", value=PIXEL))
+            dialog.return_value.present.assert_called_once_with(self.w)
+            dialog.reset_mock()
+            d.show_thumbnail("not png")
+            dialog.assert_not_called()
+        with patch.object(self.w, "confirm") as ask:
+            self.pipe.post.reset_mock()
+            d.remove_pin(item)
+            self.pipe.post.assert_not_called()
+            ask.call_args.args[3]()
+            self.pipe.post.assert_called_once_with("drive-remove", value="snap")
+            self.w.event(dict(type="drive", action="remove"))
+            self.assertFalse(d.results.get_visible())
+
     def test_drive_webdav_secret_is_opt_in(self):
         d = self.enable_drive()
         self.pipe.post.reset_mock()

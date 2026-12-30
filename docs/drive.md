@@ -42,7 +42,7 @@ tailshare drive offline PROFILE remove SNAPSHOT
 tailshare drive offline PROFILE clear
 ```
 
-The pin command prints PROFILE and the snapshot ID. Offline CLI operations work without Tailscale. Desktop applications select the cache via the current profile and can open a pinned file while the publisher is offline. Pinning requires a disk budget. See [cache limits](cache.md). The default RAM and disk budgets are zero. Optional read-ahead is disabled in Eco mode. Desktop preview accepts up to 64 KiB of UTF-8 text. Web clients have no export, pinning or publication commands.
+The pin command prints PROFILE and the snapshot ID. Offline CLI operations work without Tailscale. Desktop applications select the cache via the current profile and can open a pinned file while the publisher is offline. Pinning requires a disk budget. See [cache limits](cache.md). The default RAM and disk budgets are zero. Optional read-ahead is disabled in Eco mode. Desktop preview accepts up to 64 KiB of UTF-8 text. Image previews load a complete JPEG or PNG of at most 16 MiB and 16 million pixels on demand. The desktop backend verifies the full SHA-256 and re-encodes a thumbnail up to 320 × 320. Web clients have no export, pinning or publication commands.
 
 ## Read-only adapters
 

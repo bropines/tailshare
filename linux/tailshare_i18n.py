@@ -84,6 +84,13 @@ def size_text(n):
 
 
 RU = {
+    "Remove this offline copy?": "Удалить эту локальную копию?",
+    "The original on the other device will stay intact.": "Оригинал на другом устройстве сохранится.",
+    "Remove copy": "Удалить копию",
+    "Invalid image preview": "Не удалось показать миниатюру",
+    "Image preview": "Просмотр изображения",
+    "Image preview · PNG or JPEG up to 16 MiB and 16 MP": "Миниатюра · PNG или JPEG до 16 МиБ и 16 Мп",
+    "Offline copy removed": "Локальная копия удалена",
     "Disconnect": "Отключить",
     "Show secret address": "Показать секретный адрес",
     "Hide secret address": "Скрыть секретный адрес",

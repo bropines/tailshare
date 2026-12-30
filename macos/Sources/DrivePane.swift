@@ -43,7 +43,7 @@ struct DrivePane: View {
                     HStack {
                         ProgressView().controlSize(.small)
                         Text(L("Working…", "Выполняется…"))
-                        if !["drive-share", "drive-clear", "drive-mount"].contains(pending.cmd) {
+                        if !["drive-share", "drive-clear", "drive-remove", "drive-mount"].contains(pending.cmd) {
                             Button(L("Cancel", "Отменить")) { model.driveSend(Command("drive-cancel")) }
                         }
                     }
@@ -99,6 +99,14 @@ struct DrivePane: View {
                 TextField(L("Search by name or path", "Поиск по имени или пути"), text: $query)
                 Button(L("Refresh", "Обновить")) { model.driveSend(source) }
             }
+            if let bytes = drive.thumbnail {
+                Text(verbatim: drive.previewName ?? "").font(.headline)
+                if let image = NSImage(data: bytes) {
+                    Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 320, maxHeight: 200)
+                } else {
+                    Text(L("Invalid thumbnail", "Некорректная миниатюра"))
+                }
+            }
             if let preview = drive.preview {
                 Text(verbatim: drive.previewName ?? "").font(.headline)
                 ScrollView {
@@ -129,10 +137,17 @@ struct DrivePane: View {
             if file.dir != true && !file.id.isEmpty {
                 HStack {
                     Button(L("Save as…", "Сохранить как…")) { model.saveDrive(file) }
-                    Button(L("Text preview", "Просмотр текста")) {
-                        if let cmd = drive.request("drive-preview", file: file) { model.driveSend(cmd) }
-                    }
-                    if !drive.local {
+                    Menu(L("Preview", "Просмотр")) {
+                        Button(L("Text preview", "Просмотр текста")) {
+                            if let cmd = drive.request("drive-preview", file: file) { model.driveSend(cmd) }
+                        }
+                        Button(L("PNG or JPEG · up to 16 MiB, 16 MP", "PNG или JPEG · до 16 МиБ, 16 Мп")) {
+                            if let cmd = drive.request("drive-thumbnail", file: file) { model.driveSend(cmd) }
+                        }.disabled((file.size ?? 0) > 16 << 20)
+                    }.fixedSize()
+                    if drive.local {
+                        Button(L("Remove copy…", "Удалить копию…"), role: .destructive) { model.removePin(file) }
+                    } else {
                         Button(L("Pin offline", "Закрепить")) {
                             if let cmd = drive.request("drive-pin", file: file) { model.driveSend(cmd) }
                         }.disabled(!model.pinEnabled)

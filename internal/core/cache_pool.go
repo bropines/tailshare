@@ -93,7 +93,11 @@ func PinnedEntries(ctx context.Context, dir string) ([]DriveEntry, error) {
 			if len(rows) >= 4096 {
 				return nil, ErrFile
 			}
-			rows = append(rows, DriveEntry{ID: id, Name: id, Size: s.total})
+			name := id
+			if b, err := readCacheFile(filepath.Join(dir, "tailshare-"+id, "label"), 240); err == nil && safeName(string(b)) {
+				name = string(b)
+			}
+			rows = append(rows, DriveEntry{ID: id, Name: name, Size: s.total})
 		}
 	}
 	return rows, nil
@@ -115,7 +119,7 @@ func removeSnapshot(path string) error {
 		return err
 	}
 	for _, f := range files {
-		if f.Type().IsRegular() && (cacheBlockName(f.Name()) || strings.HasPrefix(f.Name(), ".tmp-")) {
+		if f.Type().IsRegular() && (f.Name() == "label" || cacheBlockName(f.Name()) || strings.HasPrefix(f.Name(), ".tmp-")) {
 			if err := removeCacheFile(filepath.Join(path, f.Name())); err != nil {
 				return err
 			}

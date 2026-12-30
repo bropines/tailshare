@@ -32,3 +32,4 @@ footer a { color: inherit; }
 #files article{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 #files bdi{flex:1 1 200px}
 #files button{font-size:14px;padding:6px 10px}
+#preview canvas{display:block;max-width:100%;height:auto;margin-top:8px}

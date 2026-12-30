@@ -341,7 +341,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			}
 			write(uiMsg{"type": "web", "running": true})
 			return nil
-		case "drive-mount", "drive-unmount", "drive-list", "drive-get", "drive-preview", "drive-share", "drive-stop", "drive-cancel", "drive-clear", "drive-pin", "drive-pins":
+		case "drive-thumbnail", "drive-remove", "drive-mount", "drive-unmount", "drive-list", "drive-get", "drive-preview", "drive-share", "drive-stop", "drive-cancel", "drive-clear", "drive-pin", "drive-pins":
 			if err := panel.start(s, c, &workers, false); err != nil {
 				write(correlated(c.Request, uiMsg{"type": "drive", "action": "error", "value": err.Error(), "peer": c.ID}))
 			}
@@ -665,7 +665,7 @@ func serveHostedUI(ctx context.Context, api localAPI, in io.Reader, out io.Write
 			}
 		case c := <-webInput:
 			switch c.Cmd {
-			case "drive-list", "drive-preview":
+			case "drive-list", "drive-preview", "drive-thumbnail":
 				if s != nil && web != nil {
 					if err := panel.start(s, c, &workers, true); err != nil {
 						web.Broadcast(correlated(c.Request, uiMsg{"type": "drive", "action": "error", "peer": c.ID, "value": err.Error()}))

@@ -667,6 +667,16 @@ extension Model {
         driveSend(Command("drive-share", id: peer.id, fp: peer.fp, value: url.path))
     }
 
+    func removePin(_ file: FileItem) {
+        let current = session
+        guard drive.local, confirm(L("Remove this offline copy?", "Удалить локальную копию?"),
+                file.name + "\n\n" + L("This removes the pinned copy on this Mac only. The original stays on the other device.",
+                                     "Удалится только закреплённая копия на этом Mac. Оригинал останется на другом устройстве."),
+                L("Remove", "Удалить")), current == session,
+              let command = drive.request("drive-remove", file: file) else { return }
+        driveSend(command)
+    }
+
     func clearDrive() {
         let current = session
         if confirm(L("Clear Drive cache?", "Очистить кеш Drive?"),

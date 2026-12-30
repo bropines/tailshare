@@ -381,7 +381,7 @@ impl App {
             "resumable" => self.resumable = v["items"].as_array().cloned().unwrap_or_default(),
             "web" => self.web = yes(&v, "running"),
             "shell" => self.shell_request(ctx, &v),
-            "drive" => self.drive.event(v),
+            "drive" => self.drive.event(ctx, v),
             "ready" => {
                 self.drive.reset();
                 self.me = s(&v, "self").into();

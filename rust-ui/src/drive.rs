@@ -19,6 +19,29 @@ struct Listing {
     filter: String,
     selected: Option<usize>,
     preview: Option<String>,
+    thumbnail: Option<TextureHandle>,
+}
+
+fn thumbnail(ctx: &Context, value: &str) -> Option<TextureHandle> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if value.len() > 768 * 1024 {
+        return None;
+    }
+    let bytes = STANDARD.decode(value).ok()?;
+    let reader =
+        image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+    let (w, h) = reader.into_dimensions().ok()?;
+    if !(1..=320).contains(&w) || !(1..=320).contains(&h) {
+        return None;
+    }
+    let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    Some(ctx.load_texture(
+        "drive-thumbnail",
+        ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba),
+        TextureOptions::LINEAR,
+    ))
 }
 
 fn paired(p: &Value) -> bool {
@@ -64,9 +87,10 @@ impl Drive {
         match s(&cmd, "cmd") {
             "drive-cancel" | "drive-stop" | "drive-unmount" => return,
             "drive-list" | "drive-pins" => self.listing = None,
-            "drive-preview" => {
+            "drive-preview" | "drive-thumbnail" => {
                 if let Some(l) = &mut self.listing {
                     l.preview = None;
+                    l.thumbnail = None;
                 }
             }
             _ => {}
@@ -75,7 +99,7 @@ impl Drive {
         self.failed = false;
         self.status = None;
     }
-    pub fn event(&mut self, mut v: Value) {
+    pub fn event(&mut self, ctx: &Context, mut v: Value) {
         let action = s(&v, "action").to_owned();
         if action == "unmount" {
             if self
@@ -161,6 +185,20 @@ impl Drive {
                     ..Default::default()
                 });
                 return;
+            }
+            "thumbnail" => {
+                if let Some(l) = &mut self.listing {
+                    l.thumbnail = thumbnail(ctx, value);
+                    if l.thumbnail.is_some() {
+                        return;
+                    }
+                }
+                self.failed = true;
+                Status::new("Не удалось показать миниатюру", "Invalid image preview")
+            }
+            "remove" => {
+                self.listing = None;
+                Status::new("Локальная копия удалена", "Offline copy removed")
             }
             "preview" => {
                 if let Some(l) = &mut self.listing {
@@ -346,7 +384,7 @@ impl App {
                         _ => tr("Загрузка…", "Loading…"),
                     });
                     ui.label(s(pending, "id"));
-                    if action != "drive-clear" && ui.button(tr("Отменить", "Cancel")).clicked()
+                    if !matches!(action, "drive-clear" | "drive-remove") && ui.button(tr("Отменить", "Cancel")).clicked()
                     {
                         cmd = Some(if action == "drive-mount" {
                             json!({"cmd":"drive-unmount"})
@@ -382,7 +420,30 @@ impl App {
             }
         }
         if let Some(cmd) = cmd {
-            self.drive_send(cmd);
+            if cmd["cmd"] == "drive-remove" {
+                if let Some(item) = self
+                    .drive
+                    .listing
+                    .as_ref()
+                    .filter(|l| l.local())
+                    .and_then(|l| l.selected.and_then(|i| l.items.get(i)))
+                    .filter(|item| item["id"] == cmd["value"])
+                {
+                    self.ask(
+                        tr("Удалить локальную копию?", "Remove this offline copy?"),
+                        local_format!(
+                            "{}\n{}\n\nОригинал на другом устройстве сохранится.",
+                            "{}\n{}\n\nThe original on the other device will stay intact.",
+                            s(item, "name"),
+                            s(item, "id")
+                        ),
+                        cmd,
+                        false,
+                    );
+                }
+            } else {
+                self.drive_send(cmd);
+            }
         }
     }
 
@@ -450,6 +511,9 @@ impl Listing {
             remote(action, &self.source)
         };
         cmd["value"] = item["id"].clone();
+        if action == "drive-pin" {
+            cmd["paths"] = json!([item["name"]]);
+        }
         cmd
     }
 
@@ -485,6 +549,7 @@ impl Listing {
         {
             self.selected = None;
             self.preview = None;
+            self.thumbnail = None;
         }
         let query = self.filter.trim().to_lowercase();
         let indices: Vec<_> = self
@@ -527,6 +592,7 @@ impl Listing {
                         if row.on_hover_text(name).clicked() {
                             self.selected = Some(i);
                             self.preview = None;
+                            self.thumbnail = None;
                         }
                         ui.colored_label(c.muted, size);
                     });
@@ -557,7 +623,24 @@ impl Listing {
                 if ui.button(tr("Просмотр текста", "Text preview")).clicked() {
                     cmd = Some(self.request("drive-preview", item));
                 }
-                if !self.local() {
+                if ui
+                    .add_enabled(
+                        item["size"].as_u64().unwrap_or_default() <= 16 << 20,
+                        Button::new(tr("Миниатюра", "Image preview")),
+                    )
+                    .on_hover_text(tr(
+                        "PNG или JPEG до 16 МиБ и 16 Мп",
+                        "PNG or JPEG up to 16 MiB and 16 MP",
+                    ))
+                    .clicked()
+                {
+                    cmd = Some(self.request("drive-thumbnail", item));
+                }
+                if self.local() {
+                    if ui.button(tr("Удалить копию…", "Remove copy…")).clicked() {
+                        cmd = Some(self.request("drive-remove", item));
+                    }
+                } else {
                     if ui
                         .add_enabled(disk, Button::new(tr("Закрепить", "Pin offline")))
                         .on_disabled_hover_text(tr(
@@ -570,6 +653,9 @@ impl Listing {
                     }
                 }
             });
+            if let Some(image) = &self.thumbnail {
+                ui.image((image.id(), image.size_vec2()));
+            }
             if let Some(text) = &self.preview {
                 ScrollArea::vertical()
                     .id_salt("drive-preview")
@@ -602,7 +688,7 @@ mod tests {
         let mut d = Drive::default();
         assert!(!d.enabled);
         d.sent(list());
-        d.event(incoming());
+        d.event(&Context::default(), incoming());
         let l = d.listing.as_ref().unwrap();
         let cmd = l.request("drive-preview", &l.items[0]);
         assert_eq!(
@@ -610,7 +696,10 @@ mod tests {
             json!({"cmd":"drive-preview","id":"phone","fp":"pin","value":"abc"})
         );
         d.sent(cmd);
-        d.event(json!({"action":"preview","peer":"phone","value":"hello"}));
+        d.event(
+            &Context::default(),
+            json!({"action":"preview","peer":"phone","value":"hello"}),
+        );
         assert_eq!(
             d.listing.as_ref().unwrap().preview.as_deref(),
             Some("hello")
@@ -621,7 +710,7 @@ mod tests {
         assert!(d.listing.is_none());
         d.sent(list());
         d.validate(&[]);
-        d.event(incoming());
+        d.event(&Context::default(), incoming());
         assert!(d.listing.is_none() && d.idle());
     }
 
@@ -629,7 +718,10 @@ mod tests {
     fn local_copies_do_not_request_remote_data() {
         let mut d = Drive::default();
         d.sent(json!({"cmd":"drive-pins"}));
-        d.event(json!({"action":"pins","items":[{"id":"snapshot","name":"notes.txt","size":71}]}));
+        d.event(
+            &Context::default(),
+            json!({"action":"pins","items":[{"id":"snapshot","name":"notes.txt","size":71}]}),
+        );
         d.validate(&[]);
         let l = d.listing.as_ref().unwrap();
         assert_eq!(
@@ -641,7 +733,38 @@ mod tests {
             json!({"cmd":"drive-preview","value":"snapshot"})
         );
         d.sent(json!({"cmd":"drive-clear"}));
-        d.event(json!({"action":"clear"}));
+        d.event(&Context::default(), json!({"action":"clear"}));
+        assert!(d.listing.is_none());
+    }
+
+    #[test]
+    fn thumbnail_and_pin_requests() {
+        let ctx = Context::default();
+        let mut d = Drive::default();
+        d.sent(list());
+        d.event(&ctx, incoming());
+        let l = d.listing.as_ref().unwrap();
+        assert_eq!(
+            l.request("drive-pin", &l.items[0])["paths"],
+            json!(["Documents/notes.txt"])
+        );
+        d.sent(json!({"cmd":"drive-pins"}));
+        d.event(
+            &ctx,
+            json!({"action":"pins","items":[{"id":"snap","name":"pic.png"}]}),
+        );
+        let l = d.listing.as_ref().unwrap();
+        let cmd = l.request("drive-thumbnail", &l.items[0]);
+        assert_eq!(cmd, json!({"cmd":"drive-thumbnail","value":"snap"}));
+        d.sent(cmd);
+        d.event(&ctx,json!({"action":"thumbnail","value":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}));
+        let l = d.listing.as_ref().unwrap();
+        assert_eq!(l.thumbnail.as_ref().unwrap().size(), [1, 1]);
+        assert!(thumbnail(&ctx, "bad").is_none());
+        let cmd = l.request("drive-remove", &l.items[0]);
+        assert_eq!(cmd, json!({"cmd":"drive-remove","value":"snap"}));
+        d.sent(cmd);
+        d.event(&ctx, json!({"action":"remove"}));
         assert!(d.listing.is_none());
     }
 
@@ -649,17 +772,20 @@ mod tests {
     fn mounting_requires_request_and_expires_independently() {
         let mut d = Drive::default();
         let response = json!({"action":"mount","peer":"phone","value":"folder"});
-        d.event(response.clone());
+        d.event(&Context::default(), response.clone());
         assert!(d.idle());
         d.sent(remote("drive-mount", &list()));
-        d.event(response);
+        d.event(&Context::default(), response);
         assert_eq!(d.mount.as_ref().unwrap()["value"], "folder");
         assert!(!d.idle());
         d.sent(list());
         d.sent(json!({"cmd":"drive-unmount"}));
-        d.event(json!({"action":"unmount"}));
+        d.event(&Context::default(), json!({"action":"unmount"}));
         assert!(d.mount.is_none() && d.pending.is_some());
-        d.event(json!({"action":"unmount","value":"cleanup failed"}));
+        d.event(
+            &Context::default(),
+            json!({"action":"unmount","value":"cleanup failed"}),
+        );
         assert!(d.failed && d.mount.is_none() && d.pending.is_some());
     }
 
@@ -668,16 +794,19 @@ mod tests {
         let mut d = Drive::default();
         d.sent(json!({"cmd":"drive-share","id":"phone","fp":"pin","value":"folder"}));
         d.sent(json!({"cmd":"drive-stop"}));
-        d.event(json!({"action":"cancel"}));
+        d.event(&Context::default(), json!({"action":"cancel"}));
         assert!(d.idle());
         d.sent(json!({"cmd":"drive-share","id":"phone","fp":"pin","value":"folder"}));
-        d.event(json!({"action":"share","peer":"phone"}));
+        d.event(
+            &Context::default(),
+            json!({"action":"share","peer":"phone"}),
+        );
         assert!(!d.idle());
         d.sent(list());
-        d.event(json!({"action":"stop"}));
+        d.event(&Context::default(), json!({"action":"stop"}));
         assert!(d.share.is_none() && !d.idle());
         d.sent(json!({"cmd":"drive-cancel"}));
-        d.event(json!({"action":"cancel"}));
+        d.event(&Context::default(), json!({"action":"cancel"}));
         assert!(d.idle());
     }
 

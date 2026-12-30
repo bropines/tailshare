@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -9,10 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -188,6 +191,37 @@ type webSession struct {
 	state       webState
 }
 
+// Only accept a bounded PNG produced by the thumbnail worker. Never pass
+// arbitrary source file bytes or a remote URL to the browser.
+func validWebThumbnail(value string) bool {
+	const limit = 512 << 10
+	if len(value) > base64.StdEncoding.EncodedLen(limit) {
+		return false
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil || len(data) > limit || len(value) != base64.StdEncoding.EncodedLen(len(data)) {
+		return false
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width > 320 || cfg.Height > 320 {
+		return false
+	}
+	reader := bytes.NewReader(data)
+	_, err = png.Decode(reader)
+	return err == nil && reader.Len() == 0
+}
+
+func webThumbnailSource(item tailshare.DriveEntry) bool {
+	if item.Size <= 0 || item.Size > 16<<20 {
+		return false
+	}
+	switch strings.ToLower(path.Ext(item.Name)) {
+	case ".jpg", ".jpeg", ".png":
+		return true
+	}
+	return false
+}
+
 func (w *webSession) apply(e webEvent) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -226,6 +260,12 @@ func (w *webSession) apply(e webEvent) {
 			d.Action, d.Items = "list", e.Items
 		case e.Action == "preview" && d.pending == "preview" && len(e.Value) <= 65536:
 			d.Action, d.Value = "preview", e.Value
+		case e.Action == "thumbnail" && d.pending == "thumbnail":
+			if validWebThumbnail(e.Value) {
+				d.Action, d.Value = "thumbnail", e.Value
+			} else {
+				d.Action = "error"
+			}
 		default:
 			return
 		}
@@ -285,7 +325,7 @@ func (d *webDrive) matches(r webRequest) bool {
 func (w *webSession) allow(r webRequest) (uiCommand, bool) {
 	s := &w.state
 	switch r.Cmd {
-	case "drive-list", "drive-preview":
+	case "drive-list", "drive-preview", "drive-thumbnail":
 		if !r.Confirm || !s.drivePeer(r.ID, r.FP) {
 			break
 		}
@@ -300,7 +340,7 @@ func (w *webSession) allow(r webRequest) (uiCommand, bool) {
 			}
 			found := false
 			for _, item := range d.Items {
-				if !item.Dir && item.ID == r.Value {
+				if !item.Dir && item.ID == r.Value && (r.Cmd != "drive-thumbnail" || webThumbnailSource(item)) {
 					found = true
 					break
 				}
@@ -423,7 +463,7 @@ func (w *webSession) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	if w.submit != nil && w.submit(c) {
 		if c.Request != "" {
 			d := &webDrive{peer: c.ID, fp: c.FP, request: c.Request, pending: strings.TrimPrefix(c.Cmd, "drive-")}
-			if c.Cmd == "drive-preview" {
+			if c.Cmd == "drive-preview" || c.Cmd == "drive-thumbnail" {
 				d.Items = w.state.drive.Items
 			}
 			w.state.drive = d

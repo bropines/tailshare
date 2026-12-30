@@ -11,6 +11,7 @@ struct Drive {
     private(set) var source: Command?
     private(set) var files = [FileItem]()
     private(set) var preview: String?
+    private(set) var thumbnail: Data?
     private(set) var previewName: String?
     private(set) var status: Notice?
     private var stale = false
@@ -45,6 +46,7 @@ struct Drive {
         source = nil
         files = []
         preview = nil
+        thumbnail = nil
         previewName = nil
     }
 
@@ -62,11 +64,13 @@ struct Drive {
               files.contains(where: { $0.id == file.id && $0.name == file.name && $0.dir != true }) else { return nil }
         switch action {
         case "drive-get": guard let path, path.hasPrefix("/") else { return nil }
+        case "drive-remove": guard local, path == nil else { return nil }
+        case "drive-thumbnail": guard path == nil, (file.size ?? 0) <= 16 << 20 else { return nil }
         case "drive-preview": guard path == nil else { return nil }
         case "drive-pin": guard !local, path == nil else { return nil }
         default: return nil
         }
-        return Command(action, id: source.id, fp: source.fp, value: file.id, paths: path.map { [$0] })
+        return Command(action, id: source.id, fp: source.fp, value: file.id, paths: action == "drive-pin" ? [file.name] : path.map { [$0] })
     }
 
     mutating func sent(_ command: Command) {
@@ -77,14 +81,26 @@ struct Drive {
             return
         case "drive-stop", "drive-cancel": return
         case "drive-list", "drive-pins": clearFiles()
-        case "drive-preview":
+        case "drive-preview", "drive-thumbnail":
             preview = nil
+            thumbnail = nil
             previewName = files.first { $0.id == command.value }?.name
         default: break
         }
         status = nil
         stale = false
         pending = command
+    }
+
+    // Check the helper's PNG envelope and dimensions before passing it to AppKit.
+    private static func imageData(_ value: String) -> Data? {
+        guard value.utf8.count <= 700_000, let data = Data(base64Encoded: value),
+              data.count >= 45, data.starts(with: [137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82]) else { return nil }
+        for start in [16, 20] {
+            let dimension = data[start..<start + 4].reduce(0) { $0 * 256 + Int($1) }
+            guard (1...320).contains(dimension) else { return nil }
+        }
+        return data
     }
 
     mutating func receive(_ event: Message) {
@@ -132,6 +148,17 @@ struct Drive {
             source = command
             files = event.items ?? []
         case "preview": preview = value
+        case "thumbnail":
+            thumbnail = Self.imageData(value)
+            if thumbnail == nil { status = Notice("Invalid thumbnail", "Некорректная миниатюра") }
+        case "remove":
+            if local {
+                files.removeAll { $0.id == command.value }
+                preview = nil
+                thumbnail = nil
+                previewName = nil
+                status = Notice("Offline copy removed", "Локальная копия удалена")
+            }
         case "get":
             let path = command.paths?.first ?? value
             status = Notice("Saved · " + path, "Сохранено · " + path)

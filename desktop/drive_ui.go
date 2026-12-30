@@ -95,7 +95,7 @@ type drivePanel struct {
 }
 
 func (p *drivePanel) start(s *guiSession, c uiCommand, w *sync.WaitGroup, web bool) error {
-	if web && c.Cmd != "drive-list" && c.Cmd != "drive-preview" {
+	if web && c.Cmd != "drive-list" && c.Cmd != "drive-preview" && c.Cmd != "drive-thumbnail" {
 		return errUsage
 	}
 	switch c.Cmd {
@@ -116,9 +116,13 @@ func (p *drivePanel) start(s *guiSession, c uiCommand, w *sync.WaitGroup, web bo
 			p.read()
 		}
 		return nil
+	case "drive-remove":
+		if c.ID != "" || c.FP != "" {
+			return errUsage
+		}
 	case "drive-clear", "drive-pins":
-	case "drive-mount", "drive-list", "drive-get", "drive-share", "drive-pin", "drive-preview":
-		offline := c.ID == "" && c.FP == "" && (c.Cmd == "drive-get" || c.Cmd == "drive-preview") && !web
+	case "drive-thumbnail", "drive-mount", "drive-list", "drive-get", "drive-share", "drive-pin", "drive-preview":
+		offline := c.ID == "" && c.FP == "" && (c.Cmd == "drive-get" || c.Cmd == "drive-preview" || c.Cmd == "drive-thumbnail") && !web
 		if !offline && (c.ID == "" || c.FP == "" || s.pins.get(c.ID) != c.FP) {
 			return tailshare.ErrUntrusted
 		}
@@ -211,7 +215,7 @@ func (s *guiSession) readDrive(ctx context.Context, c uiCommand, m uiMsg) error 
 		return err
 	}
 	cfg := s.prefs.cache(s.dir)
-	if c.ID == "" && (c.Cmd == "drive-preview" || c.Cmd == "drive-get") {
+	if c.ID == "" && (c.Cmd == "drive-preview" || c.Cmd == "drive-get" || c.Cmd == "drive-thumbnail" || c.Cmd == "drive-remove") {
 		cfg.DiskBytes = 64 << 30
 	}
 	unlock, err := cacheLease(s.dir, cfg.DiskBytes > 0 || c.Cmd == "drive-clear" || c.Cmd == "drive-pins")
@@ -245,7 +249,16 @@ func (s *guiSession) readDrive(ctx context.Context, c uiCommand, m uiMsg) error 
 	}
 	defer r.Close()
 	switch c.Cmd {
+	case "drive-thumbnail":
+		data, err := thumbnail(ctx, r, r.SHA256())
+		m["value"] = data
+		return err
+	case "drive-remove":
+		return r.Clear()
 	case "drive-pin":
+		if len(c.Paths) == 1 {
+			return r.PinNamed(ctx, filepath.Base(c.Paths[0]))
+		}
 		return r.Pin(ctx)
 	case "drive-get":
 		if len(c.Paths) != 1 || !filepath.IsAbs(c.Paths[0]) {

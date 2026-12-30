@@ -25,6 +25,8 @@ const messages = {
   list: ['Load file list', 'Загрузить список файлов'],
   search: ['Search by name or path', 'Поиск по имени или пути'],
   preview: ['Preview text', 'Показать текст'],
+  thumbnail: ['Show thumbnail', 'Показать миниатюру'],
+  confirmThumbnail: ['Load this image to create a thumbnail? PNG or JPEG up to 16 MiB and 16 MP.', 'Загрузить изображение для миниатюры? PNG или JPEG до 16 МиБ и 16 Мп.'],
   loading: ['Loading…', 'Загрузка…'],
   unavailable: ['Unable to load. Check sharing and the file format.', 'Не удалось загрузить. Проверьте доступ и формат файла.'],
   noFiles: ['No matching files', 'Ничего не найдено'],
@@ -153,13 +155,35 @@ function clearDrive() {
   el('filter').value = '';
   drawDrive();
 }
+// Decode a bounded PNG in memory without enabling image URLs in the CSP.
+async function drawThumbnail(parent, target) {
+  try {
+    const bytes = Uint8Array.from(atob(target.thumbnail), c => c.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes], {type:'image/png'}));
+    try {
+      if (target !== drive || !parent.isConnected) return;
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      canvas.setAttribute('role','img');
+      canvas.setAttribute('aria-label',target.name);
+      canvas.getContext('2d').drawImage(image,0,0);
+      parent.append(canvas);
+    } finally { image.close(); }
+  } catch {
+    if (target === drive && parent.isConnected) text(parent,'p',tr('unavailable'));
+  }
+}
 function drawDrive() {
   el('browser').hidden = !el('drive').checked;
   el('catalog').hidden = !drive?.items;
   el('driveStatus').textContent = drive?.pending ? tr('loading') : drive?.error ? tr('unavailable') : '';
   const preview = el('preview');
   preview.replaceChildren();
-  if (drive?.value !== undefined) {
+  if (drive?.thumbnail) {
+    text(preview,'strong',drive.name);
+    drawThumbnail(text(preview,'div',''),drive);
+  } else if (drive?.value !== undefined) {
     text(preview,'strong',drive.name);
     text(preview,'pre',drive.value);
   }
@@ -176,19 +200,23 @@ function drawFiles() {
     text(row,'bdi',item.name+(item.dir?'/':''));
     if (!item.dir) {
       text(row,'span',item.size+' '+tr('bytes'));
-      const button = text(row,'button',tr('preview'));
+      const image = /\.(png|jpe?g)$/i.test(item.name);
+      if (image && !(item.size > 0 && item.size <= 16*1024*1024)) continue;
+      const button = text(row,'button',tr(image?'thumbnail':'preview'));
       button.className = 'secondary';
       button.disabled = drive.pending;
-      button.onclick = () => loadDrive(item);
+      button.onclick = () => loadDrive(item,image);
     }
   }
   if (!files.childElementCount) text(files,'p',tr('noFiles'));
 }
-function loadDrive(item) {
+function loadDrive(item,image) {
   const p = selectedPeer();
   if (!el('drive').checked || !p || drive?.pending || busy || document.hidden) return;
   if (item && (!drive || !samePeer())) return;
-  const data = {Cmd:item?'drive-preview':'drive-list',ID:p.ID,FP:p.FP,Confirm:true};
+  if (image && !confirm(tr('confirmThumbnail')+'\n\n'+p.ID+'\n'+item.name+' · '+item.size+' '+tr('bytes'))) return;
+  const cmd = image ? 'drive-thumbnail' : item ? 'drive-preview' : 'drive-list';
+  const data = {Cmd:cmd,ID:p.ID,FP:p.FP,Confirm:true};
   if (item) {
     data.Value = item.id;
     data.Request = drive.request;
@@ -265,6 +293,7 @@ async function refresh() {
       drive.pending=false;
       drive.error=state.Drive.Action==='error';
       if (state.Drive.Action==='list') drive.items=state.Drive.Items || [];
+      if (state.Drive.Action==='thumbnail') drive.thumbnail=state.Drive.Value;
       if (state.Drive.Action==='preview') drive.value=state.Drive.Value || '';
       last='';
     }

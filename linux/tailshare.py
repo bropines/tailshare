@@ -448,7 +448,7 @@ class Drive:
         self.results.set_sensitive(not busy)
         self.spinner.set_visible(busy)
         self.spinner.set_spinning(busy)
-        self.cancel.set_visible(busy and self.pending[0] != "clear")
+        self.cancel.set_visible(busy and self.pending[0] not in ("clear", "remove"))
 
     def cancel_request(self):
         if self.pending:
@@ -550,6 +550,30 @@ class Drive:
 
         self.window.choose("save", output)
 
+    def remove_pin(self, item):
+        self.window.confirm(tr("Remove this offline copy?"),
+                            tr("The original on the other device will stay intact."),
+                            tr("Remove copy"), lambda: self.request("remove", value=item["id"]),
+                            preview=plain(item["name"]) + "\n" + plain(item["id"]))
+
+    def show_thumbnail(self, encoded):
+        try:
+            if len(encoded) > 768 * 1024:
+                raise ValueError()
+            data = base64.b64decode(encoded, validate=True)
+            if (not data.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+                    or not 1 <= int.from_bytes(data[16:20], "big") <= 320
+                    or not 1 <= int.from_bytes(data[20:24], "big") <= 320):
+                raise ValueError()
+            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+        except (ValueError, GLib.Error):
+            self.status.set_text(tr("Invalid image preview"))
+            return
+        dialog = Adw.AlertDialog(heading=tr("Image preview"))
+        dialog.set_extra_child(Gtk.Picture.new_for_paintable(texture))
+        dialog.add_response("close", tr("Close"))
+        dialog.present(self.window)
+
     def render(self, offset):
         while self.listbox.get_first_child():
             self.listbox.remove(self.listbox.get_first_child())
@@ -570,13 +594,20 @@ class Drive:
             fields = dict(self.source, value=item["id"])
             entry.add_suffix(button(lambda q=fields: self.request("preview", **q),
                                     icon="view-reveal-symbolic", tip=tr("Text preview"), style="flat"))
+            if item.get("size", 0) <= 16 << 20:
+                entry.add_suffix(button(lambda q=fields: self.request("thumbnail", **q),
+                                        icon="image-x-generic-symbolic",
+                                        tip=tr("Image preview · PNG or JPEG up to 16 MiB and 16 MP"), style="flat"))
             if self.source:
-                pin = button(lambda q=fields: self.request("pin", **q), icon="starred-symbolic",
+                pin = button(lambda q=fields, name=item["name"]: self.request("pin", paths=[name], **q), icon="starred-symbolic",
                              tip=tr("Pin offline"), style="flat")
                 if not self.window.session.get("disk"):
                     pin.set_sensitive(False)
                     pin.set_tooltip_text(tr("Enable disk caching in Network"))
                 entry.add_suffix(pin)
+            else:
+                entry.add_suffix(button(lambda i=item: self.remove_pin(i), icon="user-trash-symbolic",
+                                        tip=tr("Remove copy"), style="flat"))
             entry.add_suffix(button(lambda q=fields: self.save(q), icon="document-save-as-symbolic",
                                     tip=tr("Save a copy…")))
             self.listbox.append(entry)
@@ -640,6 +671,11 @@ class Drive:
             self.status.set_text(tr("Pinned files") if action == "pins" else tr("Files"))
             self.render(0)
             self.results.set_visible(True)
+        elif action == "thumbnail":
+            self.show_thumbnail(value)
+        elif action == "remove":
+            self.clear_list()
+            self.status.set_text(tr("Offline copy removed"))
         elif action == "preview":
             dialog = Adw.AlertDialog(heading=tr("Text preview"))
             text = Gtk.Label(label=value.replace("\0", "�"), selectable=True, wrap=True,
