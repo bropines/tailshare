@@ -1,0 +1,44 @@
+# SDK and local service validation
+
+Local development snapshot on feat/one. These checks cover isolated fixtures. They do not measure a phone battery, a production tailnet or a macOS application.
+
+## Recovery
+
+The source contained 10,737,430,585 bytes, with SHA-256 `32769de27d5cddb57d12d36de6693ff156b7106e72e4eb744cc89aec6b1cf9fa`. The test cancelled after crossing 4 GiB, recreated both engines, requested consent again and independently hashed the received file. Both runs matched. Sender wire counts include protocol overhead. Exact cancellation offsets depend on scheduling.
+
+| Linux loopback configuration | Bytes retained | Second pass wire bytes |
+| --- | ---: | ---: |
+| Standard 4 MiB blocks | 4,324,327,424 | 6,427,356,453 |
+| 8 MiB shared payload budget, one hash worker, Eco → Performance | 4,327,473,152 | 6,441,106,101 |
+
+The second case retained the negotiated 1 MiB unit after restart. Allow 22 GiB free scratch space. Run each command separately from the project root.
+
+```sh
+TAILSHARE_TEST_10G=1 go test -count=1 -v ./tests -run TestPowerCycle
+TAILSHARE_TEST_BUDGET=1 TAILSHARE_TEST_10G=1 go test -count=1 -v ./tests -run TestPowerCycle
+go test -race ./internal/core -run 'Receipt|Outbox|Selection|Basis|PreviewAndRepair|Resource|Thermal|AdaptiveBlock'
+go test -race ./transport/routes
+```
+
+The two-path transfer used two loopback TCP listeners merged into one receiver. A TCP reset and failure of one listener during an upload left a working route and a matching final SHA. A pin change during reuse stopped a separate transfer. The [compatibility harness](../experiments/interop/README.md) ran 20 combinations with separate processes for the current SDK, v0.3.6 and v0.3.7, including a run with the race detector. No cross-version claim is implied for new optional operations.
+
+## Local IPC
+
+[Local daemon test](../experiments/daemon/README.md) passed on Linux with a Unix socket and on Windows with a named pipe. It covers distinct client processes, an unknown identity, controller exclusion, release and revocation. The [C client](c-abi.md) queried storage via the Linux amd64 shared library and Windows amd64 DLL. macOS arm64 was cross-compiled only. No application was installed to perform the checks.
+
+```sh
+go test -race ./daemon ./ipc
+go -C transport/local test -race ./...
+go -C experiments/daemon test -race ./...
+go -C bindings/c test -race ./...
+TAILSHARE_SOAK=35s go test -count=1 -v ./daemon -run TestDaemonSoak
+```
+
+One short in-process stress run established 50,711 authenticated sessions over net.Pipe in 35 seconds. At both sample points it had 4 goroutines and 7 open descriptors. Go live heap after forced garbage collection went from 406,568 to 562,896 bytes. This is a regression check for runaway retention, not a process RSS budget. The optional long run uses a slower cadence. For example, set TAILSHARE_SOAK=24h and pass -timeout=25h. Long-duration stability remains to be verified.
+
+## Release checks still needed
+
+- Confirm the complete day-long run and inspect memory, CPU time and handles under real user workloads.
+- Validate on hardware with LAN, direct Tailscale, relayed paths and QUIC. Record first-byte latency, final verification time, CPU seconds/GiB, thermal state, power and p95 interactive latency under load.
+- Exercise the native macOS endpoint, filesystem-specific crash recovery and disk exhaustion on supported operating systems.
+- Before a stable tag, freeze public API and error semantics and review client integration, provisioning and independent security testing.

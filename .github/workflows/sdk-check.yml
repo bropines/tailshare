@@ -1,0 +1,41 @@
+name: SDK and private IPC
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '**.go'
+      - '**/go.mod'
+      - '**/go.sum'
+      - 'bindings/c/**'
+      - '.github/workflows/sdk-check.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: SDK
+        run: go test -timeout 8m ./...
+      - run: go vet ./...
+      - name: Native private channel
+        run: go -C transport/local test ./...
+      - name: Two-process daemon
+        run: go -C experiments/daemon test ./...
+      - name: Data races
+        if: runner.os == 'Linux'
+        run: go test -race -timeout 8m ./...
+      - name: C client
+        if: runner.os == 'Linux'
+        run: go -C bindings/c test -race ./...
