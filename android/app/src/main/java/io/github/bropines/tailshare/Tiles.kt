@@ -31,7 +31,6 @@ internal class Tile(
     val icon: ImageVector,
     val selected: Boolean = false,
     val detail: String? = null,
-    val badge: Int = 0,
     val enabled: Boolean = true,
     val click: () -> Unit,
 )
@@ -40,7 +39,6 @@ internal class Tile(
 internal fun Tiles(
     cells: List<Tile>,
     columns: Int = 3,
-    pages: Boolean = false,
     actions: Boolean = false,
     minWidth: Int = 84,
 ) {
@@ -48,8 +46,8 @@ internal fun Tiles(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val fit = (maxWidth.value / (minWidth * scale)).toInt().coerceIn(1, columns)
-        val count = if (pages && fit == 4 && cells.size == 5) 3 else fit
-        val gap = if (pages) 8.dp else 5.dp
+        val count = if (fit == 3 && cells.size == 4) 2 else fit
+        val gap = 6.dp
         Column(
             if (actions) Modifier else Modifier.selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(gap),
@@ -60,7 +58,7 @@ internal fun Tiles(
                     horizontalArrangement = Arrangement.spacedBy(gap),
                 ) {
                     group.forEach { cell ->
-                        TileButton(cell, pages, actions, Modifier.weight(1f).fillMaxHeight())
+                        TileButton(cell, actions, Modifier.weight(1f).fillMaxHeight())
                     }
                 }
             }
@@ -69,7 +67,7 @@ internal fun Tiles(
 }
 
 @Composable
-private fun TileButton(tile: Tile, page: Boolean, action: Boolean, modifier: Modifier) {
+private fun TileButton(tile: Tile, action: Boolean, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
     val down by source.collectIsPressedAsState()
@@ -77,16 +75,13 @@ private fun TileButton(tile: Tile, page: Boolean, action: Boolean, modifier: Mod
     val bg by
         animateColorAsState(
             when {
-                page && tile.selected -> colors.secondaryContainer
                 tile.selected -> colors.primaryContainer
-                page -> colors.surfaceContainer
                 else -> colors.surfaceContainerHigh
             },
             label = "selection",
         )
     val fg =
         when {
-            page && tile.selected -> colors.onSecondaryContainer
             tile.selected -> colors.onPrimaryContainer
             else -> colors.onSurfaceVariant
         }
@@ -97,30 +92,20 @@ private fun TileButton(tile: Tile, page: Boolean, action: Boolean, modifier: Mod
                 scaleY = scale
                 alpha = if (tile.enabled) 1f else 0.45f
             }
-            .semantics {
-                role = if (page) Role.Tab else if (action) Role.Button else Role.RadioButton
-            }
-    val shape = if (page) MaterialTheme.shapes.large else MaterialTheme.shapes.medium
+            .semantics { role = if (action) Role.Button else Role.RadioButton }
+    val shape = MaterialTheme.shapes.medium
     val content: @Composable () -> Unit = {
         Column(
-            Modifier.heightIn(min = if (page) 66.dp else 72.dp)
-                .padding(horizontal = 5.dp, vertical = 9.dp),
+            Modifier.heightIn(min = 72.dp).padding(horizontal = 5.dp, vertical = 9.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         ) {
-            BadgedBox(
-                badge = {
-                    if (tile.badge > 0)
-                        Badge { Text(if (tile.badge > 99) "99+" else tile.badge.toString()) }
-                }
-            ) {
-                Icon(
-                    tile.icon,
-                    null,
-                    Modifier.size(22.dp),
-                    tint = if (tile.selected) fg else colors.primary,
-                )
-            }
+            Icon(
+                tile.icon,
+                null,
+                Modifier.size(22.dp),
+                tint = if (tile.selected) fg else colors.primary,
+            )
             Text(
                 tile.title,
                 style = MaterialTheme.typography.labelLarge,
@@ -242,4 +227,18 @@ internal val driveGlyph =
         horizontalLineTo(8f)
         moveTo(11f, 16f)
         horizontalLineTo(12f)
+    }
+
+internal val audioGlyph =
+    glyph("Audio") {
+        moveTo(10f, 17f)
+        verticalLineTo(6f)
+        lineTo(20f, 4f)
+        verticalLineTo(15f)
+        moveTo(10f, 17f)
+        curveTo(10f, 21f, 4f, 22f, 4f, 18f)
+        curveTo(4f, 15f, 10f, 14f, 10f, 17f)
+        moveTo(20f, 15f)
+        curveTo(20f, 19f, 14f, 20f, 14f, 16f)
+        curveTo(14f, 13f, 20f, 12f, 20f, 15f)
     }

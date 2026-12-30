@@ -2,8 +2,10 @@
 package io.github.bropines.tailshare
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.*
+import android.os.CancellationSignal
 import android.provider.OpenableColumns
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
@@ -66,6 +68,10 @@ internal class Model(app: Application) : AndroidViewModel(app) {
     var text by mutableStateOf("")
     var links by mutableStateOf(false)
     var files by mutableStateOf<List<Uri>>(emptyList())
+    var pendingShare by mutableStateOf<ShareDraft?>(null)
+        private set
+
+    private var task: Job? = null
     var offers by mutableStateOf<List<Offer>>(emptyList())
     var messages by mutableStateOf<List<Message>>(emptyList())
     var downloads by mutableStateOf<List<Received>>(emptyList())
@@ -164,6 +170,8 @@ internal class Model(app: Application) : AndroidViewModel(app) {
             .toString()
 
     fun stop() {
+        task?.cancel()
+        task = null
         serial++
         val old = session
         session = null
@@ -461,23 +469,33 @@ internal class Model(app: Application) : AndroidViewModel(app) {
         busy = true
         status = ""
         progress = ""
-        viewModelScope.launch {
-            try {
-                work(s)
-                if (session === s) status = l("Done", "Готово")
-            } catch (e: Exception) {
-                if (session === s)
-                    status = l("Failed. ", "Ошибка. ") + e.message.orEmpty().take(160)
-            } finally {
-                if (session === s) {
-                    busy = false
-                    progress = ""
+        task =
+            viewModelScope.launch {
+                try {
+                    work(s)
+                    if (session === s) status = l("Done", "Готово")
+                } catch (e: CancellationException) {
+                    if (session === s)
+                        status =
+                            l(
+                                "Interrupted. Check the recipient before retrying.",
+                                "Прервано. Проверьте результат у получателя перед повтором.",
+                            )
+                    throw e
+                } catch (e: Exception) {
+                    if (session === s)
+                        status = l("Failed. ", "Ошибка. ") + e.message.orEmpty().take(160)
+                } finally {
+                    if (session === s) {
+                        busy = false
+                        progress = ""
+                    }
                 }
             }
-        }
     }
 
     fun pause() {
+        task?.cancel()
         session?.pause()
     }
 
@@ -492,18 +510,36 @@ internal class Model(app: Application) : AndroidViewModel(app) {
                 }
     }
 
+    private suspend fun <T> withSignal(block: suspend (CancellationSignal) -> T): T {
+        val signal = CancellationSignal()
+        return watchProvider(signal::cancel) { block(signal) }
+    }
+
     suspend fun displayName(uri: Uri): String =
         withContext(io) {
-            require(uri.scheme == "content")
+            if (!acceptableContent(uri)) return@withContext "TailShare.bin"
             val name =
                 try {
-                    resolver
-                        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                        ?.use { cursor ->
-                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
-                        }
+                    withSignal { signal ->
+                        resolver
+                            .query(
+                                uri,
+                                arrayOf(OpenableColumns.DISPLAY_NAME),
+                                null,
+                                null,
+                                null,
+                                signal,
+                            )
+                            ?.use { cursor ->
+                                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx)
+                                else null
+                            }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: RuntimeException) {
+                    ensureActive()
                     null
                 }
             safeName(name.orEmpty())
@@ -515,16 +551,54 @@ internal class Model(app: Application) : AndroidViewModel(app) {
         val value = text
         val isLink = links
         runTask { s ->
+            val generation = s.generation()
             if (value.isNotEmpty()) {
                 withContext(io) { s.sendText(target.id, value, isLink) }
-                if (session === s) text = ""
+                if (session === s) {
+                    text = ""
+                    links = false
+                }
             }
             for (uri in paths) {
                 withContext(io) {
-                    require(uri.scheme == "content")
+                    require(acceptableContent(uri))
                     val name = displayName(uri)
-                    checkNotNull(resolver.openFileDescriptor(uri, "r")).use { fd ->
-                        s.sendFile(target.id, name, resolver.getType(uri).orEmpty(), fd.fd.toLong())
+                    withSignal { signal ->
+                        checkNotNull(resolver.openFileDescriptor(uri, "r", signal)).use { fd ->
+                            ensureActive()
+                            // Local extension lookup avoids a second provider call:
+                            // ContentResolver.getType cannot be cancelled.
+                            val media =
+                                android.webkit.MimeTypeMap.getSingleton()
+                                    .getMimeTypeFromExtension(
+                                        name.substringAfterLast('.', "").lowercase()
+                                    )
+                                    .orEmpty()
+                            withSendSource(
+                                fd,
+                                getApplication<Application>().cacheDir,
+                                (quota.toLongOrNull() ?: 1L) shl 20,
+                                preparing = {
+                                    withContext(Dispatchers.Main) {
+                                        if (session === s)
+                                            progress =
+                                                l(
+                                                    "Preparing temporary copy…",
+                                                    "Подготовка временной копии…",
+                                                )
+                                    }
+                                },
+                            ) { source, version ->
+                                s.sendFile(
+                                    target.id,
+                                    name,
+                                    media,
+                                    source.toLong(),
+                                    version,
+                                    generation,
+                                )
+                            }
+                        }
                     }
                 }
                 if (session === s) files = files - uri
@@ -561,45 +635,71 @@ internal class Model(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    @Suppress("DEPRECATION")
     fun share(intent: Intent) {
-        if (busy || intent.action !in listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE))
+        if (
+            intent.action !in
+                listOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE, Intent.ACTION_PROCESS_TEXT)
+        )
             return
-        val (input, initial) =
-            runCatching {
-                    val values: List<*> =
-                        if (intent.action == Intent.ACTION_SEND_MULTIPLE)
-                            intent
-                                .getParcelableArrayListExtra<android.os.Parcelable>(
-                                    Intent.EXTRA_STREAM
-                                )
-                                .orEmpty()
-                        else
-                            listOfNotNull(
-                                intent.getParcelableExtra<android.os.Parcelable>(
-                                    Intent.EXTRA_STREAM
-                                )
-                            )
-                    require(values.size <= 32)
-                    values.map {
-                        require(it is Uri && it.scheme == "content")
-                        it
-                    } to intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-                }
-                .getOrNull() ?: return
-        if (files.isNotEmpty() || text.isNotEmpty() || initial.length > 65536) {
+        if (pendingShare != null) {
+            status = l("Review the pending share first.", "Сначала рассмотрите предыдущий запрос.")
+            return
+        }
+        val draft = runCatching { readShare(intent) }.getOrNull()
+        if (draft == null) {
             status =
                 l(
-                    "Cannot replace the current draft or import this content.",
-                    "Не удалось заменить черновик или импортировать содержимое.",
+                    "Could not import this selection. Limit: 32 files and 64 KiB of text.",
+                    "Не удалось импортировать. Максимум 32 файла и 64 КиБ текста.",
                 )
             return
         }
-        files = input.distinct()
-        text = initial
-        links = false
+        pendingShare = draft
+        if (!busy && text.isEmpty() && files.isEmpty()) resolveShare(true)
+    }
+
+    fun canCombine(draft: ShareDraft): Boolean = mergeShares(ShareDraft(text, files), draft) != null
+
+    fun combineShare(draft: ShareDraft) {
+        if (busy || draft !== pendingShare) return
+        pendingShare = mergeShares(ShareDraft(text, files), draft) ?: return
+        resolveShare(true)
+    }
+
+    fun resolveShare(replace: Boolean) {
+        val draft = pendingShare ?: return
+        if (replace && busy) return
+        pendingShare = null
+        if (!replace) return
+        files = draft.files
+        text = draft.text
+        links = singleWebLink(text)
         recipient = null
         entries = emptyList()
+        status = ""
         tab = 0
+    }
+
+    private fun chooser(context: Context, build: () -> Intent) {
+        try {
+            context.startActivity(Intent.createChooser(build(), null))
+        } catch (_: Exception) {
+            status = l("Cannot open Android Share.", "Не удалось открыть «Поделиться».")
+        }
+    }
+
+    fun shareText(context: Context, value: String) {
+        if (value.isEmpty()) return
+        chooser(context) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, value)
+            }
+        }
+    }
+
+    fun shareFile(context: Context, item: Received) {
+        if (item !in downloads || item.emptyFolder) return
+        chooser(context) { InboxProvider.shareIntent(inbox, item.file, item.name) }
     }
 }

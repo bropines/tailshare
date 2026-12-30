@@ -2,7 +2,9 @@ package bridge
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -120,7 +122,9 @@ func TestPrivateLAN(t *testing.T) {
 	if _, err = f.WriteString(data); err != nil {
 		t.Fatal(err)
 	}
-	file := receive(right, func() error { return left.SendFile("lan:"+b, "sample.bin", "application/octet-stream", int64(f.Fd())) })
+	file := receive(right, func() error {
+		return left.SendFile("lan:"+b, "sample.bin", "application/octet-stream", int64(f.Fd()), "", left.Generation())
+	})
 	got, err := os.ReadFile(file.Path)
 	if err != nil || string(got) != data {
 		t.Fatal("wrong content", err)
@@ -175,6 +179,110 @@ func TestVPNAuthenticatedSource(t *testing.T) {
 			}
 		} else if err == nil || id != "" {
 			t.Fatal("unpaired source", ip)
+		}
+	}
+}
+
+// A process may recreate the same provider stream with a different inode,
+// filename and mtime. The verified first block must not be sent twice.
+func TestRecreatedPipeSnapshot(t *testing.T) {
+	if os.Getenv("TAILSHARE_ANDROID_LAB") != "1" {
+		t.Skip("requires isolated LAN")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	a, b := "192.168.204.1", "192.168.204.2"
+	dirA, dirB := t.TempDir(), t.TempDir()
+	open := func(dir, ip, other, remote string) *Session {
+		cert, err := ts.LoadIdentity(filepath.Join(remote, "identity.pem"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pins, _ := encode([]peer{{"lan:" + other, other, ts.Fingerprint(cert)}})
+		s, err := Open(dir, ip+"/24", "lan:"+ip, pins, "", 32<<20, 6<<20, 1, false, false, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(s.Close)
+		return s
+	}
+	left, right := open(dirA, a, b, dirB), open(dirB, b, a, dirA)
+	data := strings.Repeat("a", 4<<20) + strings.Repeat("b", 4<<20) + strings.Repeat("c", 1<<20)
+	version := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+	for i := range 2 {
+		f, err := os.CreateTemp(t.TempDir(), "provider")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err = f.WriteString(data); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Unix(1600000000+int64(i), 0)
+		if err = os.Chtimes(f.Name(), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Remove(f.Name()); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			g := left.Generation()
+			left.Pause()
+			if err := left.SendFile("lan:"+b, "video.bin", "", int64(f.Fd()), version, g); err != context.Canceled {
+				t.Fatal("stale send", err)
+			}
+		}
+		done := make(chan error, 1)
+		go func() { done <- left.SendFile("lan:"+b, "video.bin", "", int64(f.Fd()), version, left.Generation()) }()
+		var paused, sent, received bool
+		var reused int64
+		for !sent || !received || i == 1 && reused == 0 {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("timeout %d: sent=%v received=%v reused=%v", i, sent, received, reused)
+			case err := <-done:
+				if i == 0 && (!paused || err == nil) || i == 1 && err != nil {
+					t.Fatalf("send %d: %v", i, err)
+				}
+				sent = true
+			case ev := <-left.events:
+				if ev.Type == "progress" && ev.Outgoing {
+					if i == 0 && !paused && ev.Done >= 4<<20 {
+						paused = true
+						left.Pause()
+					}
+					if ev.ReusedBytes > reused {
+						reused = ev.ReusedBytes
+					}
+				}
+			case ev := <-right.events:
+				switch ev.Type {
+				case "offer":
+					if err := right.Decide(ev.ID, "accept"); err != nil {
+						t.Fatal(err)
+					}
+				case "cancelled", "failed":
+					if i != 0 {
+						t.Fatal("resume interrupted", ev.Type)
+					}
+					received = true
+				case "received":
+					if i == 0 {
+						t.Fatal("pause did not stop upload")
+					}
+					got, err := os.ReadFile(ev.Path)
+					if err != nil || string(got) != data {
+						t.Fatal("invalid snapshot", err)
+					}
+					received = true
+				}
+			}
+		}
+		if i == 1 && reused < 4<<20 {
+			t.Fatal("missing reused block", reused)
+		}
+		if _, err = f.Stat(); err != nil {
+			t.Fatal("caller lost FD", err)
 		}
 	}
 }

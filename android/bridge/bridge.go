@@ -94,14 +94,15 @@ func (r *route) identify(ctx context.Context, c net.Conn) (string, error) {
 // One session has immutable pins and one source address. Replacing the pair
 // list or changing networks closes this engine before another can be started.
 type Session struct {
-	ctx      context.Context
-	stop     context.CancelFunc
-	engine   *ts.Engine
-	route    *route
-	fp       string
-	events   chan ts.Event
-	mu       sync.Mutex
-	outgoing context.CancelFunc
+	ctx        context.Context
+	stop       context.CancelFunc
+	engine     *ts.Engine
+	route      *route
+	fp         string
+	events     chan ts.Event
+	mu         sync.Mutex
+	outgoing   context.CancelFunc
+	generation int64
 }
 
 func Open(root, prefix, self, pins, policy string, quota, rate, streams int64, eco, compress, prehash, visible bool) (*Session, error) {
@@ -214,11 +215,24 @@ func (s *Session) Decide(id, action string) error {
 	}
 	return ts.ErrProtocol
 }
-func (s *Session) start(id string, fn func(context.Context) error) error {
+
+// Read before asking a document provider for metadata or bytes. Pause
+// invalidates pending work even when no SDK transfer has started yet.
+func (s *Session) Generation() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.generation
+}
+
+func (s *Session) start(id string, generation int64, fn func(context.Context) error) error {
 	if _, ok := s.route.trusted[id]; !ok {
 		return ts.ErrUntrusted
 	}
 	s.mu.Lock()
+	if generation != s.generation || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return context.Canceled
+	}
 	if s.outgoing != nil {
 		s.mu.Unlock()
 		return ts.ErrBusy
@@ -232,12 +246,13 @@ func (s *Session) start(id string, fn func(context.Context) error) error {
 func (s *Session) Pause() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.generation++
 	if s.outgoing != nil {
 		s.outgoing()
 	}
 }
 func (s *Session) SendText(id, value string, link bool) error {
-	return s.start(id, func(ctx context.Context) error {
+	return s.start(id, s.Generation(), func(ctx context.Context) error {
 		if link {
 			return s.engine.SendLink(ctx, id, value)
 		}
@@ -246,11 +261,11 @@ func (s *Session) SendText(id, value string, link bool) error {
 }
 
 // Duplicate the caller's live SAF descriptor, never take ownership of it.
-func (s *Session) SendFile(id, name, mime string, fd int64) error {
-	if fd < 0 || fd > 1<<31-1 {
+func (s *Session) SendFile(id, name, mime string, fd int64, version string, generation int64) error {
+	if fd < 0 || fd > 1<<31-1 || version != "" && !pinPattern.MatchString(version) {
 		return ts.ErrFile
 	}
-	return s.start(id, func(ctx context.Context) error {
+	return s.start(id, generation, func(ctx context.Context) error {
 		dup, err := syscall.Dup(int(fd))
 		if err != nil {
 			return err
@@ -258,6 +273,11 @@ func (s *Session) SendFile(id, name, mime string, fd int64) error {
 		syscall.CloseOnExec(dup)
 		f := os.NewFile(uintptr(dup), "SAF")
 		defer f.Close()
+		if version != "" {
+			// SHA-256 computed while copying the pipe is a local snapshot
+			// version. SDK authentication and final digest checks still apply.
+			return s.engine.SendSnapshot(ctx, id, f, name, mime, version)
+		}
 		return s.engine.SendOpenFile(ctx, id, f, name, mime)
 	})
 }
@@ -277,7 +297,7 @@ func (s *Session) ListDrive(id string) (string, error) {
 // SaveToInbox reserves the same space as normal incoming transfers.
 func (s *Session) Download(id, key string) (string, error) {
 	var path string
-	err := s.start(id, func(ctx context.Context) error {
+	err := s.start(id, s.Generation(), func(ctx context.Context) error {
 		remote, err := s.engine.OpenDrive(ctx, key, id)
 		if err != nil {
 			return err

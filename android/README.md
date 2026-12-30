@@ -29,7 +29,7 @@ The UI follows the system language (English or Russian) and theme.
    Discovery alone grants no access. LAN and VPN pin lists are separate.
 5. Keep the receiver open. The app has no foreground service or notifications.
    A session can remain active while the activity is in the background,
-   subject to Android process management. Tap **Stop** to disconnect.
+   subject to Android process management. Open **Setup → Stop** to disconnect.
 
 ## Transfer and storage
 
@@ -37,8 +37,12 @@ The UI follows the system language (English or Russian) and theme.
   You can also use Android Share. Sharing creates a draft requiring explicit
   sending. Clipboard access is manual. Opening a link requires confirmation.
 - Files use duplicated, seekable regular file descriptors from the Storage
-  Access Framework. A provider returning a pipe or virtual document may fail.
-  Save such documents locally first. No automatic full-file staging is used.
+  Access Framework. Ordinary files need no additional copy. A provider
+  delivering a pipe or socket requires a temporary, unlinked copy, limited
+  to the smallest of 256 MiB, the configured quota and free space minus
+  32 MiB. The copy is dropped on close or process death. A provider that
+  stops delivering data for 30 seconds can time out. For larger streamed
+  documents, save a local file first.
   Files in a selection are offered separately and sent sequentially. The SDK
   manages parallel chunks within each transfer. Directory sending is absent.
 - Confirm incoming offers in **Inbox**. Use **Save as** for each received
@@ -84,17 +88,34 @@ behavior of real Wi-Fi interfaces.
 This client is AGPL-3.0-only. The SDK is BSD-3-Clause. See the repository
 LICENSE and the license texts under **Setup → Licenses**.
 
-## Pages and actions
+## Sending and sharing
 
-Use the tiles above the page to switch between Send, Inbox, Devices, Drive
-and Setup. Incoming offers appear on the Inbox tile. On a narrow display
-the tiles wrap into rows. In Send, Files and Photos open Android's document
-picker. Choosing another set replaces the current selection. Paste reads
-the clipboard once. Review the selected recipient and attachments before
-sending. The cross next to an attachment removes it from the draft only.
+Choose **Send**, **Inbox** or **Devices** at the top. The drive and settings
+icons open Drive and network settings. The main button stays below the draft.
+Connect to a trusted network, pair the other device, then select a recipient.
 
-В верхнем ряду переключайтесь между разделами «Обмен», «Приём», «Связи»,
-Drive и «Сеть». На узком экране плитки переносятся на следующий ряд.
-«Файлы» и «Фото» открывают системный выбор документов. Новый выбор заменяет
-предыдущий. «Вставить» однократно читает текст из буфера обмена. Крестик
-рядом с именем файла убирает его из черновика и сохраняет оригинал.
+- **Files** opens Android's multi-document picker. **Gallery** opens the
+  system photo and video picker. **Audio** filters for audio. **More**
+  offers common document, archive, image, video, contact and calendar filters.
+  Each selection adds to your draft. Remove one attachment with its cross.
+- Share from another app with Android Share, including multiple attachments
+  and accompanying text. If your draft already has content, add to it,
+  replace it or keep it unchanged. The system text-selection action also
+  works in apps that support PROCESS_TEXT. Review the recipient and confirm.
+- In **Inbox** the share icon opens the Android chooser for one received item.
+  The chosen app gets read access to that specific file and can keep a copy.
+  Never send a sensitive file to an app you do not trust.
+
+## Обмен на Android
+
+На вкладке «Обмен» можно собрать сообщение и до 32 вложений за несколько
+выборов. «Файлы» открывают системный выбор документов. В «Галерее» доступны
+фото и видео. В меню «Ещё» есть фильтры для документов, архивов, контактов
+и календарей. Крестик убирает вложение из черновика и сохраняет оригинал.
+
+Для отправки из другой программы выберите «Поделиться → TailShare».
+Существующий черновик можно дополнить, заменить или оставить. Формат
+ссылки автоматически распознаётся для одного адреса HTTP или HTTPS.
+Проверьте получателя и подтвердите отправку. В «Приёме» значок «Поделиться»
+передаёт выбранному приложению текст или доступ на чтение одного файла.
+Приложение может сохранить копию. Сеть и лимиты доступны по шестерёнке.

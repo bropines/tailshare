@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -170,15 +169,6 @@ private fun Model.Content() {
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var code by remember(own) { mutableStateOf("") }
     var peerIP by remember(own) { mutableStateOf("") }
-    val pick =
-        rememberLauncherForActivityResult(OpenMultipleDocuments()) { uris ->
-            if (!busy && uris.isNotEmpty()) {
-                if (uris.size <= 32) {
-                    files = uris.distinct()
-                    status = ""
-                } else status = l("Select at most 32 files.", "Выберите до 32 файлов.")
-            }
-        }
     val export =
         rememberLauncherForActivityResult(CreateDocument("application/octet-stream")) { save(it) }
     val qrPick =
@@ -192,62 +182,69 @@ private fun Model.Content() {
                     else code = decoded
                 }
         }
-    val tabs =
-        listOf(
-            l("Send", "Обмен"),
-            l("Inbox", "Приём"),
-            l("Devices", "Связи"),
-            "Drive",
-            l("Setup", "Сеть"),
-        )
-    val icons =
-        listOf(
-            Icons.AutoMirrored.Rounded.Send,
-            Icons.Rounded.Email,
-            Icons.Rounded.Person,
-            driveGlyph,
-            Icons.Rounded.Settings,
-        )
+    var pickingPeer by remember(own) { mutableStateOf(false) }
+    var choosingRoute by remember { mutableStateOf(false) }
+    LaunchedEffect(connected, tab) {
+        if (connected && choosingRoute && tab == 4) {
+            choosingRoute = false
+            tab = 0
+        }
+        if (tab != 4) choosingRoute = false
+    }
+    androidx.activity.compose.BackHandler(enabled = tab != 0 && confirm == null && !pickingPeer) {
+        tab = 0
+    }
+    if (pickingPeer && connected) PeerSheet { pickingPeer = false }
+    if (!busy && confirm == null)
+        pendingShare?.let { draft ->
+            AlertDialog(
+                onDismissRequest = { resolveShare(false) },
+                title = { Text(l("You have a draft", "Есть несохранённый черновик")) },
+                text = {
+                    Text(
+                        l("New attachments: ", "Новых вложений: ") +
+                            draft.files.size +
+                            "\n" +
+                            draft.text.take(160)
+                    )
+                },
+                confirmButton = {
+                    Column(horizontalAlignment = Alignment.End) {
+                        if (canCombine(draft)) {
+                            Button(onClick = { combineShare(draft) }) {
+                                Text(l("Add to draft", "Добавить в черновик"))
+                            }
+                        }
+                        TextButton(onClick = { resolveShare(true) }) {
+                            Text(l("Replace", "Заменить"))
+                        }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { resolveShare(false) }) {
+                        Text(l("Keep draft", "Оставить черновик"))
+                    }
+                },
+            )
+        }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(tab) { list.scrollToItem(0) }
     Scaffold(modifier = Modifier.imePadding()) { pad ->
         Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("TailShare", style = MaterialTheme.typography.headlineSmall)
-                        Hint(own?.ip ?: l("Disconnected", "Нет подключения"))
-                    }
-                    if (connected)
-                        OutlinedButton(
-                            onClick = {
-                                if (canEdit) stop()
-                                else
-                                    confirm =
-                                        Confirm(
-                                            l("Disconnect?", "Отключиться?"),
-                                            l(
-                                                "Active transfers will stop.",
-                                                "Текущие передачи прервутся.",
-                                            ),
-                                        ) {
-                                            stop()
-                                        }
-                            }
-                        ) {
-                            Text(l("Stop", "Остановить"))
-                        }
-                }
+                Header()
                 if (status.isNotEmpty())
                     Surface(
                         onClick = { status = "" },
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer,
                     ) {
-                        Text(status, Modifier.fillMaxWidth().padding(12.dp), maxLines = 4)
+                        Text(
+                            status,
+                            Modifier.fillMaxWidth().padding(10.dp),
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
                     }
                 if (busy || starting) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -260,29 +257,12 @@ private fun Model.Content() {
                     }
                 }
                 LazyColumn(
-                    Modifier.fillMaxSize(),
+                    Modifier.fillMaxWidth().weight(1f),
                     state = list,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(vertical = 12.dp),
                 ) {
-                    item {
-                        Tiles(
-                            tabs.mapIndexed { i, label ->
-                                Tile(
-                                    label,
-                                    icons[i],
-                                    selected = tab == i,
-                                    badge = if (i == 1) offers.size else 0,
-                                ) {
-                                    tab = i
-                                }
-                            },
-                            columns = 5,
-                            pages = true,
-                            minWidth = 72,
-                        )
-                    }
-                    if (!connected && tab != 4 && tab != 1)
+                    if (!connected && (tab == 2 || tab == 3))
                         item {
                             Panel(l("Connect a device", "Подключите устройство")) {
                                 Text(
@@ -301,7 +281,7 @@ private fun Model.Content() {
                                 }
                             }
                         }
-                    if (connected && (tab == 0 || tab == 3))
+                    if (connected && tab == 3)
                         item {
                             Panel(l("Recipient", "Получатель")) {
                                 Tiles(
@@ -325,125 +305,18 @@ private fun Model.Content() {
                             }
                         }
                     when (tab) {
-                        0 ->
-                            item {
-                                Panel(l("Message and files", "Сообщение и файлы")) {
-                                    OutlinedTextField(
-                                        text,
-                                        { if (it.length <= 65536) text = it },
-                                        Modifier.fillMaxWidth(),
-                                        enabled = !busy,
-                                        minLines = 3,
-                                        maxLines = 6,
-                                        label = { Text(l("Text or link", "Текст или ссылка")) },
-                                    )
-                                    Tiles(
-                                        listOf(
-                                            Tile(
-                                                l("Files", "Файлы"),
-                                                folderGlyph,
-                                                badge = files.size,
-                                                enabled = !busy,
-                                            ) {
-                                                pick.launch(arrayOf("*/*"))
-                                            },
-                                            Tile(l("Photos", "Фото"), photoGlyph, enabled = !busy) {
-                                                pick.launch(arrayOf("image/*"))
-                                            },
-                                            Tile(
-                                                l("Paste", "Вставить"),
-                                                pasteGlyph,
-                                                enabled = !busy,
-                                            ) {
-                                                val value =
-                                                    c.getSystemService(ClipboardManager::class.java)
-                                                        .primaryClip
-                                                        ?.getItemAt(0)
-                                                        ?.text
-                                                        ?.toString()
-                                                if (value != null && value.length <= 65536)
-                                                    text = value
-                                            },
-                                        ),
-                                        actions = true,
-                                    )
-                                    if (text.isNotEmpty() && !busy)
-                                        Toggle(l("As link", "Как ссылку"), links) { links = it }
-                                    files.forEach { uri ->
-                                        key(uri) {
-                                            val display by
-                                                produceState<String?>(null, uri) {
-                                                    value = displayName(uri)
-                                                }
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    display ?: "…",
-                                                    Modifier.weight(1f),
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                )
-                                                IconButton(
-                                                    onClick = { files = files - uri },
-                                                    enabled = !busy,
-                                                ) {
-                                                    Icon(
-                                                        Icons.Rounded.Close,
-                                                        l("Remove file", "Убрать файл"),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if (files.isNotEmpty() || text.isNotEmpty()) {
-                                        TextButton(
-                                            enabled = !busy,
-                                            onClick = {
-                                                files = emptyList()
-                                                text = ""
-                                                links = false
-                                            },
-                                        ) {
-                                            Text(l("Clear", "Очистить"))
-                                        }
-                                    }
-                                    Button(
-                                        enabled =
-                                            recipient != null &&
-                                                !busy &&
-                                                (text.isNotEmpty() || files.isNotEmpty()),
-                                        modifier = Modifier.fillMaxWidth(),
-                                        onClick = {
-                                            val p = recipient ?: return@Button
-                                            val snapshot = Triple(files, text, links)
-                                            confirm =
-                                                Confirm(
-                                                    l("Send to ", "Отправить на ") + p.id + "?",
-                                                    l("Files", "Файлов") +
-                                                        " · " +
-                                                        files.size +
-                                                        "\n" +
-                                                        text.take(240) +
-                                                        "\n\n" +
-                                                        p.fp,
-                                                ) {
-                                                    if (
-                                                        recipient == p &&
-                                                            snapshot == Triple(files, text, links)
-                                                    )
-                                                        send()
-                                                }
-                                        },
-                                    ) {
-                                        Text(l("Send", "Отправить"))
-                                    }
-                                }
-                            }
+                        0 -> item { Composer { pickingPeer = true } }
                         1 -> {
                             if (offers.isEmpty() && messages.isEmpty() && downloads.isEmpty())
                                 item { Hint(l("No transfers yet", "Передач пока нет")) }
                             items(offers, key = { it.id }) { o ->
                                 Panel(o.peer) {
                                     Text(o.name.ifEmpty { o.kind })
-                                    Hint("${o.done} / ${o.size} B")
+                                    Hint(
+                                        android.text.format.Formatter.formatFileSize(c, o.done) +
+                                            " / " +
+                                            android.text.format.Formatter.formatFileSize(c, o.size)
+                                    )
                                     if (!o.accepted)
                                         Row {
                                             Button(onClick = { decide(o, "accept") }) {
@@ -471,7 +344,10 @@ private fun Model.Content() {
                             items(messages) { msg ->
                                 Panel(msg.peer) {
                                     SelectionContainer { Text(msg.text, maxLines = 10) }
-                                    Row {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { shareText(c, msg.text) }) {
+                                            Icon(Icons.Rounded.Share, l("Share", "Поделиться"))
+                                        }
                                         TextButton(onClick = { copy(c, msg.text) }) {
                                             Text(l("Copy", "Копировать"))
                                         }
@@ -512,8 +388,17 @@ private fun Model.Content() {
                             }
                             items(downloads, key = { it.file.absolutePath }) { d ->
                                 Panel(d.name) {
-                                    Hint("${d.file.length()} B")
-                                    Row {
+                                    Hint(
+                                        android.text.format.Formatter.formatFileSize(
+                                            c,
+                                            d.file.length(),
+                                        )
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (!d.emptyFolder)
+                                            IconButton(onClick = { shareFile(c, d) }) {
+                                                Icon(Icons.Rounded.Share, l("Share", "Поделиться"))
+                                            }
                                         if (!d.emptyFolder)
                                             Button(
                                                 enabled = exporting == null,
@@ -667,7 +552,9 @@ private fun Model.Content() {
                                 }
                                 items(entries) { e ->
                                     Panel(e.name) {
-                                        Hint("${e.size} B")
+                                        Hint(
+                                            android.text.format.Formatter.formatFileSize(c, e.size)
+                                        )
                                         Button(enabled = !busy, onClick = { get(e) }) {
                                             Text(l("Download", "Скачать"))
                                         }
@@ -677,6 +564,26 @@ private fun Model.Content() {
                         4 -> {
                             item {
                                 Panel(l("Network", "Сеть")) {
+                                    if (connected)
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (canEdit) stop()
+                                                else
+                                                    confirm =
+                                                        Confirm(
+                                                            l("Disconnect?", "Отключиться?"),
+                                                            l(
+                                                                "Active transfers will stop.",
+                                                                "Текущие передачи прервутся.",
+                                                            ),
+                                                        ) {
+                                                            stop()
+                                                        }
+                                            }
+                                        ) {
+                                            Text(l("Stop", "Остановить"))
+                                        }
+
                                     if (connected)
                                         Hint(
                                             l(
@@ -831,6 +738,40 @@ private fun Model.Content() {
                                 }
                             }
                         }
+                    }
+                }
+                if (tab == 0) {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                        SendBar(
+                            pickPeer = { pickingPeer = true },
+                            review = {
+                                val p = recipient
+                                if (p != null) {
+                                    val snapshot = Triple(files, text, links)
+                                    confirm =
+                                        Confirm(
+                                            l("Send to ", "Отправить на ") + p.id + "?",
+                                            l("Attachments: ", "Вложений: ") +
+                                                files.size +
+                                                "\n" +
+                                                text.take(240) +
+                                                "\n\n" +
+                                                p.fp,
+                                        ) {
+                                            if (
+                                                recipient == p &&
+                                                    snapshot == Triple(files, text, links)
+                                            )
+                                                send()
+                                        }
+                                }
+                            },
+                            network = {
+                                refresh()
+                                tab = 4
+                                choosingRoute = true
+                            },
+                        )
                     }
                 }
             }
