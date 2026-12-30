@@ -110,7 +110,7 @@ func (e *Engine) serveBlocks(c net.Conn, conn *tls.Conn, peer string, lim *io.Li
 	var bound *reception
 	var id string
 	for n := 1; ; n++ {
-		if req.Method != "PUT" || req.Host != "tailshare" || req.URL.RawQuery != "" || len(req.TransferEncoding) > 0 || !strings.HasPrefix(req.RequestURI, chunks) || req.ContentLength <= 0 || req.ContentLength > chunkSize || int64(br.Buffered()) > req.ContentLength || !e.stillTrusted(conn, peer) {
+		if req.Method != "PUT" || req.Host != "tailshare" || req.URL.RawQuery != "" || len(req.TransferEncoding) > 0 || !strings.HasPrefix(req.RequestURI, chunks) || req.ContentLength < 0 || req.ContentLength > chunkSize || int64(br.Buffered()) > req.ContentLength || !e.stillTrusted(conn, peer) {
 			return
 		}
 		path := strings.TrimPrefix(req.RequestURI, chunks)

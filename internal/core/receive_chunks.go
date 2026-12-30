@@ -18,20 +18,25 @@ type receipt struct {
 	until                   time.Time
 }
 type target struct {
+	ordinal    int
 	path, hash string
 	total      int64
 	status     []byte // 0 missing, 1 writing, 2 verified
 }
 type reception struct {
-	final   string
-	reuse   bool
-	ctx     context.Context
-	ready   chan struct{}
-	initErr error
-	base    int64
-	part    string
-	batch   bool
-	targets []target
+	sparse    bool
+	pieces    *pieceMap
+	available []byte
+	updated   int
+	final     string
+	reuse     bool
+	ctx       context.Context
+	ready     chan struct{}
+	initErr   error
+	base      int64
+	part      string
+	batch     bool
+	targets   []target
 	// The following state and all status bytes are guarded by Engine.mu.
 	prefix         int64
 	active         int
@@ -57,6 +62,9 @@ func (e *Engine) startReception(o *offer) {
 }
 
 func (e *Engine) setup(o *offer, s *reception) error {
+	if s.sparse {
+		return e.setupPieces(o, s)
+	}
 	m := o.meta
 	list := m.Entries
 	if s.batch {
@@ -100,7 +108,7 @@ func (e *Engine) setup(o *offer, s *reception) error {
 			}
 			status = make([]byte, (en.Total-s.base+chunkSize-1)/chunkSize)
 		}
-		s.targets = append(s.targets, target{p, en.SHA256, en.Total, status})
+		s.targets = append(s.targets, target{path: p, hash: en.SHA256, total: en.Total, status: status})
 	}
 	if !s.batch {
 		if err := checkpoint(s.part, s.base); err != nil {
@@ -116,34 +124,57 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 	defer o.abort()
 	id := o.meta.ID
 	s.part = filepath.Join(e.cfg.ReceiveDir, "."+o.localID+".batch")
-	if !s.batch {
+	s.sparse = o.meta.sparse && o.meta.Total > 0 && (s.batch || e.resumeOffset(o) == 0)
+	if s.sparse {
+		s.part = e.piecePath(o)
+	} else if !s.batch {
 		s.part = e.partPath(o)
 	}
+	owned := false
 	if _, busy := writing.LoadOrStore(s.part, true); busy {
 		s.initErr = ErrBusy
 	} else {
-		defer writing.Delete(s.part)
+		owned = true
+		defer func() {
+			if owned {
+				writing.Delete(s.part)
+			}
+		}()
 		if !e.reserve(s.part, o.meta.Total) {
 			s.initErr = ErrBusy
 		} else {
 			defer e.release(s.part)
 			s.initErr = e.setup(o, s)
-			if s.batch {
+			if s.batch && !s.sparse {
 				defer os.RemoveAll(s.part)
 			}
 		}
 	}
 	close(s.ready)
 	if s.initErr != nil {
-		e.expire(id, o, "failed")
+		e.mu.Lock()
+		cancelled, discard := o.cancelled, o.discard
+		e.mu.Unlock()
+		if discard && owned && s.sparse {
+			_, _ = removePieces(s.part)
+		}
+		kind := "failed"
+		if cancelled {
+			kind = "cancelled"
+		}
+		e.expire(id, o, kind)
 		return
 	}
-	if !s.batch {
+	if !s.batch && s.pieces == nil {
 		defer os.Remove(s.part + ".writing")
 	}
 	e.waitForChunks(s, save)
 	success := s.commit && s.ctx.Err() == nil && e.verify(s)
-	if !success && !s.batch {
+	if !success && s.pieces != nil {
+		p := s.snapshot()
+		_ = p.save(s.part)
+	}
+	if !success && !s.batch && s.pieces == nil {
 		if s.commit && s.ctx.Err() == nil {
 			os.Remove(s.part)
 		} else {
@@ -160,7 +191,12 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if o.discard && !s.batch {
+	if s.pieces != nil && (o.discard || (!success && s.commit && s.ctx.Err() == nil)) {
+		e.mu.Unlock()
+		_, _ = removePieces(s.part)
+		e.mu.Lock()
+	}
+	if o.discard && !s.batch && s.pieces == nil {
 		_, _ = removePartial(s.part)
 	}
 	if e.pending[id] != o {
@@ -173,6 +209,9 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 	if o.cancelled {
 		ev.Type = "cancelled"
 	} else if success && s.ctx.Err() == nil && o.pin == e.cfg.Pin(o.peer) && os.Rename(s.part, dst) == nil {
+		if s.pieces != nil {
+			_ = os.Remove(s.part + ".map")
+		}
 		ev.Type = "received"
 		ev.Path = dst
 		ev.Done = ev.Total
@@ -185,6 +224,8 @@ func (e *Engine) runReception(o *offer, s *reception, save func(string, int64) e
 		}
 	}
 	e.completed[id] = receipt{o.peer, o.pin, state, s.final, now.Add(2 * time.Minute)}
+	writing.Delete(s.part)
+	owned = false
 	e.cfg.Event(ev)
 }
 
@@ -198,7 +239,14 @@ func (e *Engine) waitForChunks(s *reception, save func(string, int64) error) {
 	for {
 		e.mu.Lock()
 		stopped := s.ctx.Err() != nil
-		if !s.batch && !stopped && s.prefix/16 > checkpointed/16 {
+		if s.pieces != nil && !stopped && s.updated >= 16 {
+			p := s.snapshot()
+			s.updated = 0
+			e.mu.Unlock()
+			_ = p.save(s.part)
+			continue
+		}
+		if s.pieces == nil && !s.batch && !stopped && s.prefix/16 > checkpointed/16 {
 			checkpointed = s.prefix
 			offset := min(s.targets[0].total, s.base+checkpointed*chunkSize)
 			e.mu.Unlock()
@@ -367,7 +415,11 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	*bound = s
 	t := s.targets[idx]
 	k := (off - s.base) / chunkSize
-	if k >= int64(len(t.status)) || n != min(chunkSize, t.total-off) {
+	probe := n == 0 && s.pieces != nil
+	if probe {
+		n = min(chunkSize, t.total-off)
+	}
+	if k >= int64(len(t.status)) || n <= 0 || n != min(chunkSize, t.total-off) {
 		e.mu.Unlock()
 		return "invalid"
 	}
@@ -387,7 +439,12 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	h := sha256.New()
 	var dst io.Writer = h
 	var f *os.File
-	if !duplicate {
+	if probe {
+		f, err = os.Open(t.path)
+		if err == nil {
+			r = io.NewSectionReader(f, off, n)
+		}
+	} else if !duplicate {
 		f, err = os.OpenFile(t.path, os.O_WRONLY, 0)
 		if err == nil {
 			dst = io.MultiWriter(h, io.NewOffsetWriter(f, off))
@@ -395,7 +452,11 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 	}
 	var written int64
 	if err == nil {
-		written, err = copyBlock(dst, idleReader{r, c}, n)
+		if probe {
+			written, err = io.CopyN(dst, r, n)
+		} else {
+			written, err = copyBlock(dst, idleReader{r, c}, n)
+		}
 		if f != nil {
 			if ce := f.Close(); err == nil {
 				err = ce
@@ -412,10 +473,25 @@ func (e *Engine) receiveChunk(peer, path string, r io.Reader, n int64, c net.Con
 		if !duplicate {
 			t.status[k] = 0
 		}
+		if probe && s.ctx.Err() == nil {
+			if i := t.ordinal + int(k); !duplicate && s.pieces.has(i) {
+				s.pieces.Bits[i/8] &^= 1 << uint(i%8)
+				s.pieces.Done -= n
+			}
+			return "missing"
+		}
 		return "failed"
 	}
 	if !duplicate {
 		t.status[k] = 2
+		if p := s.pieces; p != nil {
+			i := t.ordinal + int(k)
+			if !p.has(i) {
+				p.mark(i)
+				p.Done += n
+				s.updated++
+			}
+		}
 		s.ev.Done += n
 		inboxBudget.Lock()
 		inboxBudget.written[s.part] = s.ev.Done

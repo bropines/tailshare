@@ -11,6 +11,7 @@ import (
 	"time"
 )
 
+var errMissingPiece = errors.New("missing cached block")
 var errVerifying = errors.New("verifying")
 
 type governor struct {
@@ -212,6 +213,15 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 		reader := &blockReader{input: input, left: b.n}
 		p := paced{ctx, e, reader, &timing.local}
 		start = time.Now()
+		if src.probe {
+			req.Total, req.payload = 0, strings.NewReader("")
+			err = e.exchange(ctx, peer, "PUT", route, req, "stored")
+			if err != errMissingPiece {
+				timing.exchange = time.Since(start)
+				return err
+			}
+			req.reused = false
+		}
 		req.Total, req.payload = b.n, p
 		err = e.exchange(ctx, peer, "PUT", route, req, "stored")
 		timing.exchange = time.Since(start)
@@ -220,6 +230,7 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 		}
 		return err
 	}
+	failedBefore := false
 	err := retry(ctx, func() error {
 		var req message
 		err := attempt(&req)
@@ -232,6 +243,14 @@ func (e *Engine) uploadBlock(ctx context.Context, peer, id string, b block, src 
 		case nil, ErrBusy, ErrFile, ErrClosed, ErrRejected, ErrUntrusted, ErrProtocol, ErrExpired:
 			return err
 		}
+		// A rejected PUT may close TCP before the sender finishes writing.
+		// Distinguish a retired receiver from a temporary connection failure.
+		if src.sparse && failedBefore && ctx.Err() == nil && e.ctx.Err() == nil {
+			if status := e.exchange(ctx, peer, "GET", sessionStatus+id, nil, "active"); status == ErrExpired {
+				return status
+			}
+		}
+		failedBefore = true
 		if failed != nil && ctx.Err() == nil && e.ctx.Err() == nil {
 			failed()
 			failed = nil
@@ -254,7 +273,13 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 	defer stop()
 	defer func() {
 		if result != nil && e.ctx.Err() == nil {
-			e.stopUpload(parent, peer, m.ID)
+			if m.sparse && context.Cause(parent) == discardCause {
+				short, stop := context.WithTimeout(context.WithoutCancel(parent), 2*time.Second)
+				defer stop()
+				_ = e.exchange(short, peer, "POST", discard+m.ID, nil, "cancelled")
+			} else {
+				e.stopUpload(parent, peer, m.ID)
+			}
 		}
 	}()
 	var deferred *fileDigest
@@ -280,6 +305,8 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 	limit := streamBudget(e.cfg, m.Streams)
 	results := make(chan response, limit)
 	flow := e.windows.join(peer, limit, list)
+	candidates := pieceMap{Bits: m.candidates}
+	ordinal := 0
 	i, off, active := 0, m.Offset, 0
 	for i < len(list) || active > 0 {
 		var ready <-chan struct{}
@@ -311,6 +338,9 @@ func (e *Engine) sendChunks(parent context.Context, peer string, m message, sour
 				}
 				preparation = time.Since(start)
 			}
+			src.sparse = m.sparse
+			src.probe = candidates.has(ordinal)
+			ordinal++
 			active++
 			go func() {
 				timing, err := e.uploadBlock(ctx, peer, m.ID, b, src, func() {

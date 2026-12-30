@@ -57,3 +57,19 @@ func ParseWiFi(data []byte) (WiFi, error) { return core.ParseWiFi(data) }
 // Returns payload bytes removed. Active writers in this process are skipped.
 // Use only for explicit cleanup, never for network changes or app shutdown.
 func ClearPartials(receiveDir string) (int64, error) { return core.ClearPartials(receiveDir) }
+
+// Partial describes a paused Partial v2 download. Key is local to the inbox.
+type Partial = core.Partial
+
+// ListPartials lists inactive v2 downloads. Done is rechecked on resume.
+func ListPartials(receiveDir string) ([]Partial, error) { return core.ListPartials(receiveDir) }
+
+// DiscardPartial deletes one idle v2 download by opaque Key. Active jobs return ErrBusy.
+func DiscardPartial(receiveDir, key string) error { return core.DiscardPartial(receiveDir, key) }
+
+// WithDiscardOnCancel returns a send context and an explicit discard action.
+// Calling the action requests removal on a connected Partial v2 receiver.
+// Cancel the parent for a pause. Delivery of discard is best effort.
+func WithDiscardOnCancel(parent context.Context) (context.Context, context.CancelFunc) {
+	return core.WithDiscardOnCancel(parent)
+}

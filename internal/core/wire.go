@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,12 +19,14 @@ import (
 )
 
 type message struct {
-	Reuse   bool `json:"reuse,omitempty"`
-	Streams int  `json:"streams,omitempty"`
-	auth    string
-	Chunks  bool     `json:"chunks,omitempty"`
-	Entries manifest `json:"entries,omitempty"`
-	payload io.Reader
+	Reuse      bool `json:"reuse,omitempty"`
+	Streams    int  `json:"streams,omitempty"`
+	auth       string
+	sparse     bool
+	candidates []byte
+	Chunks     bool     `json:"chunks,omitempty"`
+	Entries    manifest `json:"entries,omitempty"`
+	payload    io.Reader
 	// Local chunk attempt only. A forced dial can still return to the pool.
 	fresh, reused bool
 
@@ -47,16 +50,18 @@ var errLegacyOffer = errors.New("peer does not support deferred file digest")
 func offerPath(path string) bool { return path == offers || path == batchOffers || path == fastOffers }
 
 const (
-	fastOffers  = "/v3/offers"
-	batchOffers = "/v2/offers"
-	chunks      = "/v2/chunks/"
-	finish      = "/v2/finish/"
-	abort       = "/v2/abort/"
-	hello       = "/v1/hello"
-	offers      = "/v1/offers"
-	transfers   = "/v1/transfers/"
-	files       = "/v1/files/"
-	maxBody     = 6*maxText + 256
+	fastOffers    = "/v3/offers"
+	batchOffers   = "/v2/offers"
+	chunks        = "/v2/chunks/"
+	finish        = "/v2/finish/"
+	sessionStatus = "/v4/status/"
+	discard       = "/v4/discard/"
+	abort         = "/v2/abort/"
+	hello         = "/v1/hello"
+	offers        = "/v1/offers"
+	transfers     = "/v1/transfers/"
+	files         = "/v1/files/"
+	maxBody       = 6*maxText + 256
 )
 
 func readJSON(r io.Reader, n int64, max int64, m *message) error {
@@ -135,9 +140,17 @@ func (e *Engine) handle(c net.Conn) {
 	lim.N = maxBody
 	state := "invalid"
 	var offset int64
+	var extra string
 	var negotiated, reuse bool
 	var streams int
 	switch {
+	case req.Method == "GET" && strings.HasPrefix(req.RequestURI, sessionStatus) && req.ContentLength == 0:
+		e.mu.Lock()
+		state = "expired"
+		if s := e.session(peer, strings.TrimPrefix(req.RequestURI, sessionStatus)); s != nil && s.sparse {
+			state = "active"
+		}
+		e.mu.Unlock()
 	case req.Method == "GET" && req.RequestURI == hello && req.ContentLength == 0:
 		state = "ready"
 	case req.Method == "POST" && offerPath(req.RequestURI):
@@ -166,6 +179,7 @@ func (e *Engine) handle(c net.Conn) {
 		if decodeErr != nil || (req.RequestURI == fastOffers) != (m.ResumeKey != "") || (m.Kind == "batch") != (req.RequestURI == batchOffers) {
 			return
 		}
+		m.sparse = m.Chunks && req.Header.Get("TailShare-Partial") == "2"
 		m.auth = digest(conn.ConnectionState().PeerCertificates[0].Raw)
 		o, err := e.proposeMessage(peer, m)
 		if err == ErrBusy {
@@ -190,6 +204,12 @@ func (e *Engine) handle(c net.Conn) {
 								reuse = m.Reuse
 								streams = e.cfg.MaxStreams
 								offset = o.session.base
+								if o.session.pieces != nil {
+									extra = "TailShare-Partial: 2\r\n"
+									if len(o.session.available) > 0 {
+										extra += "TailShare-Blocks: " + base64.StdEncoding.EncodeToString(o.session.available) + "\r\n"
+									}
+								}
 							}
 						case <-e.ctx.Done():
 							return
@@ -212,6 +232,8 @@ func (e *Engine) handle(c net.Conn) {
 		return
 	case req.Method == "POST" && req.ContentLength == 0 && strings.HasPrefix(req.RequestURI, finish):
 		state = e.endSession(peer, strings.TrimPrefix(req.RequestURI, finish), false)
+	case req.Method == "POST" && req.ContentLength == 0 && strings.HasPrefix(req.RequestURI, discard):
+		state = e.discardUpload(peer, strings.TrimPrefix(req.RequestURI, discard))
 	case req.Method == "POST" && req.ContentLength == 0 && strings.HasPrefix(req.RequestURI, abort):
 		state = e.endSession(peer, strings.TrimPrefix(req.RequestURI, abort), true)
 	case req.Method == "PUT" && strings.HasPrefix(req.RequestURI, streamsPath):
@@ -240,7 +262,7 @@ func (e *Engine) handle(c net.Conn) {
 		}
 	}
 	data, _ := json.Marshal(message{Protocol: 1, Streams: streams, Reuse: reuse, Chunks: negotiated, State: state, Offset: offset})
-	_, writeErr := fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(data), data)
+	_, writeErr := fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n%sContent-Length: %d\r\n\r\n%s", extra, len(data), data)
 	if writeErr == nil && state == "delivered" && e.cfg.OnDelivered != nil {
 		e.cfg.OnDelivered(peer)
 	}
@@ -360,6 +382,12 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 		req.ContentLength = body.Total
 		req.Header.Set("Content-Type", "application/octet-stream")
 	}
+	if offerPath(path) && body != nil && body.Chunks {
+		req.Header.Set("TailShare-Partial", "2")
+	}
+	if body != nil && body.payload != nil && body.Total == 0 && strings.HasPrefix(path, chunks) {
+		req.Body = http.NoBody
+	}
 	req.Close = pool == nil
 	if body != nil && body.payload != nil && strings.HasPrefix(path, chunks) && body.Total >= bulkBuffer && e.cfg.BytesPerSecond == 0 {
 		err = writeBlockRequest(conn, req)
@@ -375,7 +403,11 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 	if offerPath(path) {
 		conn.SetReadDeadline(time.Now().Add(time.Minute + ioTimeout))
 	}
-	br := bufio.NewReader(io.LimitReader(conn, 8192))
+	bound := int64(8192)
+	if offerPath(path) {
+		bound = 64 << 10
+	}
+	br := bufio.NewReader(io.LimitReader(conn, bound))
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
 		return err
@@ -412,6 +444,23 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 			if reply.Offset < 0 || reply.Offset > body.Total {
 				return ErrProtocol
 			}
+			if reply.Chunks && resp.Header.Get("TailShare-Partial") == "2" {
+				if !body.Chunks || reply.Offset != 0 {
+					return ErrProtocol
+				}
+				body.sparse = true
+				if h := resp.Header.Get("TailShare-Blocks"); h != "" {
+					list := body.Entries
+					if body.Kind != "batch" {
+						list = []entry{{Total: body.Total}}
+					}
+					bits, err := base64.StdEncoding.DecodeString(h)
+					if err != nil || len(bits) != (pieceCount(list)+7)/8 {
+						return ErrProtocol
+					}
+					body.candidates = bits
+				}
+			}
 			body.Offset = reply.Offset
 			body.Reuse = body.Reuse && reply.Reuse && reply.Chunks
 			body.Chunks = reply.Chunks
@@ -431,6 +480,11 @@ func (e *Engine) request(parent context.Context, peer, method, path string, body
 		// Never replay an offer on timeout, disconnect or an ambiguous reply.
 		if path == fastOffers {
 			return errLegacyOffer
+		}
+		return ErrProtocol
+	case "missing":
+		if strings.HasPrefix(path, chunks) && body != nil && body.Total == 0 {
+			return errMissingPiece
 		}
 		return ErrProtocol
 	case "failed":

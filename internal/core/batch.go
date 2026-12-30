@@ -100,6 +100,7 @@ func validateBatch(list []entry, limit int64) (int64, error) {
 }
 
 type source struct {
+	probe, sparse      bool
 	inline, inlineHash string
 	buffer             []byte // one immutable block, only for deferred-digest files
 	item               Item

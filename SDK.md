@@ -215,3 +215,30 @@ err := engine.SendBundle(ctx, peerID, []tailshare.Item{
 - `engine.SendStream(ctx, peerID, name, mime, size, reader)` читает ровно `size` байт после согласия. Хост отвечает за разблокировку чтения при отмене. У получателя задайте `Config.ConsumeStream func(context.Context, tailshare.Event, io.Reader) error` и отдельно подтвердите предложение. Вычитайте ровно `ev.Total` синхронно, поддержите отмену по контексту и не сохраняйте reader. Успех обработчика ещё не означает, что хеш совпал. Дождитесь `received`. При ошибке удалите или отбросьте результат. Для непрерывного эфира неизвестной длины этот режим не подходит.
 
 Оба специальных режима по умолчанию выключены. При смене профиля и отзыве доверия сразу вызывайте Close. Изменение pin проверяется также на отсчётах прогресса потока. Подробности в [протоколе](docs/protocol.md).
+
+## Partial v2
+
+A new offer for the same source and authenticated peer still requires consent.
+A compatible receiver advertises candidate blocks after acceptance. The sender
+recomputes block hashes and the receiver checks its actual bytes before crediting
+a block. Only missing or damaged blocks need a payload. Final SHA-256 verification
+still covers every file. For a batch, select the same paths and unchanged manifest.
+For fast single files keep the same name, size and modification time. Changing
+hash mode starts a different partial. A manual LAN profile and a Tailscale profile
+have separate identities. Auto can switch paths within one profile.
+
+- Pause incoming with Engine.Cancel(id), outgoing with ordinary context cancellation.
+  Restart with a new offer. Closing an engine also retains partials. A paused
+  transfer is not an authorization to automatically resend a file.
+- Explicit receiver cancellation uses Engine.CancelAndDiscard(id). For outgoing
+  sends use ctx, discard := tailshare.WithDiscardOnCancel(parent). Call discard()
+  only for a deliberate cancellation. Cancel the parent for a pause. A remote
+  delete requires an active v2 session and connectivity. It is best effort.
+- ListPartials(dir) lists idle v2 records. Use DiscardPartial(dir, key) for one
+  or ClearPartials(dir) for idle downloads, including legacy file prefixes.
+  Pass the same private absolute ReceiveDir to all calls. Both transport engines
+  must share one process. Do not remove SDK cache files from a parallel sweeper.
+  Older clients retain their original file-prefix protocol. No stream resume.
+- A map contains local display metadata. The receiver checks the bitmap against
+  disk and peer hashes again on retry. Crash recovery may repeat blocks since
+  the last checkpoint. Idle records expire on inbox initialization after seven days.

@@ -62,6 +62,20 @@ func prepareStorage(c *Config) error {
 	}
 	for _, de := range entries {
 		name := de.Name()
+		if n := strings.TrimSuffix(name, ".map"); piecesName(n) {
+			path := filepath.Join(c.ReceiveDir, n)
+			if _, busy := writing.LoadOrStore(path, true); !busy {
+				st, err := os.Lstat(path + ".map")
+				if os.IsNotExist(err) {
+					st, err = os.Lstat(path)
+				}
+				if err == nil && time.Since(st.ModTime()) > 7*24*time.Hour {
+					_, _ = removePieces(path)
+				}
+				writing.Delete(path)
+			}
+			continue
+		}
 		if len(name) == 39 && name[0] == '.' && strings.HasSuffix(name, ".batch") && de.IsDir() {
 			if _, err := hex.DecodeString(name[1:33]); err == nil {
 				path := filepath.Join(c.ReceiveDir, name)
