@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <Version>1.0.0-dev.1</Version>
+    <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
+  </PropertyGroup>
+</Project>

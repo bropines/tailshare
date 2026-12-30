@@ -1,0 +1,5 @@
+module TailShareEngine {
+  header "../../tailshare_engine.h"
+  link "tailshare_engine"
+  export *
+}

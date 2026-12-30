@@ -1,0 +1,1 @@
+-keep class org.tailshare.sdk.TailShare { native <methods>; }
