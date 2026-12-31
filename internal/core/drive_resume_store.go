@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -247,6 +248,7 @@ func (p *driveResume) Write(b []byte) (int, error) {
 			return n, err
 		}
 		m := p.pieces
+		m.Bits = bytes.Clone(m.Bits)
 		for off := m.Done; off < done; off += chunkSize {
 			m.mark(int(off / chunkSize))
 		}

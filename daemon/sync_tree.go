@@ -283,15 +283,29 @@ func (s *Service) backupTree(ctx context.Context, t *syncTask, root *os.Root, ch
 		return err
 	}
 	defer d.Close()
-	entries, err := d.ReadDir(syncTreeMax + 1)
-	if err != nil && err != io.EOF || len(entries) > syncTreeMax {
+	// One extra entry is possible after linking the final backup but
+	// before removing its staging name. This plan has a single writer.
+	entries, err := d.ReadDir(syncTreeMax + 2)
+	if err != nil && err != io.EOF || len(entries) > syncTreeMax+1 {
 		return ts.ErrFile
 	}
 	left := t.plan.MaxBytes
-	count := len(entries)
+	count := 0
 	for _, entry := range entries {
 		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > left {
+		if err != nil || !info.Mode().IsRegular() || info.Size() < 0 {
+			return ts.ErrFile
+		}
+		// Only the private versions directory reserves these names. An
+		// already published .bak hard link survives removal of the stage.
+		if suffix, ok := strings.CutPrefix(entry.Name(), ".pending-"); ok && suffix != "" {
+			if err := versions.Remove(entry.Name()); err != nil {
+				return err
+			}
+			continue
+		}
+		count++
+		if count > syncTreeMax || info.Size() > left {
 			return ts.ErrFile
 		}
 		left -= info.Size()

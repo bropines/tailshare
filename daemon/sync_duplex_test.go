@@ -493,3 +493,36 @@ func TestSyncTwoWayReceiverClose(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSyncTwoWayBackupOrphan(t *testing.T) {
+	configure := func(_ int, c *Config) { c.Sync.Plans[0].MaxBytes = 1024 }
+	p, dirs, stop := duplexPair(t, configure)
+	old, next := strings.Repeat("a", 600), strings.Repeat("b", 600)
+	writeTreeFixture(t, dirs[0], "big.bin", old)
+	round := func() {
+		if err := p[0].NotifySync("notes"); err != nil {
+			t.Fatal(err)
+		}
+		waitTreeRound(t, p)
+	}
+	round()
+	stop()
+	versions := p[1].sync.tasks[0].path + ".versions"
+	orphan := treePut(t, versions, ".pending-CRASHEDORPHAN123456", old)
+	p, _, _ = duplexPair(t, func(i int, c *Config) {
+		configure(i, c)
+		c.Engine.Certificate = p[i].cfg.Engine.Certificate
+		c.Engine.Pin = p[i].cfg.Engine.Pin
+		c.Engine.Authorize = p[i].cfg.Engine.Authorize
+		c.Sync.Plans[0].Pin = p[i].cfg.Sync.Plans[0].Pin
+		c.OutboxDir = p[i].cfg.OutboxDir
+		c.Sync.Plans[0].Directory = dirs[i]
+	})
+	writeTreeFixture(t, dirs[0], "big.bin", next)
+	round()
+	readTreeFixture(t, dirs[1], "big.bin", next)
+	treeCheck(t, filepath.Join(versions, backupName("big.bin", treeEntry(old))), old)
+	if _, err := os.Lstat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("orphan still present: %v", err)
+	}
+}

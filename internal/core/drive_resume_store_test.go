@@ -267,3 +267,21 @@ func TestDriveResumeStoreRejectLink(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDriveResumeFailedMapCommit(t *testing.T) {
+	e, g, o, v := driveStoreFixture(t)
+	p, err := e.openDriveResume(t.Context(), g, o, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close(false)
+	if err := os.Mkdir(p.path+".map.tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Write(make([]byte, chunkSize)); err == nil {
+		t.Fatal("expected journal error")
+	}
+	if p.pieces.Done != 0 || p.pieces.has(0) {
+		t.Fatalf("uncommitted checkpoint: %+v", p.pieces)
+	}
+}

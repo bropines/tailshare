@@ -93,8 +93,9 @@ type Config struct {
 	Found    func(Peer)
 }
 type Adapter struct {
-	cfg  Config
-	info device
+	inboxInfo os.FileInfo
+	cfg       Config
+	info      device
 }
 type device struct {
 	Alias       string `json:"alias"`
@@ -153,13 +154,20 @@ func New(c Config) (*Adapter, error) {
 	if c.Port == 0 {
 		c.Port = DefaultPort
 	}
+	var inboxInfo os.FileInfo
 	if c.Inbox != "" {
 		st, err := os.Lstat(c.Inbox)
 		if err != nil || !st.IsDir() || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 || !filepath.IsAbs(c.Inbox) || filepath.Clean(c.Inbox) != c.Inbox {
 			return nil, ErrInvalid
 		}
+		// Windows resolves path-based FileInfo IDs lazily. Pin the ID now,
+		// before a replacement could change what the first comparison sees.
+		if !os.SameFile(st, st) {
+			return nil, ErrInvalid
+		}
+		inboxInfo = st
 	}
-	return &Adapter{cfg: c, info: device{Alias: c.Alias, Version: "2.2", Port: c.Port, Protocol: "https", Type: "desktop", Fingerprint: strings.ToUpper(sum(c.Certificate.Certificate[0]))}}, nil
+	return &Adapter{inboxInfo: inboxInfo, cfg: c, info: device{Alias: c.Alias, Version: "2.2", Port: c.Port, Protocol: "https", Type: "desktop", Fingerprint: strings.ToUpper(sum(c.Certificate.Certificate[0]))}}, nil
 }
 func (a *Adapter) permitted(pin string, p Permission) bool {
 	return validPin(pin) && !strings.EqualFold(pin, a.info.Fingerprint) && a.cfg.Allow(strings.ToLower(pin), p)
@@ -197,4 +205,26 @@ func validText(s string) bool {
 }
 func parse(data []byte, v any) bool {
 	return len(data) <= maxJSON && utf8.Valid(data) && json.Unmarshal(data, v) == nil
+}
+
+// Bind writes and cleanup to the private directory approved at New.
+func (a *Adapter) validInbox() bool {
+	st, err := os.Lstat(a.cfg.Inbox)
+	return err == nil && st.IsDir() && os.SameFile(a.inboxInfo, st) && (runtime.GOOS == "windows" || st.Mode().Perm()&0077 == 0)
+}
+
+func (a *Adapter) openInbox() (*os.Root, error) {
+	if !a.validInbox() {
+		return nil, ErrInvalid
+	}
+	root, err := os.OpenRoot(a.cfg.Inbox)
+	if err != nil {
+		return nil, err
+	}
+	st, err := root.Stat(".")
+	if err != nil || !os.SameFile(a.inboxInfo, st) || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
+		root.Close()
+		return nil, ErrInvalid
+	}
+	return root, nil
 }

@@ -339,3 +339,21 @@ func TestIsolatedMulticast(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalSendReplacedInbox(t *testing.T) {
+	var dir string
+	a, p, got := testPair(t, func(_, s *Config) { dir = s.Inbox })
+	if err := os.Rename(dir, dir+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	err := a.SendFiles(t.Context(), p, []Source{fixture(t, "demo", []byte("ab"))})
+	if err == nil || len(got) != 0 {
+		t.Fatal("accepted a replacement inbox")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+}

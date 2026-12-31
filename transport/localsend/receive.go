@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -273,9 +274,14 @@ func (r *receiver) clearLocked(u *upload) {
 	r.current = nil
 	u.timer.Stop()
 	u.cancel()
+	root, err := r.a.openInbox()
+	if err != nil {
+		return
+	}
+	defer root.Close()
 	for _, p := range u.paths {
 		if p != "" {
-			os.Remove(p)
+			root.Remove(filepath.Base(p))
 		}
 	}
 }
@@ -322,16 +328,23 @@ func (r *receiver) receive(w http.ResponseWriter, q *http.Request, p Peer) {
 		w.WriteHeader(400)
 		return
 	}
-	file, err := os.CreateTemp(r.a.cfg.Inbox, "ls-*.bin")
+	root, err := r.a.openInbox()
 	if err != nil {
 		w.WriteHeader(500)
 		return
 	}
-	path := file.Name()
+	defer root.Close()
+	name := "ls-" + token() + ".bin"
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		w.WriteHeader(500)
+		return
+	}
+	path := filepath.Join(r.a.cfg.Inbox, name)
 	defer func() {
 		file.Close()
 		if !success {
-			os.Remove(path)
+			root.Remove(name)
 		}
 	}()
 	ctrl := http.NewResponseController(w)
@@ -367,7 +380,7 @@ func (r *receiver) receive(w http.ResponseWriter, q *http.Request, p Peer) {
 		w.WriteHeader(500)
 		return
 	}
-	if !allowed() || q.Context().Err() != nil {
+	if !allowed() || q.Context().Err() != nil || !r.a.validInbox() {
 		w.WriteHeader(403)
 		return
 	}

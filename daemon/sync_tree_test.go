@@ -213,3 +213,23 @@ func TestSyncTreePrivateStages(t *testing.T) {
 		t.Fatal("unrelated names blocked")
 	}
 }
+
+func TestSyncTreeBackupPendingLink(t *testing.T) {
+	s, task := treeFixture(t)
+	task.plan.MaxBytes = 3
+	old := syncTree{"name": treeEntry("old")}
+	treePut(t, task.plan.Directory, "name", "old")
+	versions := task.path + ".versions"
+	archive := treePut(t, versions, backupName("name", old["name"]), "old")
+	stage := filepath.Join(versions, ".pending-linked")
+	if err := os.Link(archive, stage); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.applyTree(t.Context(), task, old, syncTree{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	treeCheck(t, archive, "old")
+	if _, err := os.Lstat(stage); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
