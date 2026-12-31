@@ -17,6 +17,11 @@ import (
 // covers disclosure of relative names, sizes and content hashes. Confirm
 // must approve the exact proposed changes before any payload is exchanged.
 type TwoWaySync struct {
+	// HistoryBytes and HistoryEntries limit private backups independently
+	// of the live tree. Zero defaults to MaxBytes and 4095 respectively.
+	// Changing these local limits preserves the journal and existing backups.
+	HistoryBytes   int64
+	HistoryEntries int
 	// Resume retains verified incoming prefixes across interruptions when
 	// both endpoints opt in. A retry still requires a new review.
 	Resume  bool
@@ -134,8 +139,10 @@ func reconcileTrees(a, b treeManifest, base map[string]string) (syncTree, []stri
 				x, y = y, x
 			}
 			dst := fmt.Sprintf("%s.conflict-%.12s", name, y.SHA)
-			if old, ok := all[dst]; ok && old != y {
-				return nil, nil, ts.ErrFile
+			for _, files := range []syncTree{a.Files, b.Files} {
+				if old, ok := files[dst]; ok && old != y {
+					return nil, nil, ts.ErrFile
+				}
 			}
 			next[name] = x
 			copies[dst] = y

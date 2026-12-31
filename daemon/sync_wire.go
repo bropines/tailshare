@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -22,7 +23,10 @@ import (
 const (
 	inviteOK      byte = 1
 	inviteCrossed byte = 2
+	inviteBusy    byte = 3
 )
+
+var errInviteBusy = errors.New("sync lane busy before manifest")
 
 // Only a local, approved and already running profile can wake an idle
 // plan. Paused and quarantined plans are not remotely resumable.
@@ -86,9 +90,14 @@ func (s *Service) receiveSync(parent context.Context, peer, pin string, c net.Co
 			return parent.Err()
 		}
 	}
-	if s.sync.active != nil || t.record.State != "idle" && t.record.State != "pending" {
+	if t.record.State != "idle" && t.record.State != "pending" {
 		s.sync.mu.Unlock()
 		return ts.ErrBusy
+	}
+	if s.sync.active != nil {
+		s.sync.mu.Unlock()
+		_, err := c.Write([]byte{inviteBusy})
+		return err
 	}
 	ctx, ok := s.startSyncLocked(t, false)
 	if ok {
@@ -134,6 +143,9 @@ func (s *Service) treeConn(ctx context.Context, t *syncTask, incoming net.Conn) 
 		return c, true, nil
 	}
 	c.Close()
+	if status[0] == inviteBusy {
+		return nil, false, errInviteBusy
+	}
 	if status[0] != inviteCrossed || ts.Fingerprint(s.cfg.Engine.Certificate) < p.Pin {
 		return nil, false, ts.ErrProtocol
 	}

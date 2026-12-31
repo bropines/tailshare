@@ -48,13 +48,14 @@ type syncScheduler struct {
 	active *syncTask
 }
 type syncTask struct {
-	plan   SyncPlan
-	root   os.FileInfo
-	actual string
-	path   string
-	record syncRecord
-	stop   context.CancelFunc
-	again  bool
+	plan        SyncPlan
+	root        os.FileInfo
+	actual      string
+	path        string
+	record      syncRecord
+	stop        context.CancelFunc
+	again       bool
+	busyRetries int
 	// Dial collision arbitration. Only populated until a connection wins.
 	invite chan net.Conn
 	done   chan struct{}
@@ -82,6 +83,9 @@ func (s *Service) initSync() error {
 			return ts.ErrProtocol
 		}
 		if p.TwoWay != nil {
+			if p.TwoWay.HistoryBytes < 0 || p.TwoWay.HistoryBytes > 1<<40 || p.TwoWay.HistoryEntries < 0 || p.TwoWay.HistoryEntries > maxHistoryEntries {
+				return ts.ErrProtocol
+			}
 			if p.Exchange != nil || p.TwoWay.Confirm == nil || s.cfg.Engine.Authorize == nil || p.Pin == ts.Fingerprint(s.cfg.Engine.Certificate) {
 				return ts.ErrProtocol
 			}
@@ -331,6 +335,22 @@ func (s *Service) runSync(ctx context.Context, t *syncTask, incoming net.Conn) {
 	again := t.again
 	t.again = false
 	r := t.record
+	// Only a definite refusal before manifest exchange can be retried.
+	// Stagger crossed dials by certificate order and free the local lane.
+	if err == errInviteBusy && r.State == "running" && t.busyRetries < 4 {
+		delay := 250 * time.Millisecond << t.busyRetries
+		if ts.Fingerprint(s.cfg.Engine.Certificate) > p.Pin {
+			delay *= 2
+		}
+		t.busyRetries++
+		r.State, r.Code, r.Next = "pending", ts.ErrorCode(ts.ErrBusy), time.Now().UTC().Add(delay)
+		_ = s.saveSync(t, r)
+		return
+	}
+	t.busyRetries = 0
+	if err == errInviteBusy {
+		err = ts.ErrBusy
+	}
 	if r.State != "running" {
 		return
 	}

@@ -285,11 +285,19 @@ func (s *Service) backupTree(ctx context.Context, t *syncTask, root *os.Root, ch
 	defer d.Close()
 	// One extra entry is possible after linking the final backup but
 	// before removing its staging name. This plan has a single writer.
-	entries, err := d.ReadDir(syncTreeMax + 2)
-	if err != nil && err != io.EOF || len(entries) > syncTreeMax+1 {
+	entries, err := d.ReadDir(maxHistoryEntries + 2)
+	if err != nil && err != io.EOF || len(entries) > maxHistoryEntries+1 {
 		return ts.ErrFile
 	}
-	left := t.plan.MaxBytes
+	left, limit := t.plan.MaxBytes, syncTreeMax
+	if cfg := t.plan.TwoWay; cfg != nil {
+		if cfg.HistoryBytes > 0 {
+			left = cfg.HistoryBytes
+		}
+		if cfg.HistoryEntries > 0 {
+			limit = cfg.HistoryEntries
+		}
+	}
 	count := 0
 	for _, entry := range entries {
 		info, err := entry.Info()
@@ -305,7 +313,7 @@ func (s *Service) backupTree(ctx context.Context, t *syncTask, root *os.Root, ch
 			continue
 		}
 		count++
-		if count > syncTreeMax || info.Size() > left {
+		if count > limit || info.Size() > left {
 			return ts.ErrFile
 		}
 		left -= info.Size()
@@ -317,7 +325,7 @@ func (s *Service) backupTree(ctx context.Context, t *syncTask, root *os.Root, ch
 		if _, err := versions.Lstat(key); errors.Is(err, os.ErrNotExist) {
 			count++
 			left -= file.Bytes
-			if count > syncTreeMax || left < 0 {
+			if count > limit || left < 0 {
 				return ts.ErrFile
 			}
 			missing = append(missing, name)

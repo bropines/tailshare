@@ -526,3 +526,173 @@ func TestSyncTwoWayBackupOrphan(t *testing.T) {
 		t.Fatalf("orphan still present: %v", err)
 	}
 }
+
+func TestSyncTwoWayConflictSymmetry(t *testing.T) {
+	f := func(digit string) syncFile { return syncFile{SHA: strings.Repeat(digit, 64), Bytes: 1} }
+	dst := "x.conflict-" + f("2").SHA[:12]
+	a := treeManifest{Base: treeDigest(nil), Limit: 100, Files: syncTree{"x": f("1"), dst: f("3")}}
+	b := treeManifest{Base: a.Base, Limit: 100, Files: syncTree{"x": f("2"), dst: f("2")}}
+	for range 2 {
+		if _, _, err := reconcileTrees(a, b, nil); err != ts.ErrFile {
+			t.Errorf("collision accepted: %v", err)
+		}
+		a, b = b, a
+	}
+}
+
+func TestSyncTwoWayCrossPlanBusy(t *testing.T) {
+	var ready atomic.Int32
+	barrier := make(chan struct{})
+	var second [2]string
+	p, dirs, _ := duplexPair(t, func(i int, c *Config) {
+		other := c.Sync.Plans[0]
+		second[i] = t.TempDir()
+		other.ID, other.Directory = "more", second[i]
+		c.Sync.Plans = append(c.Sync.Plans, other)
+		c.Engine.Authorize = func(r ts.AccessRequest) bool { return r.Kind == "sync" || r.Kind == "file" }
+		dial := c.Engine.Dial
+		c.Engine.Dial = func(ctx context.Context, id string) (net.Conn, error) {
+			if ready.Add(1) == 2 {
+				close(barrier)
+			}
+			select {
+			case <-barrier:
+				return dial(ctx, id)
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	})
+	writeTreeFixture(t, dirs[0], "x", "one")
+	writeTreeFixture(t, second[1], "y", "two")
+	if err := p[0].NotifySync("notes"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p[1].NotifySync("more"); err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().Add(8 * time.Second)
+	for _, s := range p {
+		for _, id := range []string{"notes", "more"} {
+			for {
+				j, _ := s.jobs.Get("sync-" + id)
+				if j.State == "idle" && j.Code == "ok" {
+					break
+				}
+				if j.State == "review" || time.Now().After(end) {
+					t.Fatal(id, j)
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+	}
+	readTreeFixture(t, dirs[1], "x", "one")
+	readTreeFixture(t, second[0], "y", "two")
+}
+
+func TestSyncTwoWayHistoryRecovery(t *testing.T) {
+	for _, mode := range []string{"bytes", "entries"} {
+		t.Run(mode, func(t *testing.T) {
+			p, dirs, _ := duplexPair(t, func(_ int, c *Config) {
+				plan := &c.Sync.Plans[0]
+				plan.MaxBytes = 4
+				plan.TwoWay.HistoryBytes = 8
+				if mode == "entries" {
+					plan.TwoWay.HistoryEntries = 2
+					plan.TwoWay.HistoryBytes = 32
+				}
+			})
+			s := p[1]
+			for _, v := range []string{"aaa", "bbb", "ccc", "ddd"} {
+				writeTreeFixture(t, dirs[0], "f", v)
+				if err := p[0].NotifySync("notes"); err != nil {
+					t.Fatal(err)
+				}
+				if v != "ddd" {
+					waitTreeRound(t, p)
+				}
+			}
+			waitSync(t, s, "review")
+			waitSync(t, p[0], "review")
+			readTreeFixture(t, dirs[1], "f", "ccc")
+			list, err := s.ListSyncBackups("notes")
+			if err != nil || len(list) != 2 {
+				t.Fatal(list, err)
+			}
+			for _, bad := range []string{"binding", "size", "path", "mtime"} {
+				b := list[0]
+				switch bad {
+				case "binding":
+					b.Binding += "x"
+				case "size":
+					b.Bytes++
+				case "path":
+					b.PathSHA256 = "../escape"
+				case "mtime":
+					b.Modified = b.Modified.Add(time.Second)
+				}
+				if s.DeleteSyncBackup("notes", b) == nil {
+					t.Fatal(bad)
+				}
+			}
+			if err := s.DeleteSyncBackup("notes", list[0]); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DeleteSyncBackup("notes", list[0]); err == nil {
+				t.Fatal("deleted twice")
+			}
+			if err := s.ArmSync("notes"); err != nil {
+				t.Fatal(err)
+			}
+			if err := p[0].RetrySync("notes"); err != nil {
+				t.Fatal(err)
+			}
+			waitTreeRound(t, p)
+			readTreeFixture(t, dirs[1], "f", "ddd")
+			after, err := s.ListSyncBackups("notes")
+			if err != nil || len(after) != 2 || after[0] != list[1] && after[1] != list[1] {
+				t.Fatal(after, err)
+			}
+		})
+	}
+}
+
+func TestSyncTwoWayHistoryBoundary(t *testing.T) {
+	if os.Getenv("TAILSHARE_HISTORY_BOUNDARY") != "1" {
+		t.Skip("creates 4095 backup files")
+	}
+	p, dirs, _ := duplexPair(t, nil)
+	versions := p[1].sync.tasks[0].path + ".versions"
+	for i := range syncTreeMax {
+		treePut(t, versions, backupName(strconv.Itoa(i), treeEntry("old")), "old")
+	}
+	for _, dir := range dirs {
+		treePut(t, dir, "doc", "before")
+	}
+	if err := p[0].NotifySync("notes"); err != nil {
+		t.Fatal(err)
+	}
+	waitTreeRound(t, p)
+	treePut(t, dirs[0], "doc", "after")
+	if err := p[0].NotifySync("notes"); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range p {
+		waitSync(t, s, "review")
+	}
+	list, err := p[1].ListSyncBackups("notes")
+	if err != nil || len(list) != syncTreeMax {
+		t.Fatal(len(list), err)
+	}
+	if err := p[1].DeleteSyncBackup("notes", list[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := p[1].ArmSync("notes"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p[0].RetrySync("notes"); err != nil {
+		t.Fatal(err)
+	}
+	waitTreeRound(t, p)
+	readTreeFixture(t, dirs[1], "doc", "after")
+}

@@ -19,7 +19,7 @@ import (
 // verify that the stored bytes still match the approved source.
 func (s *Service) ListSyncPartials(id string) ([]ts.Partial, error) {
 	var entries []ts.Partial
-	err := s.idlePartials(id, func(t *syncTask, dir string) error {
+	err := s.idleSyncDir(id, ".partials", func(t *syncTask, dir string) error {
 		var err error
 		entries, err = ts.ListPartials(dir)
 		return err
@@ -31,7 +31,7 @@ func (s *Service) ListSyncPartials(id string) ([]ts.Partial, error) {
 // local host may erase these even after disabling Resume or revoking a pin.
 func (s *Service) ClearSyncPartials(id string) (int64, error) {
 	var n int64
-	err := s.idlePartials(id, func(t *syncTask, dir string) error {
+	err := s.idleSyncDir(id, ".partials", func(t *syncTask, dir string) error {
 		store, err := core.NewSyncPartials(s.ctx, s.engine, dir, filepath.Base(t.path), t.plan.Peer, t.plan.Pin, 1<<40)
 		if err != nil {
 			return err
@@ -45,7 +45,7 @@ func (s *Service) ClearSyncPartials(id string) (int64, error) {
 	return n, err
 }
 
-func (s *Service) idlePartials(id string, fn func(*syncTask, string) error) error {
+func (s *Service) idleSyncDir(id, suffix string, fn func(*syncTask, string) error) error {
 	if !s.beginWork() {
 		return ts.ErrClosed
 	}
@@ -59,8 +59,8 @@ func (s *Service) idlePartials(id string, fn func(*syncTask, string) error) erro
 		if s.sync.active == t || t.stop != nil {
 			return ts.ErrBusy
 		}
-		dir := t.path + ".partials"
-		if err := checkPartialRoot(dir); errors.Is(err, os.ErrNotExist) {
+		dir := t.path + suffix
+		if err := checkSyncPrivateRoot(dir); errors.Is(err, os.ErrNotExist) {
 			return nil
 		} else if err != nil {
 			return err
@@ -70,7 +70,7 @@ func (s *Service) idlePartials(id string, fn func(*syncTask, string) error) erro
 	return ts.ErrRejected
 }
 
-func checkPartialRoot(dir string) error {
+func checkSyncPrivateRoot(dir string) error {
 	st, err := os.Lstat(dir)
 	if err != nil {
 		return err
@@ -89,7 +89,7 @@ func (x treeSession) partialStore() (*core.SyncPartials, error) {
 	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
-	if err := checkPartialRoot(dir); err != nil {
+	if err := checkSyncPrivateRoot(dir); err != nil {
 		return nil, err
 	}
 	p := x.t.plan
