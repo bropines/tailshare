@@ -7,7 +7,7 @@ Select the row for the files you use. Each component has one applicable project 
 | What you use | Terms | What to include |
 | --- | --- | --- |
 | Go module root package, `internal/`, `acl/`, `lan/`, `apple/`, `examples/`, `go.mod` and `SDK.md` | [BSD-3-Clause](LICENSES/BSD-3-Clause.txt) | Complete BSD text, including copyright, conditions and disclaimer |
-| Daemon library (`daemon/`), IPC (`ipc/`, `transport/local/`), LocalSend (`transport/localsend/`), Multipath (`transport/routes/`), C IPC and embedded engine ABIs and bindings (`bindings/c/`) | [BSD-3-Clause](LICENSES/BSD-3-Clause.txt) | Complete BSD text and [local transport notices](transport/local/NOTICE) for linked dependencies |
+| Daemon library (`daemon/`), IPC (`ipc/`, `transport/local/`), LocalSend (`transport/localsend/`), Multipath (`transport/routes/`), tsnet (`transport/tsnet/`), C IPC and embedded engine ABIs and bindings (`bindings/c/`) | [BSD-3-Clause](LICENSES/BSD-3-Clause.txt) | Complete BSD text and [local transport notices](transport/local/NOTICE) for linked dependencies |
 | Extensions API (`extensions/`), agent integration (`agent/`), MCP server (`mcp/`) and stdio adapter (`cmd/tailshare-mcp/`) | [BSD-3-Clause](LICENSES/BSD-3-Clause.txt) | Complete BSD text and [local transport notices](transport/local/NOTICE) for linked dependencies |
 | QUIC adapter (`transport/quic/`), desktop CLI, web app, GNOME, macOS, Windows, shell extensions, installers and other original project files outside the SDK | [AGPL-3.0-only](LICENSES/AGPL-3.0-only.txt) | Applicable notices, license and Corresponding Source when distributing binaries |
 | Third-party code and assets | [Component terms](THIRD_PARTY.md) | Applicable license texts, notices, attribution and any additional required material |

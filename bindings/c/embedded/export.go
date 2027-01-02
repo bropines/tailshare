@@ -13,9 +13,6 @@ import (
 	"unsafe"
 )
 
-const requestLimit = 131072
-const replyCapacity = 1048577
-
 //export ts_engine_version
 func ts_engine_version() C.uint32_t { return 1 }
 

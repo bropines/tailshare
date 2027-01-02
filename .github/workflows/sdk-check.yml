@@ -8,6 +8,7 @@ on:
       - '**/go.mod'
       - '**/go.sum'
       - 'bindings/c/**'
+      - 'transport/tsnet/**'
       - 'installer/**'
       - 'SOURCE.txt'
       - '.github/workflows/sdk-check.yml'
@@ -18,6 +19,7 @@ on:
       - '**/go.mod'
       - '**/go.sum'
       - 'bindings/c/**'
+      - 'transport/tsnet/**'
       - 'installer/**'
       - 'SOURCE.txt'
       - '.github/workflows/sdk-check.yml'
@@ -63,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [desktop, relay, fuse, transport/quic, android/bridge, transport/local, experiments/daemon, bindings/c, cmd/tailshare-mcp]
+        module: [transport/tsnet, desktop, relay, fuse, transport/quic, android/bridge, transport/local, experiments/daemon, bindings/c, cmd/tailshare-mcp]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -91,4 +93,15 @@ jobs:
       - run: python3 -m unittest discover -s installer -p test_release.py
       - run: sh .github/scripts/check-sdk.sh
       - run: INTEROP_RACE=1 go -C experiments/interop test -race -count=1 ./...
+      - run: python3 bindings/c/embedded/generate.py --check
       - run: sh bindings/c/embedded/check.sh
+      - run: go -C bindings/c test -race -tags tailshare_quic ./embedded
+      - run: python3 transport/tsnet/full.py --test "$RUNNER_TEMP/libtailshare.so"
+      - name: Full library with private loopback control server
+        run: |
+          if unshare -Urn true 2>/dev/null; then
+            go -C transport/tsnet build -tags ts_omit_logtail -o "$RUNNER_TEMP/tailshare-tsnet" ./cmd/tailshare-tsnet
+            TAILSHARE_TSNET_TEST_CLI="$RUNNER_TEMP/tailshare-tsnet" TAILSHARE_TSNET_TEST_LIB="$RUNNER_TEMP/libtailshare.so" sh transport/tsnet/check-isolated.sh
+          else
+            echo "::warning::Isolated tsnet requires an unprivileged user and network namespace. Run the isolated check on a compatible Linux host before release."
+          fi

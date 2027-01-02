@@ -1,5 +1,7 @@
 # Embedded engine ABI v1
 
+[RC.2 commands](embedded-rc2.md) · [Typed clients](embedded-languages.md) · [Drive and Sync](embedded-drive.md) · [Optional Tailscale](../transport/tsnet/README.md)
+
 The [native engine](../bindings/c/embedded/) runs the Go transfer engine inside
 the calling process. No daemon, admin rights, VPN service or child process is
 required. For clients that delegate transfers to a separate process use the

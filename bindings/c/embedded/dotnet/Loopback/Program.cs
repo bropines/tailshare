@@ -13,6 +13,11 @@ try
         profile = b, listen = "127.0.0.1:0",
         peers = new[] { new { id = "alice", pin = alice, address = "127.0.0.1:0" } }
     });
+    if (rx.Capabilities().GetProperty("data").GetProperty("features").GetInt32() != 2)
+        throw new Exception("feature mismatch");
+    rx.ResourceUpdate("eco");
+    try { rx.SyncStatus(); throw new Exception("sync enabled"); }
+    catch (EngineException e) when (e.Code == "rejected") { }
     var remote = rx.Status();
     using var tx = new Engine(new
     {

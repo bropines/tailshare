@@ -1,5 +1,11 @@
 # TailShare changelog
 
+## 1.0.0-rc.2 · SDK candidate
+
+- Extend [embedded ABI v1](docs/embedded-rc2.md) with local ACLs, resource controls, streams, bundles, Partial v2, durable jobs, route policy, diagnostics and scoped extension grants. Add [Drive and scheduled sync](docs/embedded-drive.md) with independent approval.
+- Add an optional [userspace Tailscale adapter](transport/tsnet/) and separate Full builds. The default engine has no Tailscale node.
+- Reject hard-linked sync sources and protect private profile data from selection.
+
 ## 1.0.0-rc.1 · SDK release candidate
 
 Optional conditional Drive writes with separate ACLs and Partial v2 resume, timestamped catalogs and profile cache quotas, two-way daemon sync plans with optional Partial v2 resume, conflict preservation and IPC controls, and a separate LocalSend HTTPS adapter. [Test matrix](docs/sdk-one-test-plan.ru.md).

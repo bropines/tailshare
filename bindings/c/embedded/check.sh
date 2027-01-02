@@ -5,14 +5,21 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 export LD_LIBRARY_PATH="$work${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+python3 generate.py --check
 go test -race -count=1 .
 go build -buildmode=c-shared -o "$work/libtailshare_engine.so" .
 cc -std=c11 -Wall -Wextra -Werror example/check.c -L"$work" -ltailshare_engine -o "$work/check"
 "$work/check" "$(python3 -c 'import json,sys; print(json.dumps({"profile":sys.argv[1]}))' "$work/c")"
+c++ -std=c++17 -Wall -Wextra -Werror cpp/check.cpp -L"$work" -ltailshare_engine -o "$work/check-cpp"
+"$work/check-cpp" "$(python3 -c 'import json,sys; print(json.dumps({"profile":sys.argv[1]}))' "$work/cpp")"
 python3 -B python/loopback.py "$work/libtailshare_engine.so"
+python3 -B python/sync_test.py "$work/libtailshare_engine.so"
 
 for extra in "$@"; do
     case "$extra" in
+        --typescript)
+            sh typescript/check.sh "$work"
+            ;;
         --rust)
             RUSTFLAGS="${RUSTFLAGS:-} -Lnative=$work" CARGO_TARGET_DIR="$work/target" \
                 cargo test --locked --manifest-path rust/Cargo.toml

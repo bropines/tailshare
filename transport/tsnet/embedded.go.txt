@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: BSD-3-Clause
+package main
+
+import (
+	"context"
+	"net"
+	"path/filepath"
+	"time"
+
+	ts "github.com/bropines/tailshare"
+	embedded "github.com/bropines/tailshare/transport/tsnet"
+)
+
+func init() { openTSNet = startTSNet; loginTSNet = loginNode }
+
+func startTSNet(s *instance, c *networkConfig, dir string) int {
+	// Never admit a key path inside a host-selected Drive, Sync or batch root.
+	if c.AuthKeyFile != "" && c.AuthKeyFile != filepath.Join(dir, "tsnet.auth") {
+		return invalid
+	}
+	if embedded.PrivateDir(dir) != nil {
+		return initFailure
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 60*time.Second)
+	defer cancel()
+	n, err := embedded.Open(ctx, embedded.Config{
+		Dir: filepath.Join(dir, "tsnet"), Hostname: c.Hostname, ControlURL: c.ControlURL,
+		AllowCustomControl: c.AllowCustomControl, Ephemeral: c.Ephemeral, AuthKeyFile: c.AuthKeyFile,
+	})
+	if err != nil {
+		return initFailure
+	}
+	owners := make(map[string]string, len(s.peers))
+	for id, a := range s.peers {
+		owners[a.String()] = id
+	}
+	s.network = &networkBackend{
+		dial: func(ctx context.Context, address string) (net.Conn, error) {
+			id := owners[address]
+			if id == "" {
+				return nil, ts.ErrUntrusted
+			}
+			return n.Dial(ctx, id, address)
+		},
+		identify: func(ctx context.Context, c net.Conn) (string, error) {
+			id, err := n.Identify(ctx, c)
+			addr, ok := s.peers[id]
+			host, _, splitErr := net.SplitHostPort(c.RemoteAddr().String())
+			if err != nil || splitErr != nil || !ok || addr.Addr().String() != host {
+				return "", ts.ErrUntrusted
+			}
+			return id, nil
+		},
+		listen: n.Listen, close: n.Close, secret: n.Secret,
+		status: func() any {
+			ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+			defer cancel()
+			self, err := n.Self(ctx)
+			if err != nil {
+				return map[string]any{"mode": "tsnet", "ready": false}
+			}
+			// Only the local ID and addresses cross this unauthenticated display surface.
+			return map[string]any{"mode": "tsnet", "ready": true, "self": self}
+		},
+	}
+	if c.ListPeers {
+		s.network.peers = func(offset int) result {
+			ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+			defer cancel()
+			status, err := n.Status(ctx)
+			if err != nil {
+				return reply(nil, err)
+			}
+			return reply(page(status.Peers, offset))
+		}
+	}
+	return ok
+}
+
+func loginNode(ctx context.Context, dir string, r loginRequest, show func(string)) any {
+	if embedded.PrivateDir(dir) != nil {
+		return nil
+	}
+	node, err := embedded.Open(ctx, embedded.Config{Dir: filepath.Join(dir, "tsnet"), Hostname: r.Hostname, ControlURL: r.ControlURL, AllowCustomControl: r.AllowCustomControl, LoginURL: show})
+	if err != nil {
+		return nil
+	}
+	defer node.Close()
+	self, err := node.Self(ctx)
+	if err != nil {
+		return nil
+	}
+	return self
+}

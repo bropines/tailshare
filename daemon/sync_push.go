@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	ts "github.com/bropines/tailshare"
+	"github.com/bropines/tailshare/internal/core"
 )
 
 // Read through a rooted handle, reject changes during the scan and stop
@@ -26,7 +27,7 @@ func scanFile(ctx context.Context, root *os.Root, rel string, expected os.FileIn
 	defer f.Close()
 	matches := func() bool {
 		st, err := f.Stat()
-		return err == nil && os.SameFile(st, expected) && st.Size() == expected.Size() && st.ModTime() == expected.ModTime()
+		return err == nil && core.SingleLink(f) && os.SameFile(st, expected) && st.Size() == expected.Size() && st.ModTime() == expected.ModTime()
 	}
 	if !matches() {
 		return "", ts.ErrFile

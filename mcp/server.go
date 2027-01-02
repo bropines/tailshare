@@ -177,7 +177,7 @@ func (s *server) handle(line []byte) {
 			v = version
 		}
 		s.negotiated = true
-		s.reply(id, object{"protocolVersion": v, "serverInfo": object{"name": "tailshare", "version": "1.0.0-rc.1"}, "capabilities": object{"tools": object{"listChanged": false}}}, nil)
+		s.reply(id, object{"protocolVersion": v, "serverInfo": object{"name": "tailshare", "version": "1.0.0-rc.2"}, "capabilities": object{"tools": object{"listChanged": false}}}, nil)
 	case "ping":
 		s.reply(id, object{}, nil)
 	case "tools/list", "tools/call":

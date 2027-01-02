@@ -714,7 +714,7 @@ private fun Model.Content() {
                                     ) {
                                         Text(l("Clear partials", "Очистить части"))
                                     }
-                                    Hint("TailShare 1.0.0-rc.1 · © 2026 Bropines · AGPL-3.0-only")
+                                    Hint("TailShare 1.0.0-rc.2 · © 2026 Bropines · AGPL-3.0-only")
                                     TextButton(
                                         onClick = {
                                             confirm =

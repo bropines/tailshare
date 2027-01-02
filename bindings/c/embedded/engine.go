@@ -11,14 +11,20 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	ts "github.com/bropines/tailshare"
+	"github.com/bropines/tailshare/acl"
+	"github.com/bropines/tailshare/internal/core"
+	"github.com/bropines/tailshare/transport/local/profileacl"
+	"github.com/bropines/tailshare/transport/routes"
 )
+
+const requestLimit = 131072
+const replyCapacity = 1048577
 
 const (
 	ok = iota
@@ -35,6 +41,25 @@ type peer struct {
 }
 
 type config struct {
+	HostExtensions []hostExtension `json:"host_extensions,omitempty"`
+
+	ReceiveStreams bool           `json:"receive_streams,omitempty"`
+	ACL            string         `json:"acl,omitempty"`
+	Drive          *driveConfig   `json:"drive,omitempty"`
+	Network        *networkConfig `json:"network,omitempty"`
+	Preset         string         `json:"preset,omitempty"`
+	OutboxQuota    int64          `json:"outbox_quota,omitempty"`
+	AutoRun        bool           `json:"auto_run,omitempty"`
+	Diagnostics    bool           `json:"diagnostics,omitempty"`
+	Compression    bool           `json:"compression,omitempty"`
+	Adaptive       bool           `json:"adaptive,omitempty"`
+	WiFi           bool           `json:"wifi,omitempty"`
+	Extensions     []string       `json:"extensions,omitempty"`
+	Routes         []routeConfig  `json:"routes,omitempty"`
+	Parallel       bool           `json:"parallel,omitempty"`
+	QUIC           bool           `json:"quic,omitempty"`
+	AllowMetered   bool           `json:"allow_metered,omitempty"`
+
 	Profile string `json:"profile"`
 	Listen  string `json:"listen"`
 	Peers   []peer `json:"peers,omitempty"`
@@ -95,6 +120,25 @@ func addr(s string) (netip.AddrPort, bool) {
 }
 
 type instance struct {
+	login  *networkLogin
+	urgent chan struct{}
+
+	readers sync.Map
+	bases   sync.Map
+	wake    chan struct{}
+	ds      driveState
+	policy  *acl.Policy
+	dir     string
+	pins    map[string]string
+	network *networkBackend
+	budget  *ts.ResourceBudget
+	queue   *ts.Outbox
+	paths   map[string]*routes.Selector
+	udp     datagrams
+	ext     extensionState
+	calls   sync.WaitGroup
+	slots   chan struct{}
+
 	engine       *ts.Engine
 	ctx          context.Context
 	stop         context.CancelFunc
@@ -143,14 +187,29 @@ func lookup(h uint64) *instance {
 	return instances.handles[h]
 }
 
-func private(st os.FileInfo) bool {
-	return runtime.GOOS == "windows" || st.Mode().Perm()&0077 == 0
+func privateAt(path string, st os.FileInfo) bool {
+	if !st.IsDir() && !st.Mode().IsRegular() {
+		return false
+	}
+	f, err := openSource(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	now, err := f.Stat()
+	return err == nil && os.SameFile(st, now) && profileacl.Private(f, now)
 }
 
 func open(data []byte) (uint64, int) {
 	var c config
 	if !decode(data, &c) || !filepath.IsAbs(c.Profile) || len(c.Peers) > 256 || c.Streams < 0 || c.Streams > ts.StreamLimit || c.Quota < 0 || c.Rate < 0 || c.Rate > 1<<40 {
 		return 0, invalid
+	}
+	if c.ACL == "" {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(data, &fields) != nil || fields["acl"] != nil {
+			return 0, invalid
+		}
 	}
 	if c.Listen != "" {
 		if _, valid := addr(c.Listen); !valid {
@@ -177,7 +236,7 @@ func open(data []byte) (uint64, int) {
 		return 0, initFailure
 	}
 	st, err := os.Lstat(dir)
-	if err != nil || !st.IsDir() || !private(st) {
+	if err != nil || !st.IsDir() || !privateAt(dir, st) {
 		return 0, initFailure
 	}
 	if !reserve(st) {
@@ -189,12 +248,12 @@ func open(data []byte) (uint64, int) {
 			release(st)
 		}
 	}()
-	for _, name := range []string{"identity.pem", "inbox", "receipts"} {
+	for _, name := range []string{"identity.pem", "inbox", "receipts", "outbox"} {
 		f, err := os.Lstat(filepath.Join(dir, name))
 		if os.IsNotExist(err) {
 			continue
 		}
-		if err != nil || !private(f) {
+		if err != nil || !privateAt(filepath.Join(dir, name), f) {
 			return 0, initFailure
 		}
 		if name == "identity.pem" {
@@ -210,7 +269,7 @@ func open(data []byte) (uint64, int) {
 		return 0, initFailure
 	}
 	key, err := os.Lstat(filepath.Join(dir, "identity.pem"))
-	if err != nil || !key.Mode().IsRegular() || !private(key) {
+	if err != nil || !key.Mode().IsRegular() || !privateAt(filepath.Join(dir, "identity.pem"), key) {
 		return 0, initFailure
 	}
 	pin := ts.Fingerprint(cert)
@@ -219,11 +278,46 @@ func open(data []byte) (uint64, int) {
 	}
 	s := &instance{peers: addresses, pin: pin, profile: st, key: key, events: make(chan event, 128), outgoing: map[string]job{}, incoming: map[string]bool{}}
 	s.ctx, s.stop = context.WithCancel(context.Background())
-	e, err := ts.New(ts.Config{
+	s.dir, s.pins = dir, pins
+	s.slots = make(chan struct{}, 16)
+	s.urgent = make(chan struct{}, 4)
+	if c.ACL != "" {
+		s.policy, err = acl.Parse([]byte(c.ACL))
+		if err != nil {
+			s.stop()
+			return 0, invalid
+		}
+	}
+	if c.OutboxQuota < 0 || c.AutoRun && c.OutboxQuota == 0 || (c.WiFi || c.Drive != nil) && s.policy == nil {
+		s.stop()
+		return 0, invalid
+	}
+	if c.Preset != "" {
+		s.budget, err = ts.PresetBudget(c.Preset)
+	} else {
+		s.budget, err = ts.NewResourceBudget(ts.ResourceLimits{})
+	}
+	if err != nil || !s.initExtensions(c.Extensions, c.HostExtensions) {
+		s.stop()
+		return 0, invalid
+	}
+	defer func() {
+		if !keep {
+			s.finish()
+		}
+	}()
+	if err := s.setupRoutes(c, cert, byIP); err != nil {
+		return 0, invalid
+	}
+	cfg := ts.Config{
+		Resources: s.budget, Diagnostics: c.Diagnostics, AdaptiveBlocks: c.Adaptive, ReceiverFeedback: c.Adaptive, Compression: c.Compression, AllowWiFi: c.WiFi,
 		Certificate: cert, ReceiveDir: filepath.Join(dir, "inbox"), ReceiptDir: filepath.Join(dir, "receipts"),
 		MaxInboxBytes: c.Quota, MaxStreams: c.Streams, BytesPerSecond: c.Rate, LowPower: c.Eco,
 		NotifyDecision: true, Event: s.notify,
 		Authorize: func(a ts.AccessRequest) bool {
+			if s.policy != nil {
+				return s.policy.Allow(a)
+			}
 			switch a.Kind {
 			case "file", "image", "text", "link":
 				return true
@@ -231,48 +325,76 @@ func open(data []byte) (uint64, int) {
 			return false
 		},
 		Pin: func(id string) string { return pins[id] },
-		Identify: func(_ context.Context, c net.Conn) (string, error) {
-			a := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
+		Identify: func(ctx context.Context, c net.Conn) (string, error) {
+			if s.network != nil {
+				return s.network.identify(ctx, c)
+			}
+			ep, err := netip.ParseAddrPort(c.RemoteAddr().String())
+			if err != nil {
+				return "", ts.ErrUntrusted
+			}
+			a := ep.Addr().Unmap()
 			if id := byIP[a]; id != "" {
 				return id, nil
 			}
 			return "", ts.ErrUntrusted
 		},
-		Dial: func(ctx context.Context, id string) (net.Conn, error) {
-			a := addresses[id]
-			if a.Port() == 0 {
-				return nil, ts.ErrUntrusted
+		Dial: s.dial, ValidateReuse: s.reuse, OnBlockACK: func(peer string, conn net.Conn, n int64, d time.Duration) {
+			if p := s.paths[peer]; p != nil {
+				p.OnBlockACK(peer, conn, n, d)
 			}
-			return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", a.String())
 		},
-		ValidateReuse: func(_ context.Context, id string, c net.Conn) error {
-			if addresses[id].String() != c.RemoteAddr().String() {
-				return ts.ErrUntrusted
-			}
-			return nil
-		},
-	})
+	}
+	if c.ReceiveStreams {
+		if s.policy == nil {
+			return 0, invalid
+		}
+		cfg.ConsumeStream = s.consume
+	}
+	if err := s.setupDrive(c, &cfg); err != nil {
+		return 0, invalid
+	}
+	e, err := s.newDriveEngine(c, cfg)
 	if err != nil {
-		s.stop()
 		return 0, initFailure
 	}
 	s.engine = e
-	if c.Listen != "" {
-		l, err := net.Listen("tcp", c.Listen)
+	if c.OutboxQuota > 0 {
+		s.wake = make(chan struct{}, 1)
+		s.queue, err = e.OpenOutbox(filepath.Join(dir, "outbox"), c.OutboxQuota)
 		if err != nil {
-			s.stop()
-			e.Close()
 			return 0, initFailure
+		}
+	}
+	if code := s.initNetwork(c.Network, dir); code != ok {
+		s.stop()
+		return 0, code
+	}
+	if c.Listen != "" {
+		l, err := s.listenNetwork(c.Listen)
+		if err != nil {
+			return 0, initFailure
+		}
+		if s.udp != nil {
+			combined, err := s.udp.listen(l, cert, seen)
+			if err != nil {
+				l.Close()
+				return 0, initFailure
+			}
+			l = combined
 		}
 		s.address = l.Addr().String()
 		s.workers.Go(func() { defer s.stop(); _ = e.Serve(l) })
 	}
+	if err := s.startDrive(c); err != nil {
+		return 0, initFailure
+	}
+	if c.AutoRun {
+		s.workers.Go(s.schedule)
+	}
 	instances.Lock()
 	defer instances.Unlock()
 	if instances.next == ^uint64(0) {
-		s.stop()
-		e.Close()
-		s.workers.Wait()
 		return 0, busy
 	}
 	instances.next++
@@ -289,11 +411,75 @@ func shutdown(h uint64) int {
 	if s == nil {
 		return closed
 	}
+	s.finish()
+	release(s.profile)
+	return ok
+}
+
+func (s *instance) finish() {
 	s.mu.Lock()
 	s.stop()
 	s.mu.Unlock()
-	s.engine.Close()
+	s.calls.Wait()
+	s.closeDrive()
+	if s.engine != nil {
+		s.engine.Close()
+	}
+	if s.udp != nil {
+		s.udp.close()
+	}
+	s.closeNetwork()
 	s.workers.Wait()
-	release(s.profile)
-	return ok
+	s.bases.Range(func(k, v any) bool { s.releaseBasis(k.(string)); return true })
+}
+
+func (s *instance) safeSource(path string) (*os.File, error) {
+	if !filepath.IsAbs(path) {
+		return nil, ts.ErrFile
+	}
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || os.SameFile(st, s.key) {
+		return nil, ts.ErrFile
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, ts.ErrFile
+	}
+	if !core.PublicTree(filepath.Dir(resolved)) {
+		return nil, ts.ErrFile
+	}
+	// Compare actual parent identities, including case aliases, junctions and
+	// symlinks. Nothing under a private profile is an exportable source.
+	for parent := filepath.Dir(resolved); ; parent = filepath.Dir(parent) {
+		info, err := os.Stat(parent)
+		if err != nil || reservedProfile(info) {
+			return nil, ts.ErrFile
+		}
+		if parent == filepath.Dir(parent) {
+			break
+		}
+	}
+	f, err := openSource(resolved)
+	if err != nil {
+		return nil, ts.ErrFile
+	}
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(st, opened) || !core.SingleLink(f) || s.networkSecret(opened) {
+		f.Close()
+		return nil, ts.ErrFile
+	}
+	return f, nil
+}
+
+// Compare identities rather than path strings, including during startup
+// before the new profile's identity marker has been created.
+func reservedProfile(info os.FileInfo) bool {
+	instances.Lock()
+	defer instances.Unlock()
+	for p := range instances.profiles {
+		if os.SameFile(p, info) {
+			return true
+		}
+	}
+	return false
 }

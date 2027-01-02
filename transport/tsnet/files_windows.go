@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: BSD-3-Clause
+package tsnet
+
+import (
+	"os"
+
+	"golang.org/x/sys/windows"
+)
+
+func exclusive(f *os.File) bool {
+	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{}) == nil
+}
+func openRead(path string) (*os.File, error) { return os.Open(path) }

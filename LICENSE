@@ -10,7 +10,7 @@ License in LICENSES/BSD-3-Clause.txt.
 - Go SDK, adapters and examples (go.mod, tailshare.go, cache_profile.go, transport/localsend/, internal/, acl/,
   lan/, apple/, examples/ and SDK.md)
 - Daemon library and IPC (daemon/, ipc/ and transport/local/)
-- Multipath routing (transport/routes/)
+- Multipath routing (transport/routes/) and optional embedded Tailscale adapter (transport/tsnet/)
 - Extensions API, agent integration, MCP server and local stdio adapter
   (extensions/, agent/, mcp/ and cmd/tailshare-mcp/)
 - C IPC and embedded engine ABIs, headers, bindings and examples (bindings/c/)

@@ -32,6 +32,9 @@ func validTreePart(part string) bool {
 
 // A misconfigured sync root must never export another peer's partials.
 func reservedSyncName(part string) bool {
+	if core.ReservedProfileName(part) {
+		return true
+	}
 	key := strings.ToLower(part)
 	if strings.HasPrefix(key, ".ts-write-") || strings.HasPrefix(key, ".ts-sync-") || strings.HasPrefix(key, ".sync-payload-") {
 		return true

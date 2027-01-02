@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,7 +13,18 @@ import (
 	ts "github.com/bropines/tailshare"
 )
 
+type item struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+	MIME string `json:"mime,omitempty"`
+	Dir  bool   `json:"dir,omitempty"`
+}
 type request struct {
+	Items      []item    `json:"items,omitempty"`
+	Parts      []ts.Part `json:"parts,omitempty"`
+	Selectable bool      `json:"selectable,omitempty"`
+	Version    string    `json:"version,omitempty"`
+
 	Op      string `json:"op"`
 	ID      string `json:"id"`
 	Peer    string `json:"peer"`
@@ -26,6 +37,7 @@ type request struct {
 }
 
 type result struct {
+	Data    any    `json:"data,omitempty"`
 	Code    string `json:"code"`
 	ID      string `json:"id,omitempty"`
 	Pin     string `json:"pin,omitempty"`
@@ -34,6 +46,20 @@ type result struct {
 }
 
 type event struct {
+	Operation string   `json:"operation,omitempty"`
+	Selected  []string `json:"selected,omitempty"`
+
+	Diagnostics *ts.TransferDiagnostics `json:"diagnostics,omitempty"`
+	ETA         int64                   `json:"eta_seconds,omitempty"`
+	Payload     int64                   `json:"payload_bytes,omitempty"`
+	Block       int64                   `json:"block_bytes,omitempty"`
+
+	WiFi    *ts.WiFi `json:"wifi,omitempty"`
+	Count   int      `json:"count,omitempty"`
+	Reused  int64    `json:"reused,omitempty"`
+	Window  int      `json:"window,omitempty"`
+	Retries int      `json:"retries,omitempty"`
+
 	Type     string `json:"type"`
 	ID       string `json:"id"`
 	Peer     string `json:"peer"`
@@ -49,7 +75,10 @@ type event struct {
 	Code     string `json:"code,omitempty"`
 }
 
-type job struct{ cancel, discard context.CancelFunc }
+type job struct {
+	cancel, discard context.CancelFunc
+	operation       string
+}
 
 // Allocate one terminal event slot per announced offer and active send.
 // The bounded queue cannot block an engine callback. New offers which can't
@@ -58,7 +87,10 @@ func (s *instance) free() int {
 	return cap(s.events) - len(s.events) - len(s.outgoing) - len(s.incoming)
 }
 func (s *instance) notify(v ts.Event) {
-	ev := event{Type: v.Type, ID: v.ID, Peer: v.PeerID, Kind: v.Kind, Outgoing: v.Outgoing, Name: v.Name, MIME: v.MIME, Path: v.Path, Text: v.Text, Total: v.Total, Done: v.Done, Rate: v.BytesPerSecond}
+	ev := event{Diagnostics: v.Diagnostics, ETA: v.ETASeconds, Payload: v.PayloadBytes, Block: v.BlockBytes, Count: v.Count, Reused: v.ReusedBytes, Window: v.Window, Retries: v.Retries, Type: v.Type, ID: v.ID, Peer: v.PeerID, Kind: v.Kind, Outgoing: v.Outgoing, Name: v.Name, MIME: v.MIME, Path: v.Path, Text: v.Text, Total: v.Total, Done: v.Done, Rate: v.BytesPerSecond}
+	if v.Type == "received" {
+		ev.WiFi = v.WiFi
+	}
 	if v.URL != "" {
 		ev.Text = v.URL
 	}
@@ -72,7 +104,13 @@ func (s *instance) notify(v ts.Event) {
 	}
 	if v.Outgoing {
 		ev.ID = v.Tag
-		if _, ok := s.outgoing[ev.ID]; !ok || s.free() <= 16 {
+		j, ok := s.outgoing[ev.ID]
+		if ok && len(v.ID) == 32 && v.Kind != "stream" {
+			j.operation = v.ID
+			ev.Operation = v.ID
+			s.outgoing[ev.ID] = j
+		}
+		if !ok || s.free() <= 16 {
 			return
 		}
 	} else if v.Type == "offer" {
@@ -89,13 +127,50 @@ func (s *instance) notify(v ts.Event) {
 		}
 	} else {
 		delete(s.incoming, v.ID)
+		s.releaseBasis(v.ID)
 	}
 	s.events <- ev
 }
 
 func (s *instance) call(data []byte) result {
+	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return result{Code: "closed"}
+	}
+	s.calls.Add(1)
+	s.mu.Unlock()
+	defer s.calls.Done()
+	var header struct {
+		Op string `json:"op"`
+	}
+	if len(data) > requestLimit || json.Unmarshal(data, &header) != nil {
+		return result{Code: "invalid"}
+	}
+	switch header.Op {
+	case "status", "poll", "send", "accept", "reject", "cancel", "discard", "send_bundle", "send_batch", "send_wifi", "send_snapshot", "send_stream", "send_prehashed":
+	default:
+		slots := s.slots
+		switch header.Op {
+		case "extension_pending", "extension_reply", "extension_revoke", "drive_prompt", "drive_decide", "drive_stop", "drive_revoke", "stream_read", "route_update":
+			slots = s.urgent
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			return result{Code: "busy"}
+		}
+		if header.Op == "network_login" {
+			return s.networkLogin(data)
+		}
+		if strings.HasPrefix(header.Op, "drive_") || strings.HasPrefix(header.Op, "sync_") {
+			return s.driveCall(header.Op, data)
+		}
+		return s.control(data)
+	}
 	var r request
-	if !decode(data, &r) {
+	if !decode(data, &r) || r.Op != header.Op {
 		return result{Code: "invalid"}
 	}
 	if s.ctx.Err() != nil {
@@ -134,7 +209,12 @@ func (s *instance) call(data []byte) result {
 		case <-timer.C:
 			return result{Code: "timeout"}
 		}
-	case "send":
+	case "send", "send_batch", "send_bundle", "send_wifi", "send_snapshot", "send_stream", "send_prehashed":
+		if r.Op != "send" {
+			r.Kind = strings.TrimPrefix(r.Op, "send_")
+		} else if r.Kind != "file" && r.Kind != "text" && r.Kind != "link" {
+			return result{Code: "invalid"}
+		}
 		return s.send(r)
 	case "accept", "reject", "cancel", "discard":
 		s.mu.Lock()
@@ -168,7 +248,15 @@ func (s *instance) send(r request) result {
 		return result{Code: "untrusted"}
 	}
 	switch r.Kind {
-	case "file":
+	case "batch", "bundle":
+		if len(r.Items) > 4096 || r.Kind == "batch" && len(r.Items) == 0 || r.Kind == "bundle" && ts.ValidateParts(r.Parts) != nil {
+			return result{Code: "invalid"}
+		}
+	case "wifi":
+		if _, err := ts.ParseWiFi([]byte(r.Text)); err != nil {
+			return result{Code: "invalid"}
+		}
+	case "file", "stream", "prehashed", "snapshot":
 		if !filepath.IsAbs(r.Path) || strings.ContainsRune(r.Path, 0) || r.Text != "" {
 			return result{Code: "invalid"}
 		}
@@ -195,13 +283,19 @@ func (s *instance) send(r request) result {
 	}
 	parent, cancel := context.WithCancel(s.ctx)
 	ctx, discard := ts.WithDiscardOnCancel(ts.WithTag(parent, id))
-	s.outgoing[id] = job{cancel, discard}
+	s.outgoing[id] = job{cancel: cancel, discard: discard}
 	s.workers.Go(func() {
 		defer cancel()
 		var err error
+		var selected []string
 		switch r.Kind {
-		case "file":
+		case "file", "stream", "prehashed", "snapshot":
 			err = s.sendFile(ctx, r)
+		case "batch", "bundle":
+			err = s.sendItems(ctx, r, &selected)
+		case "wifi":
+			w, _ := ts.ParseWiFi([]byte(r.Text))
+			err = s.engine.SendWiFi(ctx, r.Peer, w)
 		case "link":
 			err = s.engine.SendLink(ctx, r.Peer, r.Text)
 		case "text":
@@ -216,6 +310,8 @@ func (s *instance) send(r request) result {
 			}
 		}
 		s.mu.Lock()
+		v.Operation = s.outgoing[id].operation
+		v.Selected = selected
 		delete(s.outgoing, id)
 		s.events <- v
 		s.mu.Unlock()
@@ -226,18 +322,22 @@ func (s *instance) send(r request) result {
 // Hold the checked descriptor through transfer. Never stage our signing
 // identity, including via a hard link or a path swap.
 func (s *instance) sendFile(ctx context.Context, r request) error {
-	st, err := os.Lstat(r.Path)
-	if err != nil || !st.Mode().IsRegular() || os.SameFile(st, s.key) {
-		return ts.ErrFile
-	}
-	f, err := os.Open(r.Path)
+	f, err := s.safeSource(r.Path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(st, opened) {
-		return ts.ErrFile
+	switch r.Kind {
+	case "prehashed":
+		return s.engine.SendOpenFilePrehashed(ctx, r.Peer, f, r.Name, r.MIME)
+	case "snapshot":
+		return s.engine.SendSnapshot(ctx, r.Peer, f, r.Name, r.MIME, r.Version)
+	case "stream":
+		st, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		return s.engine.SendStream(ctx, r.Peer, r.Name, r.MIME, st.Size(), f)
 	}
 	return s.engine.SendOpenFile(ctx, r.Peer, f, r.Name, r.MIME)
 }

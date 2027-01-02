@@ -4,8 +4,8 @@ version = 1
 path = [
   "go.mod", "tailshare.go", "internal/**", "acl/**", "lan/**", "examples/**", "apple/**", "SDK.md",
   "extensions/**", "agent/**", "mcp/**", "cmd/tailshare-mcp/**",
-  "daemon/**", "ipc/**", "transport/routes/**", "transport/localsend/**", "cache_profile.go", "bindings/c/**",
-  "transport/local/*.go", "transport/local/go.mod", "transport/local/go.sum"
+  "daemon/**", "ipc/**", "transport/routes/**", "transport/tsnet/**", "transport/localsend/**", "cache_profile.go", "bindings/c/**",
+  "transport/local/*.go", "transport/local/profileacl/**", "transport/local/go.mod", "transport/local/go.sum"
 ]
 SPDX-FileCopyrightText = "2026 Bropines (TailShare Project)"
 SPDX-License-Identifier = "BSD-3-Clause"

@@ -5,7 +5,7 @@
 | Компонент | Лицензия |
 | --- | --- |
 | Go SDK, включая `go.mod`, `tailshare.go`, `internal/`, `acl/`, `lan/`, `apple/`, `examples/` и `SDK.md` | [BSD-3-Clause](LICENSES/BSD-3-Clause.txt) |
-| Библиотека демона (`daemon/`), IPC (`ipc/`, `transport/local/`), LocalSend (`transport/localsend/`), Multipath (`transport/routes/`), C ABI клиента IPC, встраиваемого движка и языковые обвязки (`bindings/c/`) | [BSD-3-Clause](LICENSES/BSD-3-Clause.txt), для подключённых зависимостей учитывайте [их лицензии](transport/local/NOTICE) |
+| Библиотека демона (`daemon/`), IPC (`ipc/`, `transport/local/`), LocalSend (`transport/localsend/`), Multipath (`transport/routes/`), tsnet (`transport/tsnet/`), C ABI клиента IPC, встраиваемого движка и языковые обвязки (`bindings/c/`) | [BSD-3-Clause](LICENSES/BSD-3-Clause.txt), для подключённых зависимостей учитывайте [их лицензии](transport/local/NOTICE) |
 | API расширений (`extensions/`), интеграция агентов (`agent/`), сервер MCP (`mcp/`) и адаптер stdio (`cmd/tailshare-mcp/`) | [BSD-3-Clause](LICENSES/BSD-3-Clause.txt), для подключённых зависимостей учитывайте [их лицензии](transport/local/NOTICE) |
 | Адаптер QUIC (`transport/quic/`), настольные клиенты и их CLI, веб-интерфейс, системные и браузерные расширения, установщики и остальные собственные материалы проекта | [AGPL-3.0-only](LICENSES/AGPL-3.0-only.txt) |
 | Зависимости и сторонние материалы | [Собственные условия](THIRD_PARTY.md) |

@@ -1,4 +1,4 @@
-TailShare 1.0.0-rc.1 · Copyright (c) 2026 Bropines (TailShare Project)
+TailShare 1.0.0-rc.2 · Copyright (c) 2026 Bropines (TailShare Project)
 
 Pre-release for testing. Keep TailShare-Source.tar.gz beside this distribution.
 The archive includes the exact revision, build scripts and dependency sources.
