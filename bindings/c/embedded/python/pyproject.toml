@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tailshare-engine"
-version = "1.0.0b1"
+version = "1.0.0rc1"
 description = "Python client for the TailShare embedded engine ABI"
 requires-python = ">=3.9"
 license = {text = "BSD-3-Clause"}

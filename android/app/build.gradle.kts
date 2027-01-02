@@ -11,8 +11,8 @@ android {
         minSdk = 26
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.0-beta.1"
+        versionCode = 5
+        versionName = "1.0.0-rc.1"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

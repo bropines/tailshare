@@ -25,10 +25,10 @@ SDK, daemon, IPC, Multipath, C ABI, Extensions API, Agent, MCP · [BSD-3-Clause]
 
 Чтобы посмотреть полный обмен на одной машине, выполните `go run ./examples/loopback` из корня проекта. [Пример](examples/loopback/main.go) создаёт временные ключи и спрашивает согласие перед выдачей текста.
 
-Для добавления версии с оптимизированной буферизацией выполните в своём модуле
+Для подключения проверенной ревизии SDK перед публикацией RC выполните в своём модуле
 
 ```sh
-go get github.com/bropines/tailshare@v0.0.0-20261228074718-0c3867b3d285
+go get github.com/bropines/tailshare@1f0a5bce4c4ed160f1a2527ed879db8ee83b52d8
 ```
 
 ## Локальная зависимость

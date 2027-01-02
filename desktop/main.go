@@ -92,7 +92,7 @@ func main() {
 				}
 			}
 		}
-		fmt.Printf("TailShare 1.0.0-beta.1 %s (%s/%s, %s)\n", revision, runtime.GOOS, runtime.GOARCH, runtime.Version())
+		fmt.Printf("TailShare 1.0.0-rc.1 %s (%s/%s, %s)\n", revision, runtime.GOOS, runtime.GOARCH, runtime.Version())
 		return
 	case len(os.Args) == 2 && (os.Args[1] == "--help" || os.Args[1] == "help" || os.Args[1] == "-h"):
 		fmt.Println(programHelp)

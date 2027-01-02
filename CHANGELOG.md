@@ -1,8 +1,11 @@
 # TailShare changelog
 
-## Unreleased · SDK
+## 1.0.0-rc.1 · SDK release candidate
 
 Optional conditional Drive writes with separate ACLs and Partial v2 resume, timestamped catalogs and profile cache quotas, two-way daemon sync plans with optional Partial v2 resume, conflict preservation and IPC controls, and a separate LocalSend HTTPS adapter. [Test matrix](docs/sdk-one-test-plan.ru.md).
+
+- Check backup quotas before local approval, retain independent history limits, and support explicit local backup deletion. Resolve conflict names symmetrically and retry busy sync invitations before exchanging manifests.
+- Bind LocalSend writes to the approved inbox and cap upload sessions at eight hours.
 
 ## 1.0.0-beta.1 · 2026-12-30
 

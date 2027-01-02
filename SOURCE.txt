@@ -1,4 +1,4 @@
-TailShare 1.0.0-beta.1 · Copyright (c) 2026 Bropines (TailShare Project)
+TailShare 1.0.0-rc.1 · Copyright (c) 2026 Bropines (TailShare Project)
 
 Pre-release for testing. Keep TailShare-Source.tar.gz beside this distribution.
 The archive includes the exact revision, build scripts and dependency sources.
@@ -6,6 +6,6 @@ Applications use AGPL-3.0-only. The SDK uses BSD-3-Clause.
 See LICENSE, LICENSES/, NOTICE and THIRD-PARTY-NOTICES.zip.
 Separate optional helpers include their own notices. No warranty.
 
-Бета-версия для тестирования. Исходники, зависимости и инструкции
+Кандидат в релиз для тестирования. Исходники, зависимости и инструкции
 по сборке приложены в TailShare-Source.tar.gz. Приложения распространяются
 по AGPL-3.0-only, SDK по BSD-3-Clause. Гарантии не предоставляются.
