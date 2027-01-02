@@ -9,6 +9,7 @@ namespace TailShare.Embedded;
 public sealed class EngineException(string code) : Exception(code)
 {
     public string Code { get; } = code;
+    public string? Sha256 { get; init; }
 }
 
 public sealed record Item(
@@ -25,6 +26,14 @@ public sealed class Engine : IDisposable
 {
     private const string Library = "tailshare_engine";
     private long handle;
+    // One idle allocation across engines. Overlapping calls use separate arrays.
+    private static byte[]? idleReply;
+
+    private static int ReplyLength(byte[] reply)
+    {
+        int end = Array.IndexOf(reply, (byte)0);
+        return end < 0 ? throw new EngineException("invalid") : end;
+    }
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern uint ts_engine_version();
@@ -68,16 +77,33 @@ public sealed class Engine : IDisposable
         ulong id = unchecked((ulong)Interlocked.Read(ref handle));
         if (id == 0) throw new EngineException("closed");
         byte[] input = JsonSerializer.SerializeToUtf8Bytes(request);
-        byte[] reply = new byte[1048577];
-        Check(ts_engine_call(id, input, (nuint)input.Length, reply, (nuint)reply.Length));
-        return JsonSerializer.Deserialize<JsonElement>(reply.AsSpan(0, Array.IndexOf(reply, (byte)0)));
+        byte[] reply = Interlocked.Exchange(ref idleReply, null) ?? new byte[1048577];
+        int used = reply.Length;
+        try
+        {
+            Check(ts_engine_call(id, input, (nuint)input.Length, reply, (nuint)reply.Length));
+            used = ReplyLength(reply);
+            return JsonSerializer.Deserialize<JsonElement>(reply.AsSpan(0, used));
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(reply.AsSpan(0, used));
+            Interlocked.CompareExchange(ref idleReply, reply, null);
+        }
     }
 
     public JsonElement Call(object request)
     {
         var data = CallRaw(request);
         string code = data.GetProperty("code").GetString()!;
-        if (code != "ok") throw new EngineException(code);
+        if (code != "ok")
+        {
+            string? digest = data.TryGetProperty("data", out var details)
+                && details.ValueKind == JsonValueKind.Object
+                && details.TryGetProperty("sha256", out var hash)
+                && hash.ValueKind == JsonValueKind.String ? hash.GetString() : null;
+            throw new EngineException(code) { Sha256 = digest };
+        }
         return data;
     }
 
@@ -191,30 +217,56 @@ public sealed class Engine : IDisposable
         Call(new { op = "extension_call", name, text, allow });
     public JsonElement DriveCatalog(string peer, long offset) =>
         Call(new { op = "drive_catalog", peer, offset });
+    public JsonElement DriveCatalogWithTimeout(string peer, long offset, long timeoutMs) =>
+        Call(new { op = "drive_catalog", peer, offset, timeout_ms = timeoutMs });
     public JsonElement DriveCasStats(string peer) =>
         Call(new { op = "drive_cas_stats", peer });
+    public JsonElement DriveCasStatsWithTimeout(string peer, long timeoutMs) =>
+        Call(new { op = "drive_cas_stats", peer, timeout_ms = timeoutMs });
     public JsonElement DriveCasVerify(string peer) =>
         Call(new { op = "drive_cas_verify", peer });
+    public JsonElement DriveCasVerifyWithTimeout(string peer, long timeoutMs) =>
+        Call(new { op = "drive_cas_verify", peer, timeout_ms = timeoutMs });
     public JsonElement DriveCasClear(string peer) =>
         Call(new { op = "drive_cas_clear", peer });
+    public JsonElement DriveCasClearWithTimeout(string peer, long timeoutMs) =>
+        Call(new { op = "drive_cas_clear", peer, timeout_ms = timeoutMs });
     public JsonElement DriveCasPrime(string peer, string path) =>
         Call(new { op = "drive_cas_prime", peer, path });
+    public JsonElement DriveCasPrimeWithTimeout(string peer, string path, long timeoutMs) =>
+        Call(new { op = "drive_cas_prime", peer, path, timeout_ms = timeoutMs });
     public JsonElement DriveCasExport(string peer, string id, string path) =>
         Call(new { op = "drive_cas_export", peer, id, path });
+    public JsonElement DriveCasExportWithTimeout(string peer, string id, string path, long timeoutMs) =>
+        Call(new { op = "drive_cas_export", peer, id, path, timeout_ms = timeoutMs });
     public JsonElement DriveCasFetch(string peer, string id) =>
         Call(new { op = "drive_cas_fetch", peer, id });
+    public JsonElement DriveCasFetchWithTimeout(string peer, string id, long timeoutMs) =>
+        Call(new { op = "drive_cas_fetch", peer, id, timeout_ms = timeoutMs });
     public JsonElement DriveCasRead(string peer, string id, long offset, long length) =>
         Call(new { op = "drive_cas_read", peer, id, offset, length });
+    public JsonElement DriveCasReadWithTimeout(string peer, string id, long offset, long length, long timeoutMs) =>
+        Call(new { op = "drive_cas_read", peer, id, offset, length, timeout_ms = timeoutMs });
     public JsonElement DriveRead(string peer, string id, long offset, long length, bool offline) =>
         Call(new { op = "drive_read", peer, id, offset, length, offline });
+    public JsonElement DriveReadWithTimeout(string peer, string id, long offset, long length, bool offline, long timeoutMs) =>
+        Call(new { op = "drive_read", peer, id, offset, length, offline, timeout_ms = timeoutMs });
     public JsonElement DriveFetch(string peer, string id) =>
         Call(new { op = "drive_fetch", peer, id });
+    public JsonElement DriveFetchWithTimeout(string peer, string id, long timeoutMs) =>
+        Call(new { op = "drive_fetch", peer, id, timeout_ms = timeoutMs });
     public JsonElement DriveRepair(string peer, string id, string path) =>
         Call(new { op = "drive_repair", peer, id, path });
+    public JsonElement DriveRepairWithTimeout(string peer, string id, string path, long timeoutMs) =>
+        Call(new { op = "drive_repair", peer, id, path, timeout_ms = timeoutMs });
     public JsonElement DriveSetLimit(long quota) =>
         Call(new { op = "drive_set_limit", quota });
+    public JsonElement DriveSetLimitWithTimeout(long quota, long timeoutMs) =>
+        Call(new { op = "drive_set_limit", quota, timeout_ms = timeoutMs });
     public JsonElement DrivePurgeRevoked(string peer) =>
         Call(new { op = "drive_purge_revoked", peer });
+    public JsonElement DrivePurgeRevokedWithTimeout(string peer, long timeoutMs) =>
+        Call(new { op = "drive_purge_revoked", peer, timeout_ms = timeoutMs });
     public JsonElement DrivePublish(string peer, string path, long ttlSeconds, bool times) =>
         Call(new { op = "drive_publish", peer, path, ttl_seconds = ttlSeconds, times });
     public JsonElement DriveStop() =>
@@ -225,16 +277,30 @@ public sealed class Engine : IDisposable
         Call(new { op = "drive_revoke" });
     public JsonElement DriveWrite(string peer, string share, string name, string path, string previous, bool resume) =>
         Call(new { op = "drive_write", peer, share, name, path, previous, resume });
+    public JsonElement DriveWriteWithTimeout(string peer, string share, string name, string path, string previous, bool resume, long timeoutMs) =>
+        Call(new { op = "drive_write", peer, share, name, path, previous, resume, timeout_ms = timeoutMs });
+    public JsonElement DriveWriteRaw(string peer, string share, string name, string path, string previous, bool resume, long timeoutMs) =>
+        CallRaw(new { op = "drive_write", peer, share, name, path, previous, resume, timeout_ms = timeoutMs });
     public JsonElement DriveDiscard(string peer, string share, string name, string path, string previous) =>
         Call(new { op = "drive_discard", peer, share, name, path, previous });
+    public JsonElement DriveDiscardWithTimeout(string peer, string share, string name, string path, string previous, long timeoutMs) =>
+        Call(new { op = "drive_discard", peer, share, name, path, previous, timeout_ms = timeoutMs });
     public JsonElement DrivePin(string peer, string id, string name) =>
         Call(new { op = "drive_pin", peer, id, name });
+    public JsonElement DrivePinWithTimeout(string peer, string id, string name, long timeoutMs) =>
+        Call(new { op = "drive_pin", peer, id, name, timeout_ms = timeoutMs });
     public JsonElement DrivePins(string peer, long offset) =>
         Call(new { op = "drive_pins", peer, offset });
+    public JsonElement DrivePinsWithTimeout(string peer, long offset, long timeoutMs) =>
+        Call(new { op = "drive_pins", peer, offset, timeout_ms = timeoutMs });
     public JsonElement DriveClear(string peer) =>
         Call(new { op = "drive_clear", peer });
+    public JsonElement DriveClearWithTimeout(string peer, long timeoutMs) =>
+        Call(new { op = "drive_clear", peer, timeout_ms = timeoutMs });
     public JsonElement DriveUsage() =>
         Call(new { op = "drive_usage" });
+    public JsonElement DriveUsageWithTimeout(long timeoutMs) =>
+        Call(new { op = "drive_usage", timeout_ms = timeoutMs });
     public JsonElement DrivePrompt(string id, long offset) =>
         Call(new { op = "drive_prompt", id, offset });
     public JsonElement DriveDecide(string id, bool allow) =>

@@ -3,6 +3,20 @@ const { join } = require("node:path");
 const assert = require("node:assert/strict");
 const dir = process.argv[2];
 const { Engine } = require(join(dir, "engine.js"));
+const digest = "bc".repeat(32);
+const mock = new Engine({ open() { return {
+    call(text) {
+        const input = JSON.parse(text);
+        assert.equal(input.op, "drive_write");
+        assert.equal(input.timeout_ms, 5000);
+        return JSON.stringify({ code: "uncertain", data: { sha256: digest } });
+    },
+}; } }, {});
+const writeArgs = ["other", "Docs", "notes", "/fake", "", true, 5000];
+assert.equal(mock.driveWriteRaw(...writeArgs).data.sha256, digest);
+assert.throws(() => mock.driveWriteWithTimeout(...writeArgs),
+              e => e.message === "uncertain" && e.sha256 === digest);
+
 const native = require(join(dir, "native.node"));
 const local = { profile: join(dir, "node-tx") };
 const bootstrap = new Engine(native, local);

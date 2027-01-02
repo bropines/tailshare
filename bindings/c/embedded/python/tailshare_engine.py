@@ -1,9 +1,14 @@
 """TailShare embedded ABI v1. The caller supplies a trusted native library."""
+from collections import deque
 from ctypes import (CDLL, POINTER, byref, c_char_p, c_int, c_size_t, c_uint32,
-                    c_uint64, c_void_p, create_string_buffer)
+                    c_uint64, c_void_p, create_string_buffer, memset)
 import json
 from pathlib import Path
 from typing import TypedDict
+
+
+# One scrubbed slot across engines. A blocking call never holds the slot lock.
+_replies = deque(maxlen=1)
 
 
 class _Item(TypedDict):
@@ -22,9 +27,10 @@ class Part(TypedDict):
 
 
 class EngineError(RuntimeError):
-    def __init__(self, code):
+    def __init__(self, code, sha256=None):
         super().__init__(code)
         self.code = code
+        self.sha256 = sha256
 
 
 def check(status):
@@ -71,14 +77,28 @@ class Engine:
 
     def call_raw(self, op, **args):
         data = encode(dict(args, op=op))
-        buf = create_string_buffer(1048577)
-        check(self._lib.ts_engine_call(self._handle, data, len(data), buf, len(buf)))
-        return json.loads(buf.value)
+        try:
+            buf = _replies.pop()
+        except IndexError:
+            buf = create_string_buffer(1048577)
+        used = len(buf)
+        try:
+            check(self._lib.ts_engine_call(self._handle, data, len(data), buf, len(buf)))
+            raw = buf.value
+            used = len(raw)
+            if used == len(buf):
+                raise EngineError("invalid")
+        finally:
+            memset(buf, 0, used)
+            _replies.append(buf)
+        return json.loads(raw)
 
     def call(self, op, **args):
         reply = self.call_raw(op, **args)
         if reply["code"] != "ok":
-            raise EngineError(reply["code"])
+            data = reply.get("data")
+            digest = data.get("sha256") if isinstance(data, dict) else None
+            raise EngineError(reply["code"], digest)
         return reply
 
     def status(self):
@@ -245,41 +265,80 @@ class Engine:
     def drive_catalog(self, peer: str, offset: int) -> dict:
         return self.call("drive_catalog", peer=peer, offset=offset)
 
+    def drive_catalog_with_timeout(self, peer: str, offset: int, timeout_ms: int) -> dict:
+        return self.call("drive_catalog", peer=peer, offset=offset, timeout_ms=timeout_ms)
+
     def drive_cas_stats(self, peer: str) -> dict:
         return self.call("drive_cas_stats", peer=peer)
+
+    def drive_cas_stats_with_timeout(self, peer: str, timeout_ms: int) -> dict:
+        return self.call("drive_cas_stats", peer=peer, timeout_ms=timeout_ms)
 
     def drive_cas_verify(self, peer: str) -> dict:
         return self.call("drive_cas_verify", peer=peer)
 
+    def drive_cas_verify_with_timeout(self, peer: str, timeout_ms: int) -> dict:
+        return self.call("drive_cas_verify", peer=peer, timeout_ms=timeout_ms)
+
     def drive_cas_clear(self, peer: str) -> dict:
         return self.call("drive_cas_clear", peer=peer)
+
+    def drive_cas_clear_with_timeout(self, peer: str, timeout_ms: int) -> dict:
+        return self.call("drive_cas_clear", peer=peer, timeout_ms=timeout_ms)
 
     def drive_cas_prime(self, peer: str, path: str) -> dict:
         return self.call("drive_cas_prime", peer=peer, path=path)
 
+    def drive_cas_prime_with_timeout(self, peer: str, path: str, timeout_ms: int) -> dict:
+        return self.call("drive_cas_prime", peer=peer, path=path, timeout_ms=timeout_ms)
+
     def drive_cas_export(self, peer: str, id: str, path: str) -> dict:
         return self.call("drive_cas_export", peer=peer, id=id, path=path)
+
+    def drive_cas_export_with_timeout(self, peer: str, id: str, path: str, timeout_ms: int) -> dict:
+        return self.call("drive_cas_export", peer=peer, id=id, path=path, timeout_ms=timeout_ms)
 
     def drive_cas_fetch(self, peer: str, id: str) -> dict:
         return self.call("drive_cas_fetch", peer=peer, id=id)
 
+    def drive_cas_fetch_with_timeout(self, peer: str, id: str, timeout_ms: int) -> dict:
+        return self.call("drive_cas_fetch", peer=peer, id=id, timeout_ms=timeout_ms)
+
     def drive_cas_read(self, peer: str, id: str, offset: int, length: int) -> dict:
         return self.call("drive_cas_read", peer=peer, id=id, offset=offset, length=length)
+
+    def drive_cas_read_with_timeout(self, peer: str, id: str, offset: int, length: int, timeout_ms: int) -> dict:
+        return self.call("drive_cas_read", peer=peer, id=id, offset=offset, length=length, timeout_ms=timeout_ms)
 
     def drive_read(self, peer: str, id: str, offset: int, length: int, offline: bool) -> dict:
         return self.call("drive_read", peer=peer, id=id, offset=offset, length=length, offline=offline)
 
+    def drive_read_with_timeout(self, peer: str, id: str, offset: int, length: int, offline: bool, timeout_ms: int) -> dict:
+        return self.call("drive_read", peer=peer, id=id, offset=offset, length=length, offline=offline, timeout_ms=timeout_ms)
+
     def drive_fetch(self, peer: str, id: str) -> dict:
         return self.call("drive_fetch", peer=peer, id=id)
+
+    def drive_fetch_with_timeout(self, peer: str, id: str, timeout_ms: int) -> dict:
+        return self.call("drive_fetch", peer=peer, id=id, timeout_ms=timeout_ms)
 
     def drive_repair(self, peer: str, id: str, path: str) -> dict:
         return self.call("drive_repair", peer=peer, id=id, path=path)
 
+    def drive_repair_with_timeout(self, peer: str, id: str, path: str, timeout_ms: int) -> dict:
+        return self.call("drive_repair", peer=peer, id=id, path=path, timeout_ms=timeout_ms)
+
     def drive_set_limit(self, quota: int) -> dict:
         return self.call("drive_set_limit", quota=quota)
 
+    def drive_set_limit_with_timeout(self, quota: int, timeout_ms: int) -> dict:
+        return self.call("drive_set_limit", quota=quota, timeout_ms=timeout_ms)
+
     def drive_purge_revoked(self, peer: str) -> dict:
         return self.call("drive_purge_revoked", peer=peer)
+
+    def drive_purge_revoked_with_timeout(self, peer: str, timeout_ms: int) -> dict:
+        return self.call("drive_purge_revoked", peer=peer, timeout_ms=timeout_ms)
 
     def drive_publish(self, peer: str, path: str, ttl_seconds: int, times: bool) -> dict:
         return self.call("drive_publish", peer=peer, path=path, ttl_seconds=ttl_seconds, times=times)
@@ -296,20 +355,41 @@ class Engine:
     def drive_write(self, peer: str, share: str, name: str, path: str, previous: str, resume: bool) -> dict:
         return self.call("drive_write", peer=peer, share=share, name=name, path=path, previous=previous, resume=resume)
 
+    def drive_write_with_timeout(self, peer: str, share: str, name: str, path: str, previous: str, resume: bool, timeout_ms: int) -> dict:
+        return self.call("drive_write", peer=peer, share=share, name=name, path=path, previous=previous, resume=resume, timeout_ms=timeout_ms)
+
+    def drive_write_raw(self, peer: str, share: str, name: str, path: str, previous: str, resume: bool, timeout_ms: int) -> dict:
+        return self.call_raw("drive_write", peer=peer, share=share, name=name, path=path, previous=previous, resume=resume, timeout_ms=timeout_ms)
+
     def drive_discard(self, peer: str, share: str, name: str, path: str, previous: str) -> dict:
         return self.call("drive_discard", peer=peer, share=share, name=name, path=path, previous=previous)
+
+    def drive_discard_with_timeout(self, peer: str, share: str, name: str, path: str, previous: str, timeout_ms: int) -> dict:
+        return self.call("drive_discard", peer=peer, share=share, name=name, path=path, previous=previous, timeout_ms=timeout_ms)
 
     def drive_pin(self, peer: str, id: str, name: str) -> dict:
         return self.call("drive_pin", peer=peer, id=id, name=name)
 
+    def drive_pin_with_timeout(self, peer: str, id: str, name: str, timeout_ms: int) -> dict:
+        return self.call("drive_pin", peer=peer, id=id, name=name, timeout_ms=timeout_ms)
+
     def drive_pins(self, peer: str, offset: int) -> dict:
         return self.call("drive_pins", peer=peer, offset=offset)
+
+    def drive_pins_with_timeout(self, peer: str, offset: int, timeout_ms: int) -> dict:
+        return self.call("drive_pins", peer=peer, offset=offset, timeout_ms=timeout_ms)
 
     def drive_clear(self, peer: str) -> dict:
         return self.call("drive_clear", peer=peer)
 
+    def drive_clear_with_timeout(self, peer: str, timeout_ms: int) -> dict:
+        return self.call("drive_clear", peer=peer, timeout_ms=timeout_ms)
+
     def drive_usage(self) -> dict:
         return self.call("drive_usage")
+
+    def drive_usage_with_timeout(self, timeout_ms: int) -> dict:
+        return self.call("drive_usage", timeout_ms=timeout_ms)
 
     def drive_prompt(self, id: str, offset: int) -> dict:
         return self.call("drive_prompt", id=id, offset=offset)

@@ -10,6 +10,17 @@ export type Reply = {
     data?: unknown;
 };
 
+export class EngineError extends Error {
+    readonly sha256?: string;
+
+    constructor(reply: Reply) {
+        super(reply.code);
+        const data = reply.data;
+        if (data && typeof data === "object" && "sha256" in data && typeof data.sha256 === "string")
+            this.sha256 = data.sha256;
+    }
+}
+
 type Handle = {
     call(request: string): string;
     callAsync(request: string): Promise<string>;
@@ -51,7 +62,7 @@ export class Engine {
 
     call(request: Request): Reply {
         const reply = this.callRaw(request);
-        if (reply.code !== "ok") throw new Error(reply.code);
+        if (reply.code !== "ok") throw new EngineError(reply);
         return reply;
     }
 
@@ -69,7 +80,7 @@ export class Engine {
 
     async callAsync(request: Request): Promise<Reply> {
         const reply = await this.callRawAsync(request);
-        if (reply.code !== "ok") throw new Error(reply.code);
+        if (reply.code !== "ok") throw new EngineError(reply);
         return reply;
     }
 
@@ -236,41 +247,80 @@ export class Engine {
     driveCatalog(peer: string, offset: number): Reply {
         return this.call({ op: "drive_catalog", peer, offset });
     }
+    driveCatalogWithTimeout(peer: string, offset: number, timeoutMs: number): Reply {
+        return this.call({ op: "drive_catalog", peer, offset, timeout_ms: timeoutMs });
+    }
     driveCasStats(peer: string): Reply {
         return this.call({ op: "drive_cas_stats", peer });
+    }
+    driveCasStatsWithTimeout(peer: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_cas_stats", peer, timeout_ms: timeoutMs });
     }
     driveCasVerify(peer: string): Reply {
         return this.call({ op: "drive_cas_verify", peer });
     }
+    driveCasVerifyWithTimeout(peer: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_cas_verify", peer, timeout_ms: timeoutMs });
+    }
     driveCasClear(peer: string): Reply {
         return this.call({ op: "drive_cas_clear", peer });
+    }
+    driveCasClearWithTimeout(peer: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_cas_clear", peer, timeout_ms: timeoutMs });
     }
     driveCasPrime(peer: string, path: string): Reply {
         return this.call({ op: "drive_cas_prime", peer, path });
     }
+    driveCasPrimeWithTimeout(peer: string, path: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_cas_prime", peer, path, timeout_ms: timeoutMs });
+    }
     driveCasExport(peer: string, id: string, path: string): Reply {
         return this.call({ op: "drive_cas_export", peer, id, path });
+    }
+    driveCasExportWithTimeout(peer: string, id: string, path: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_cas_export", peer, id, path, timeout_ms: timeoutMs });
     }
     driveCasFetch(peer: string, id: string): Reply {
         return this.call({ op: "drive_cas_fetch", peer, id });
     }
+    driveCasFetchWithTimeout(peer: string, id: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_cas_fetch", peer, id, timeout_ms: timeoutMs });
+    }
     driveCasRead(peer: string, id: string, offset: number, length: number): Reply {
         return this.call({ op: "drive_cas_read", peer, id, offset, length });
+    }
+    driveCasReadWithTimeout(peer: string, id: string, offset: number, length: number, timeoutMs: number): Reply {
+        return this.call({ op: "drive_cas_read", peer, id, offset, length, timeout_ms: timeoutMs });
     }
     driveRead(peer: string, id: string, offset: number, length: number, offline: boolean): Reply {
         return this.call({ op: "drive_read", peer, id, offset, length, offline });
     }
+    driveReadWithTimeout(peer: string, id: string, offset: number, length: number, offline: boolean, timeoutMs: number): Reply {
+        return this.call({ op: "drive_read", peer, id, offset, length, offline, timeout_ms: timeoutMs });
+    }
     driveFetch(peer: string, id: string): Reply {
         return this.call({ op: "drive_fetch", peer, id });
+    }
+    driveFetchWithTimeout(peer: string, id: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_fetch", peer, id, timeout_ms: timeoutMs });
     }
     driveRepair(peer: string, id: string, path: string): Reply {
         return this.call({ op: "drive_repair", peer, id, path });
     }
+    driveRepairWithTimeout(peer: string, id: string, path: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_repair", peer, id, path, timeout_ms: timeoutMs });
+    }
     driveSetLimit(quota: number): Reply {
         return this.call({ op: "drive_set_limit", quota });
     }
+    driveSetLimitWithTimeout(quota: number, timeoutMs: number): Reply {
+        return this.call({ op: "drive_set_limit", quota, timeout_ms: timeoutMs });
+    }
     drivePurgeRevoked(peer: string): Reply {
         return this.call({ op: "drive_purge_revoked", peer });
+    }
+    drivePurgeRevokedWithTimeout(peer: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_purge_revoked", peer, timeout_ms: timeoutMs });
     }
     drivePublish(peer: string, path: string, ttlSeconds: number, times: boolean): Reply {
         return this.call({ op: "drive_publish", peer, path, ttl_seconds: ttlSeconds, times });
@@ -287,20 +337,41 @@ export class Engine {
     driveWrite(peer: string, share: string, name: string, path: string, previous: string, resume: boolean): Reply {
         return this.call({ op: "drive_write", peer, share, name, path, previous, resume });
     }
+    driveWriteWithTimeout(peer: string, share: string, name: string, path: string, previous: string, resume: boolean, timeoutMs: number): Reply {
+        return this.call({ op: "drive_write", peer, share, name, path, previous, resume, timeout_ms: timeoutMs });
+    }
+    driveWriteRaw(peer: string, share: string, name: string, path: string, previous: string, resume: boolean, timeoutMs: number): Reply {
+        return this.callRaw({ op: "drive_write", peer, share, name, path, previous, resume, timeout_ms: timeoutMs });
+    }
     driveDiscard(peer: string, share: string, name: string, path: string, previous: string): Reply {
         return this.call({ op: "drive_discard", peer, share, name, path, previous });
+    }
+    driveDiscardWithTimeout(peer: string, share: string, name: string, path: string, previous: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_discard", peer, share, name, path, previous, timeout_ms: timeoutMs });
     }
     drivePin(peer: string, id: string, name: string): Reply {
         return this.call({ op: "drive_pin", peer, id, name });
     }
+    drivePinWithTimeout(peer: string, id: string, name: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_pin", peer, id, name, timeout_ms: timeoutMs });
+    }
     drivePins(peer: string, offset: number): Reply {
         return this.call({ op: "drive_pins", peer, offset });
+    }
+    drivePinsWithTimeout(peer: string, offset: number, timeoutMs: number): Reply {
+        return this.call({ op: "drive_pins", peer, offset, timeout_ms: timeoutMs });
     }
     driveClear(peer: string): Reply {
         return this.call({ op: "drive_clear", peer });
     }
+    driveClearWithTimeout(peer: string, timeoutMs: number): Reply {
+        return this.call({ op: "drive_clear", peer, timeout_ms: timeoutMs });
+    }
     driveUsage(): Reply {
         return this.call({ op: "drive_usage" });
+    }
+    driveUsageWithTimeout(timeoutMs: number): Reply {
+        return this.call({ op: "drive_usage", timeout_ms: timeoutMs });
     }
     drivePrompt(id: string, offset: number): Reply {
         return this.call({ op: "drive_prompt", id, offset });

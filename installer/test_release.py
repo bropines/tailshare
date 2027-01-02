@@ -7,9 +7,41 @@ from zipfile import ZipFile
 
 import check_version
 import package_mcp
+import package_full
 
 
 class ReleaseTest(unittest.TestCase):
+    def test_full_notices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "LICENSE").write_text(" ")
+            (root / "license.go").write_text("package license")
+            with self.assertRaisesRegex(ValueError, "Missing module license"):
+                package_full.notices(root)
+            (root / "LICENSE").write_text("terms")
+            (root / "sub").mkdir()
+            (root / "sub/NOTICE.txt").write_text("notice")
+            self.assertEqual(package_full.notices(root),
+                             {"LICENSE": b"terms", "sub/NOTICE.txt": b"notice"})
+
+    def test_full_inventory(self):
+        settings = [{"Key": key, "Value": value} for key, value in
+                    [("-tags", "ts_omit_logtail"), ("GOOS", "linux"), ("GOARCH", "amd64")]]
+        info = dict(Settings=settings, Path=package_full.CLI, GoVersion="go1.27.5", Deps=[])
+        def inventory():
+            return package_full.inventory(info, package_full.CLI, "go1.27.5")
+        with self.assertRaisesRegex(ValueError, "Missing embedded"):
+            inventory()
+        dep = dict(Path="tailscale.com", Version="v1.0.0", Sum="h1:abc")
+        info["Deps"].append(dep)
+        self.assertEqual(inventory()[1], {"tailscale.com@v1.0.0": "h1:abc"})
+        dep["Replace"] = {"Path": "../other"}
+        with self.assertRaisesRegex(ValueError, "Unverified"):
+            inventory()
+        settings[0]["Value"] += ",tailshare_quic"
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            inventory()
+
     def test_metadata(self):
         tag = check_version.check_tag()
         self.assertTrue(tag.startswith("v"))

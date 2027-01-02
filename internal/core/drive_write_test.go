@@ -85,6 +85,47 @@ func TestDriveWriteRoundTrip(t *testing.T) {
 		t.Fatal(caps, err)
 	}
 }
+
+func TestDriveWriteConflictBeforePayload(t *testing.T) {
+	a, b, g := driveWriterPair(t, allowDriveWrite)
+	var approvals atomic.Int32
+	g.Approve = func(_ context.Context, _ DriveWriteOffer) bool {
+		return approvals.Add(1) != 1
+	}
+	dst := filepath.Join(g.Dir, "x")
+	if err := os.WriteFile(dst, []byte("current"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b.cfg.MarkFile = func(string) error { return os.WriteFile(dst, []byte("changed"), 0600) }
+	if err := b.GrantDriveWrites(t.Context(), g); err != nil {
+		t.Fatal(err)
+	}
+	var wire atomic.Int64
+	dial := a.cfg.Dial
+	a.cfg.Dial = func(ctx context.Context, id string) (net.Conn, error) {
+		c, err := dial(ctx, id)
+		return countedWire{c, &wire}, err
+	}
+	f := driveFixture(t, bytes.Repeat([]byte{7}, 1<<20))
+	for i, prev := range []string{"", "", digest([]byte("stale"))} {
+		want := ErrDriveConflict
+		if i == 0 {
+			want = ErrRejected
+		}
+		wire.Store(0)
+		if _, err := a.WriteDrive(t.Context(), "peer", "Docs", "x", prev, f); !errors.Is(err, want) || approvals.Load() != int32(i+1) || wire.Load() >= 128<<10 {
+			t.Fatalf("attempt %d: error %v approvals %d wire %d", i, err, approvals.Load(), wire.Load())
+		}
+	}
+	// The named destination can change after the initial version check.
+	if _, err := a.WriteDrive(t.Context(), "peer", "Docs", "x", digest([]byte("current")), f); !errors.Is(err, ErrDriveConflict) {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "changed" {
+		t.Fatal(string(got), err)
+	}
+}
+
 func TestDriveWriteDeny(t *testing.T) {
 	ctx := t.Context()
 	a, b, g := driveWriterPair(t, nil)

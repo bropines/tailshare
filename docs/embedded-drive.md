@@ -75,8 +75,13 @@ and return `data.items` with at most 64 items and `data.total`. Validate
 `code` first. Use a worker thread for blocking calls and keep consent polling
 available on another thread. At most one outbound Drive data operation runs
 per handle. Concurrent data calls return `busy`. Closing the handle cancels
-work. Raw outgoing Drive requests can include `timeout_ms` up to 86,400,000.
+work. For Drive data and cache commands, use the generated `_with_timeout`
+or `WithTimeout` variant. The final integer argument is `timeout_ms` (0 for
+the normal operation deadline, 1–86,400,000 for a shorter context deadline).
+For example, Python's `engine.drive_catalog_with_timeout("phone", 0, 5000)`
+requests the first page with a five-second timeout. Cancellation is cooperative.
 A grant or publication uses `ttl_seconds` instead, between 1 and 86,400.
+Stop, revoke, prompt and decision operations have no timeout argument.
 
 | op | Fields | Effect |
 |---|---|---|
@@ -170,9 +175,29 @@ Never automate approvals or log tokens.
 {"op":"drive_decide","id":"<prompt-token>","allow":false}
 ```
 
-For interrupted resumable writes repeat the exact request. When `code` is
-`uncertain`, first check the destination against `data.sha256`. A blind retry
-can duplicate an operation. See [Drive writes](drive-write.md).
+For interrupted resumable writes repeat the exact request after checking
+the previous outcome. A lost final acknowledgement can yield `uncertain`
+even after a successful commit. **Keep the original reply** and compare
+`data.sha256` with the destination digest before considering another write.
+If verification is unavailable, ask the user to review the destination.
+A blind retry can duplicate an operation. See [Drive writes](drive-write.md).
+
+Use a typed method returning the entire reply for the **first** write.
+The last argument specifies the timeout in milliseconds. Use `drive_write_raw`
+in Python and Rust, `DriveWriteRaw` in C#, and `driveWriteRaw` in Swift and
+TypeScript. C++, Kotlin and C always return the wire reply on ABI success.
+The Python, C# and TypeScript checked methods also expose a returned digest
+on the exception as `sha256`, `Sha256` and `sha256` respectively. Swift and
+Rust checked errors retain only the code.
+
+```python
+reply = engine.drive_write_raw("phone", "Docs", "notes.txt", source_path,
+                               previous="", resume=True, timeout_ms=60_000)
+if reply["code"] == "uncertain":
+    review_destination(reply["data"]["sha256"])  # application callback
+elif reply["code"] != "ok":
+    raise RuntimeError(reply["code"])
+```
 
 Up to eight plans share one scheduler and a locked profile subdirectory.
 A zero interval disables periodic runs. A two-way peer may still initiate

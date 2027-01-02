@@ -2,7 +2,7 @@
 #define NAPI_VERSION 8
 #include <node_api.h>
 #include <stdlib.h>
-#include "../tailshare_engine.h"
+#include "../reply_slot.h"
 
 static const napi_type_tag engine_tag = { UINT64_C(0x5368617265545341), UINT64_C(0xbf0cc321ea5ce441) };
 
@@ -50,12 +50,14 @@ static napi_value do_call(napi_env env, napi_callback_info info) {
     if (!id || !*id) return failure(env, TS_ENGINE_CLOSED);
     char *request = read_input(env, arg, &n);
     if (!request) return failure(env, TS_ENGINE_INVALID);
-    char *reply = malloc(TS_ENGINE_REPLY_CAPACITY);
+    char *reply = ts_reply_take();
     int rc = reply ? ts_engine_call(*id, request, n, reply, TS_ENGINE_REPLY_CAPACITY) : TS_ENGINE_BUSY;
     free(request);
-    if (!rc && napi_create_string_utf8(env, reply, NAPI_AUTO_LENGTH, &result) != napi_ok)
+    size_t used = rc ? 0 : ts_reply_length(reply);
+    if (used == TS_ENGINE_REPLY_CAPACITY) rc = TS_ENGINE_INVALID;
+    if (!rc && napi_create_string_utf8(env, reply, used, &result) != napi_ok)
         rc = TS_ENGINE_BUSY;
-    free(reply);
+    ts_reply_put(reply);
     if (rc) return failure(env, rc);
     return result;
 }
@@ -77,14 +79,14 @@ static void cleanup(napi_env env, struct pending *p) {
     if (p->owner) napi_delete_reference(env, p->owner);
     if (p->work) napi_delete_async_work(env, p->work);
     free(p->request);
-    free(p->reply);
+    ts_reply_put(p->reply);
     free(p);
 }
 
 static void execute(napi_env env, void *data) {
     (void)env;
     struct pending *p = data;
-    p->reply = malloc(TS_ENGINE_REPLY_CAPACITY);
+    p->reply = ts_reply_take();
     p->status = p->reply ? ts_engine_call(p->id, p->request, p->length, p->reply,
                                             TS_ENGINE_REPLY_CAPACITY) : TS_ENGINE_BUSY;
 }
@@ -92,8 +94,10 @@ static void execute(napi_env env, void *data) {
 static void complete(napi_env env, napi_status status, void *data) {
     struct pending *p = data;
     napi_value value;
+    size_t used = p->reply ? ts_reply_length(p->reply) : 0;
+    if (used == TS_ENGINE_REPLY_CAPACITY) p->status = TS_ENGINE_INVALID;
     if (status == napi_ok && p->status == TS_ENGINE_OK &&
-        napi_create_string_utf8(env, p->reply, NAPI_AUTO_LENGTH, &value) == napi_ok) {
+        napi_create_string_utf8(env, p->reply, used, &value) == napi_ok) {
         napi_resolve_deferred(env, p->promise, value);
     } else {
         napi_value message;

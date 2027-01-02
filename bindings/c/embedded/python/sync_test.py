@@ -6,7 +6,29 @@ import sys
 import tempfile
 import time
 
-from tailshare_engine import Engine
+from tailshare_engine import Engine, EngineError
+
+
+def missing_ack():
+    digest = "bc" * 32
+
+    class MissingAckEngine(Engine):
+        def __init__(self):
+            pass
+
+        def call_raw(self, op, **args):
+            assert op == "drive_write"
+            assert args["timeout_ms"] == 5000
+            return {"code": "uncertain", "data": {"sha256": digest}}
+
+    engine = MissingAckEngine()
+    args = ("other", "Docs", "notes", "/fake", "", True, 5000)
+    assert engine.drive_write_raw(*args)["data"]["sha256"] == digest
+    try:
+        engine.drive_write_with_timeout(*args)
+        raise AssertionError("uncertain reported as success")
+    except EngineError as exc:
+        assert exc.code == "uncertain" and exc.sha256 == digest
 
 
 def approval(engine, expected):
@@ -72,8 +94,8 @@ def run(lib, root):
             src.write_bytes(b"pending")
             rx.drive_grant("other", "Docs", str(docs), 1 << 20, 60, True)
             with ThreadPoolExecutor(max_workers=1) as pool:
-                pending = pool.submit(tx.call_raw, "drive_write", peer="other", share="Docs",
-                                      path=str(src), name="target", resume=True)
+                pending = pool.submit(tx.drive_write_raw, "other", "Docs", "target",
+                                      str(src), "", True, 20000)
                 approval(rx, "write")
                 tx.close()  # Must cancel the pending network operation.
                 assert pending.result(timeout=5)["code"] != "ok"
@@ -93,5 +115,6 @@ def run(lib, root):
 
 
 if __name__ == "__main__":
+    missing_ack()
     with tempfile.TemporaryDirectory() as work:
         run(sys.argv[1], Path(work))

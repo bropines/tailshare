@@ -307,18 +307,10 @@ func (x treeSession) sendBlob(b treeBlob, buf []byte) error {
 			return err
 		}
 	}
-	var dst io.Writer = tmp
-	if prefix.offset > 0 {
-		dst = io.MultiWriter(tmp, prefix)
-	}
-	if _, err = treeRead(x.ctx, root, rel, b.file, buf, dst); err != nil {
+	if _, err = treeRead(x.ctx, root, rel, b.file, buf, tmp, prefix); err != nil {
 		return err
 	}
-	if !prefix.matches() {
-		prefix.offset = 0
-		prefix.h.Reset()
-	}
-	paced, release, err := core.SyncUpload(x.ctx, x.engine, io.NewSectionReader(tmp, prefix.offset, b.file.Bytes-prefix.offset))
+	paced, release, err := core.SyncUpload(x.ctx, x.engine, io.NewSectionReader(tmp, 0, b.file.Bytes-prefix.offset))
 	if err != nil {
 		return err
 	}

@@ -11,6 +11,7 @@ int main(int argc, char **argv) {
     assert(e.send_text("missing", "\"\n\\🌏").find("untrusted") != std::string::npos);
     assert(e.drive_catalog("missing", 0).find("rejected") != std::string::npos);
     assert(e.sync_status().find("rejected") != std::string::npos);
+    assert(e.drive_catalog_with_timeout("missing", 0, 86400001).find("invalid") != std::string::npos);
     e.close();
     try {
         e.status();

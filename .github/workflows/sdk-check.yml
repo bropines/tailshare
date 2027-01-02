@@ -13,6 +13,7 @@ on:
       - 'SOURCE.txt'
       - '.github/workflows/sdk-check.yml'
       - '.github/scripts/check-sdk.sh'
+      - '.github/scripts/check-full.sh'
   pull_request:
     paths:
       - '**.go'
@@ -24,6 +25,7 @@ on:
       - 'SOURCE.txt'
       - '.github/workflows/sdk-check.yml'
       - '.github/scripts/check-sdk.sh'
+      - '.github/scripts/check-full.sh'
 permissions:
   contents: read
 jobs:
@@ -96,12 +98,5 @@ jobs:
       - run: python3 bindings/c/embedded/generate.py --check
       - run: sh bindings/c/embedded/check.sh
       - run: go -C bindings/c test -race -tags tailshare_quic ./embedded
-      - run: python3 transport/tsnet/full.py --test "$RUNNER_TEMP/libtailshare.so"
-      - name: Full library with private loopback control server
-        run: |
-          if unshare -Urn true 2>/dev/null; then
-            go -C transport/tsnet build -tags ts_omit_logtail -o "$RUNNER_TEMP/tailshare-tsnet" ./cmd/tailshare-tsnet
-            TAILSHARE_TSNET_TEST_CLI="$RUNNER_TEMP/tailshare-tsnet" TAILSHARE_TSNET_TEST_LIB="$RUNNER_TEMP/libtailshare.so" sh transport/tsnet/check-isolated.sh
-          else
-            echo "::warning::Isolated tsnet requires an unprivileged user and network namespace. Run the isolated check on a compatible Linux host before release."
-          fi
+      - name: Full SDK packaging, vulnerability checks and isolated nodes
+        run: sh .github/scripts/check-full.sh

@@ -27,3 +27,10 @@ The separate Linux tools have independent Go modules. See [FUSE notices](fuse/NO
 ## Local IPC
 
 Desktop builds use Microsoft go-winio v0.6.2 on Windows and select golang.org/x/sys v0.51.0 across the desktop module. Both are included in the notices archive. The standalone [local adapter](transport/local) uses Microsoft go-winio v0.6.2 and golang.org/x/sys v0.32.0. Their [notices](transport/local/NOTICE) also apply to builds of the [C IPC client](bindings/c) and [MCP stdio adapter](cmd/tailshare-mcp) that link this adapter. Neither dependency is required to import the root SDK.
+
+## Optional Full SDK and standalone tsnet CLI
+
+Use the [Full packaging instructions](transport/tsnet/README.md#full-release-archive).
+The Full archive has its own `notices/go/modules.txt` derived from both Go binaries,
+with module license texts under `notices/go/<module>@<version>/`. This includes
+`tailscale.com`. Keep that directory with the Full binaries when redistributing them.

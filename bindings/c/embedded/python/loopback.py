@@ -1,5 +1,6 @@
 """Isolated test with two fresh profiles, never real devices or user files."""
 from base64 import b64decode
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from os import urandom
@@ -8,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from tailshare_engine import Engine, EngineError
+from tailshare_engine import Engine, EngineError, _replies
 
 
 def wait(engine, *types):
@@ -24,6 +25,9 @@ def run(lib, root):
     a, b = root / "a", root / "b"
     with Engine(lib, a) as bootstrap:
         pin = bootstrap.status()["pin"]
+        slot = _replies[0]
+        assert bootstrap.status()["pin"] == pin
+        assert _replies[0] is slot and not any(slot.raw)
         assert bootstrap.capabilities()["data"]["features"] == 2
         bootstrap.resource_update("eco")
         try:
@@ -37,6 +41,11 @@ def run(lib, root):
         remote = rx.status()
         peer = dict(id="receiver", pin=remote["pin"], address=remote["address"])
         with Engine(lib, a, peers=[peer]) as tx:
+            # Calls in different profiles may overlap; never share live storage.
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                pins = list(pool.map(lambda engine: engine.status()["pin"], [tx, rx] * 100))
+            assert pins == [pin, remote["pin"]] * 100
+            assert len(_replies) == 1 and not any(_replies[0].raw)
             # A profile reopened in TCP mode still owns previous tsnet secrets.
             state = a / "tsnet" / "tailscaled.state"
             state.parent.mkdir(mode=0o700, exist_ok=True)

@@ -30,14 +30,16 @@ and polling retain their existing return types. Python, Rust and C# provide
 link and discard flags. Generated methods take typed arguments, including
 `Item` and `Part` for batches. Optional fields are explicit in method signatures.
 Pass zero for an initial page, an empty string for a new file's previous
-digest, or `false` for a disabled option. Use the universal call to omit fields,
-set a per-operation timeout or supply future optional fields.
+digest, or `false` for a disabled option. Drive data methods also offer
+`_with_timeout` or `WithTimeout` variants with a final timeout in milliseconds.
+Use the universal call to omit fields or supply future optional fields.
 
 Kotlin and C++ return UTF-8 JSON strings. Parse them with your application's
 JSON library and inspect `code`. The other clients provide a checked `call`
 (`Call` in C#) that raises an error or returns a Rust `Err` on non-ok codes.
-Use the raw call in the table when additional data matters on failure, e.g.
-to keep the SHA-256 after an uncertain Drive write. Validate fields in
+Use the raw call in the table when additional data matters on failure.
+[Typed raw Drive writes](embedded-drive.md) preserve the destination digest
+when a final acknowledgement is missing. Validate fields in
 responses before displaying or acting on them. Native ABI failures are
 reported separately even in raw calls. Calls are blocking. Keep a worker
 available for decisions, and run exactly one event poller per engine.

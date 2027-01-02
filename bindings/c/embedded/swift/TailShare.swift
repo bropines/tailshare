@@ -30,6 +30,27 @@ public struct Part {
     fileprivate var json: [String: String] { ["kind": kind, "value": value] }
 }
 
+// Only take/put touch shared storage. Never hold a lock across the ABI.
+private final class ReplySlot: @unchecked Sendable {
+    static let shared = ReplySlot()
+    private let lock = NSLock()
+    private var idle: [CChar]?
+
+    func take() -> [CChar] {
+        lock.lock()
+        let cached = idle
+        idle = nil
+        lock.unlock()
+        return cached ?? [CChar](repeating: 0, count: Int(TS_ENGINE_REPLY_CAPACITY))
+    }
+
+    func put(_ buffer: [CChar]) {
+        lock.lock()
+        idle = buffer
+        lock.unlock()
+    }
+}
+
 /// Pass only host-provisioned configuration. Run blocking calls off the UI thread.
 public final class TailShare {
     private let handle: UInt64
@@ -53,7 +74,14 @@ public final class TailShare {
     public func callRaw(_ request: [String: Any]) throws -> [String: Any] {
         guard JSONSerialization.isValidJSONObject(request) else { throw TailShareError.abi(1) }
         let bytes = try JSONSerialization.data(withJSONObject: request)
-        var out = [CChar](repeating: 0, count: Int(TS_ENGINE_REPLY_CAPACITY))
+        var out = ReplySlot.shared.take()
+        var used = out.count
+        defer {
+            out.withUnsafeMutableBytes { raw in
+                if used > 0 { _ = memset(raw.baseAddress!, 0, used) }
+            }
+            ReplySlot.shared.put(out)
+        }
         let status = bytes.withUnsafeBytes { p in
             out.withUnsafeMutableBufferPointer { reply in
                 ts_engine_call(handle, p.bindMemory(to: CChar.self).baseAddress, p.count, reply.baseAddress, reply.count)
@@ -61,6 +89,7 @@ public final class TailShare {
         }
         guard status == 0 else { throw TailShareError.abi(status) }
         guard let n = out.firstIndex(of: 0) else { throw TailShareError.invalidReply }
+        used = n
         let data = out.withUnsafeBytes { Data($0.prefix(n)) }
         guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               result["code"] is String else { throw TailShareError.invalidReply }
@@ -237,41 +266,80 @@ public final class TailShare {
     public func driveCatalog(peer: String, offset: Int64) throws -> [String: Any] {
         try call(["op": "drive_catalog", "peer": peer, "offset": offset])
     }
+    public func driveCatalogWithTimeout(peer: String, offset: Int64, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_catalog", "peer": peer, "offset": offset, "timeout_ms": timeoutMs])
+    }
     public func driveCasStats(peer: String) throws -> [String: Any] {
         try call(["op": "drive_cas_stats", "peer": peer])
+    }
+    public func driveCasStatsWithTimeout(peer: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_cas_stats", "peer": peer, "timeout_ms": timeoutMs])
     }
     public func driveCasVerify(peer: String) throws -> [String: Any] {
         try call(["op": "drive_cas_verify", "peer": peer])
     }
+    public func driveCasVerifyWithTimeout(peer: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_cas_verify", "peer": peer, "timeout_ms": timeoutMs])
+    }
     public func driveCasClear(peer: String) throws -> [String: Any] {
         try call(["op": "drive_cas_clear", "peer": peer])
+    }
+    public func driveCasClearWithTimeout(peer: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_cas_clear", "peer": peer, "timeout_ms": timeoutMs])
     }
     public func driveCasPrime(peer: String, path: String) throws -> [String: Any] {
         try call(["op": "drive_cas_prime", "peer": peer, "path": path])
     }
+    public func driveCasPrimeWithTimeout(peer: String, path: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_cas_prime", "peer": peer, "path": path, "timeout_ms": timeoutMs])
+    }
     public func driveCasExport(peer: String, id: String, path: String) throws -> [String: Any] {
         try call(["op": "drive_cas_export", "peer": peer, "id": id, "path": path])
+    }
+    public func driveCasExportWithTimeout(peer: String, id: String, path: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_cas_export", "peer": peer, "id": id, "path": path, "timeout_ms": timeoutMs])
     }
     public func driveCasFetch(peer: String, id: String) throws -> [String: Any] {
         try call(["op": "drive_cas_fetch", "peer": peer, "id": id])
     }
+    public func driveCasFetchWithTimeout(peer: String, id: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_cas_fetch", "peer": peer, "id": id, "timeout_ms": timeoutMs])
+    }
     public func driveCasRead(peer: String, id: String, offset: Int64, length: Int64) throws -> [String: Any] {
         try call(["op": "drive_cas_read", "peer": peer, "id": id, "offset": offset, "length": length])
+    }
+    public func driveCasReadWithTimeout(peer: String, id: String, offset: Int64, length: Int64, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_cas_read", "peer": peer, "id": id, "offset": offset, "length": length, "timeout_ms": timeoutMs])
     }
     public func driveRead(peer: String, id: String, offset: Int64, length: Int64, offline: Bool) throws -> [String: Any] {
         try call(["op": "drive_read", "peer": peer, "id": id, "offset": offset, "length": length, "offline": offline])
     }
+    public func driveReadWithTimeout(peer: String, id: String, offset: Int64, length: Int64, offline: Bool, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_read", "peer": peer, "id": id, "offset": offset, "length": length, "offline": offline, "timeout_ms": timeoutMs])
+    }
     public func driveFetch(peer: String, id: String) throws -> [String: Any] {
         try call(["op": "drive_fetch", "peer": peer, "id": id])
+    }
+    public func driveFetchWithTimeout(peer: String, id: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_fetch", "peer": peer, "id": id, "timeout_ms": timeoutMs])
     }
     public func driveRepair(peer: String, id: String, path: String) throws -> [String: Any] {
         try call(["op": "drive_repair", "peer": peer, "id": id, "path": path])
     }
+    public func driveRepairWithTimeout(peer: String, id: String, path: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_repair", "peer": peer, "id": id, "path": path, "timeout_ms": timeoutMs])
+    }
     public func driveSetLimit(quota: Int64) throws -> [String: Any] {
         try call(["op": "drive_set_limit", "quota": quota])
     }
+    public func driveSetLimitWithTimeout(quota: Int64, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_set_limit", "quota": quota, "timeout_ms": timeoutMs])
+    }
     public func drivePurgeRevoked(peer: String) throws -> [String: Any] {
         try call(["op": "drive_purge_revoked", "peer": peer])
+    }
+    public func drivePurgeRevokedWithTimeout(peer: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_purge_revoked", "peer": peer, "timeout_ms": timeoutMs])
     }
     public func drivePublish(peer: String, path: String, ttlSeconds: Int64, times: Bool) throws -> [String: Any] {
         try call(["op": "drive_publish", "peer": peer, "path": path, "ttl_seconds": ttlSeconds, "times": times])
@@ -288,20 +356,41 @@ public final class TailShare {
     public func driveWrite(peer: String, share: String, name: String, path: String, previous: String, resume: Bool) throws -> [String: Any] {
         try call(["op": "drive_write", "peer": peer, "share": share, "name": name, "path": path, "previous": previous, "resume": resume])
     }
+    public func driveWriteWithTimeout(peer: String, share: String, name: String, path: String, previous: String, resume: Bool, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_write", "peer": peer, "share": share, "name": name, "path": path, "previous": previous, "resume": resume, "timeout_ms": timeoutMs])
+    }
+    public func driveWriteRaw(peer: String, share: String, name: String, path: String, previous: String, resume: Bool, timeoutMs: Int64) throws -> [String: Any] {
+        try callRaw(["op": "drive_write", "peer": peer, "share": share, "name": name, "path": path, "previous": previous, "resume": resume, "timeout_ms": timeoutMs])
+    }
     public func driveDiscard(peer: String, share: String, name: String, path: String, previous: String) throws -> [String: Any] {
         try call(["op": "drive_discard", "peer": peer, "share": share, "name": name, "path": path, "previous": previous])
+    }
+    public func driveDiscardWithTimeout(peer: String, share: String, name: String, path: String, previous: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_discard", "peer": peer, "share": share, "name": name, "path": path, "previous": previous, "timeout_ms": timeoutMs])
     }
     public func drivePin(peer: String, id: String, name: String) throws -> [String: Any] {
         try call(["op": "drive_pin", "peer": peer, "id": id, "name": name])
     }
+    public func drivePinWithTimeout(peer: String, id: String, name: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_pin", "peer": peer, "id": id, "name": name, "timeout_ms": timeoutMs])
+    }
     public func drivePins(peer: String, offset: Int64) throws -> [String: Any] {
         try call(["op": "drive_pins", "peer": peer, "offset": offset])
+    }
+    public func drivePinsWithTimeout(peer: String, offset: Int64, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_pins", "peer": peer, "offset": offset, "timeout_ms": timeoutMs])
     }
     public func driveClear(peer: String) throws -> [String: Any] {
         try call(["op": "drive_clear", "peer": peer])
     }
+    public func driveClearWithTimeout(peer: String, timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_clear", "peer": peer, "timeout_ms": timeoutMs])
+    }
     public func driveUsage() throws -> [String: Any] {
         try call(["op": "drive_usage"])
+    }
+    public func driveUsageWithTimeout(timeoutMs: Int64) throws -> [String: Any] {
+        try call(["op": "drive_usage", "timeout_ms": timeoutMs])
     }
     public func drivePrompt(id: String, offset: Int64) throws -> [String: Any] {
         try call(["op": "drive_prompt", "id": id, "offset": offset])

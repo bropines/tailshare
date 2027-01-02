@@ -99,9 +99,9 @@ func (x treeSession) partialStore() (*core.SyncPartials, error) {
 // The receiver requests a prefix only after both approvals. Hash it during
 // the existing snapshot pass, then use the same hash state for the suffix.
 type syncPrefix struct {
-	offset, remaining int64
-	sum               [32]byte
-	h                 hash.Hash
+	offset int64
+	sum    [32]byte
+	h      hash.Hash
 }
 
 func (p *syncPrefix) read(r io.Reader, size int64) error {
@@ -111,20 +111,22 @@ func (p *syncPrefix) read(r io.Reader, size int64) error {
 	if p.offset < 0 || p.offset > size || p.offset != size && p.offset%(4<<20) != 0 {
 		return ts.ErrProtocol
 	}
-	p.remaining = p.offset
 	_, err := io.ReadFull(r, p.sum[:])
 	return err
 }
-func (p *syncPrefix) Write(b []byte) (int, error) {
-	n := min(int64(len(b)), p.remaining)
-	if n > 0 {
-		p.h.Write(b[:n])
-		p.remaining -= n
+
+// Keep an independent digest for the wire pass. The original hash continues
+// through the snapshot suffix so the entire source is verified before sending.
+// SHA-256 cloning can be unavailable with some FIPS implementations.
+func (p *syncPrefix) keep(h hash.Hash) bool {
+	if cloner, ok := h.(hash.Cloner); ok && bytes.Equal(h.Sum(nil), p.sum[:]) {
+		if saved, err := cloner.Clone(); err == nil {
+			p.h = saved
+			return true
+		}
 	}
-	return len(b), nil
-}
-func (p *syncPrefix) matches() bool {
-	return p.offset == 0 || p.remaining == 0 && bytes.Equal(p.h.Sum(nil), p.sum[:])
+	p.offset = 0
+	return false
 }
 
 func (x treeSession) receivePartial(parts *core.SyncPartials, b treeBlob, buf []byte) (string, error) {

@@ -76,3 +76,22 @@ sh transport/tsnet/check-isolated.sh
 ```
 
 Without the library variable only the Go nodes are exercised. With both variables the fixture additionally verifies auth-file enrollment, reopening without keys, actual C/Python mTLS delivery, interactive enrollment against a test HTTPS controller, and a byte-for-byte CLI transfer. The host test harness uses the race detector. The separately built C shared library and CLI are ordinary production builds.
+
+## Full release archive
+
+Build the library and CLI in the same checkout with the same Go toolchain and target.
+Keep the generated C header next to the library. From the repository root on Linux run
+
+```sh
+mkdir -p dist/full
+go -C transport/tsnet build -trimpath -tags ts_omit_logtail -ldflags '-s -w' -o "$PWD/dist/full/tailshare-tsnet" ./cmd/tailshare-tsnet
+python3 transport/tsnet/full.py --test dist/full/libtailshare_engine.so
+python3 installer/package_full.py dist/full/libtailshare_engine.so dist/full/tailshare-tsnet dist/full/TailShare-Full.zip
+```
+
+The archive includes both binaries, C headers, SDK terms and documentation, Go runtime terms,
+and a separate inventory with notices for the module versions linked into the two binaries.
+Use trusted local build outputs and a clean, verified Go module cache. Review notices for
+native toolchains and any linked system libraries separately. The packager rejects the
+optional QUIC variant. Keep the Lite desktop notices unchanged.
+Run `sh .github/scripts/check-full.sh` for vulnerability checks and a temporary packaging test.

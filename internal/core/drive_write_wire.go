@@ -113,6 +113,21 @@ func (e *Engine) receiveDriveWrite(c net.Conn, peer, pin string, req *http.Reque
 		respond(413)
 		return
 	}
+	// Only check after consent: a conflict reveals destination state. Bound
+	// hashing so old senders waiting for 100 Continue won't time out on
+	// huge replacements. The commit always checks the version again.
+	check, done := context.WithTimeout(g.ctx, writeIdle/8)
+	_, conflict := e.writeVersion(check, root, o)
+	timedOut := check.Err() == context.DeadlineExceeded
+	done()
+	if !e.writeAllowed(g.ctx, o, false) {
+		respond(403)
+		return
+	}
+	if conflict != nil && !timedOut {
+		respond(412)
+		return
+	}
 	var sum string
 	if resume {
 		sum, err = e.receiveDriveResume(c, g, root, o, version)

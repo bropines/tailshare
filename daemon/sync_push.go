@@ -15,7 +15,7 @@ import (
 
 // Read through a rooted handle, reject changes during the scan and stop
 // even a growing file at its reserved length. Reuse a single bounded buffer.
-func scanFile(ctx context.Context, root *os.Root, rel string, expected os.FileInfo, buf []byte, to io.Writer) (string, error) {
+func scanFile(ctx context.Context, root *os.Root, rel string, expected os.FileInfo, buf []byte, to io.Writer, prefix *syncPrefix) (string, error) {
 	before, err := root.Lstat(rel)
 	if err != nil || !before.Mode().IsRegular() || !os.SameFile(before, expected) {
 		return "", ts.ErrFile
@@ -33,28 +33,53 @@ func scanFile(ctx context.Context, root *os.Root, rel string, expected os.FileIn
 		return "", ts.ErrFile
 	}
 	h := sha256.New()
+	left := expected.Size()
+	if prefix != nil && prefix.offset > 0 {
+		if prefix.offset > left {
+			return "", ts.ErrFile
+		}
+		if err := scanBytes(ctx, f, h, prefix.offset, buf); err != nil {
+			return "", err
+		}
+		if prefix.keep(h) {
+			left -= prefix.offset
+		} else {
+			// A stale prefix must never cause us to omit source bytes.
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return "", err
+			}
+			h.Reset()
+		}
+	}
 	var w io.Writer = h
 	if to != nil {
 		w = io.MultiWriter(h, to)
 	}
-	for left := expected.Size(); left > 0; {
-		if err = ctx.Err(); err != nil {
-			return "", err
-		}
-		block := buf[:min(int64(len(buf)), left)]
-		if _, err = io.ReadFull(f, block); err != nil {
-			return "", err
-		}
-		if _, err = w.Write(block); err != nil {
-			return "", err
-		}
-		left -= int64(len(block))
+	if err := scanBytes(ctx, f, w, left, buf); err != nil {
+		return "", err
 	}
 	after, err := root.Lstat(rel)
 	if err != nil || !os.SameFile(after, expected) || !matches() {
 		return "", ts.ErrFile
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func scanBytes(ctx context.Context, f io.Reader, w io.Writer, left int64, buf []byte) error {
+	for left > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		block := buf[:min(int64(len(buf)), left)]
+		if _, err := io.ReadFull(f, block); err != nil {
+			return err
+		}
+		if _, err := w.Write(block); err != nil {
+			return err
+		}
+		left -= int64(len(block))
+	}
+	return nil
 }
 
 // pushSync emits one consent-gated batch containing only changed regular
@@ -121,7 +146,7 @@ func (s *Service) pushSync(ctx context.Context, t *syncTask, previous map[string
 				}
 				remaining -= info.Size()
 				key := syncDigest(name)
-				sum, err := scanFile(ctx, root, rel, info, buf, nil)
+				sum, err := scanFile(ctx, root, rel, info, buf, nil, nil)
 				if err != nil {
 					return err
 				}
@@ -135,7 +160,7 @@ func (s *Service) pushSync(ctx context.Context, t *syncTask, previous map[string
 				}
 				staged = append(staged, info)
 				items = append(items, ts.Item{Name: name, Path: tmp.Name()})
-				digest, err := scanFile(ctx, root, rel, info, buf, tmp)
+				digest, err := scanFile(ctx, root, rel, info, buf, tmp, nil)
 				closeErr := tmp.Close()
 				if err != nil {
 					return err

@@ -170,7 +170,7 @@ func (s *Service) scanTree(ctx context.Context, t *syncTask) (syncTree, error) {
 					return err
 				}
 				left -= st.Size()
-				sum, err := scanFile(ctx, root, rel, st, buf, nil)
+				sum, err := scanFile(ctx, root, rel, st, buf, nil, nil)
 				if err != nil {
 					return err
 				}
@@ -222,7 +222,7 @@ func syncTreeDir(root *os.Root, dir string) error {
 	return d.Sync()
 }
 
-func treeRead(ctx context.Context, root *os.Root, name string, want syncFile, buf []byte, out io.Writer) (os.FileInfo, error) {
+func treeRead(ctx context.Context, root *os.Root, name string, want syncFile, buf []byte, out io.Writer, prefix *syncPrefix) (os.FileInfo, error) {
 	if err := treeParents(root, name, false); err != nil {
 		return nil, err
 	}
@@ -230,7 +230,7 @@ func treeRead(ctx context.Context, root *os.Root, name string, want syncFile, bu
 	if err != nil || !st.Mode().IsRegular() || st.Size() != want.Bytes {
 		return nil, ts.ErrFile
 	}
-	hash, err := scanFile(ctx, root, name, st, buf, out)
+	hash, err := scanFile(ctx, root, name, st, buf, out, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +247,7 @@ func treeCopy(ctx context.Context, src, dst *os.Root, from, to string, want sync
 	if err != nil {
 		return err
 	}
-	_, err = treeRead(ctx, src, from, want, buf, f)
+	_, err = treeRead(ctx, src, from, want, buf, f, nil)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -285,7 +285,7 @@ func (s *Service) backupTree(ctx context.Context, t *syncTask, root *os.Root, ch
 		if _, ok := missing[name]; ok {
 			continue
 		}
-		if _, err := treeRead(ctx, versions, backupName(name, old[name]), old[name], buf, nil); err != nil {
+		if _, err := treeRead(ctx, versions, backupName(name, old[name]), old[name], buf, nil, nil); err != nil {
 			return err
 		}
 	}
@@ -421,7 +421,7 @@ func (s *Service) applyTree(ctx context.Context, t *syncTask, old, next syncTree
 		if err = s.stageTreeFile(ctx, t, root, stage, file, local, blobs, buf); err != nil {
 			return err
 		}
-		verified[name], err = treeRead(ctx, root, stage, file, buf, nil)
+		verified[name], err = treeRead(ctx, root, stage, file, buf, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -457,7 +457,7 @@ func (s *Service) applyTree(ctx context.Context, t *syncTask, old, next syncTree
 		}
 		var original os.FileInfo
 		if exists {
-			original, err = treeRead(ctx, root, path, before, buf, nil)
+			original, err = treeRead(ctx, root, path, before, buf, nil, nil)
 			if err != nil {
 				return err
 			}

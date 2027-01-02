@@ -140,8 +140,8 @@ func TestDriveResumeWire(t *testing.T) {
 					t.Fatal(err, parts, statErr)
 				}
 			case "conflict":
-				if !errors.Is(err, ErrDriveConflict) || string(got) != "edited" {
-					t.Fatal(err, statErr)
+				if !errors.Is(err, ErrDriveConflict) || string(got) != "edited" || wire.Load() >= 128<<10 || len(parts) != 1 || parts[0].Done != chunkSize {
+					t.Fatal(err, statErr, wire.Load(), parts)
 				}
 			default:
 				if err != nil || !bytes.Equal(got, data) || sum != digest(data) || len(parts) != 0 {

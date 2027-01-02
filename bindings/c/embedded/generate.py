@@ -134,12 +134,33 @@ def camel(name):
     return head + "".join(word.title() for word in rest)
 
 
-def method(lang, op, args):
+# These commands use the Drive data context. Publications and grants use a
+# separate TTL. Consent and stop operations bypass the data gate entirely.
+UNTIMED = {"drive_grant", "drive_publish", "drive_revoke", "drive_stop",
+           "drive_prompt", "drive_decide"}
+
+
+def variants(lang, op, args):
+    yield method(lang, op, args)
+    if op.startswith("drive_") and op not in UNTIMED:
+        timed = args + ["timeout_ms"]
+        yield method(lang, op, timed, "_with_timeout")
+        # C++ and Kotlin already return the full wire reply for every code.
+        if op == "drive_write" and lang not in ("cpp", "kotlin"):
+            yield method(lang, op, timed, "_raw")
+
+
+def method(lang, op, args, suffix_name=""):
     kind = {"send_text": "text", "send_link": "link", "send_file": "file"}.get(op)
     fields = {"op": '"send"' if kind else f'"{op}"'}
     if kind:
         fields["kind"] = f'"{kind}"'
-    name = op if lang in ("cpp", "python", "rust") else camel(op)
+    name = op + suffix_name
+    if lang not in ("cpp", "python", "rust"):
+        name = camel(name)
+    call = "call"
+    if suffix_name == "_raw":
+        call = "call_raw" if lang in ("python", "rust") else "callRaw"
     declarations = []
     for arg in args:
         typ = TYPES[lang][type_index(arg)]
@@ -157,22 +178,22 @@ def method(lang, op, args):
     suffix = f", {params}" if params else ""
     if lang == "python":
         kwargs = "".join(f", {key}={value}" for key, value in fields.items() if key != "op")
-        return f'    def {name}(self{suffix}) -> dict:\n        return self.call({fields["op"]}{kwargs})\n'
+        return f'    def {name}(self{suffix}) -> dict:\n        return self.{call}({fields["op"]}{kwargs})\n'
     if lang == "rust":
         data = ", ".join(f'"{key}": {value}' for key, value in fields.items())
         return (f"    pub fn {name}(&self{suffix}) -> Result<Value> {{\n"
-                f"        self.call(&json!({{{data}}}))\n    }}")
+                f"        self.{call}(&json!({{{data}}}))\n    }}")
     if lang == "dotnet":
         name = name[0].upper() + name[1:]
         data = ", ".join(k if v == k else f"{k} = {v}" for k, v in fields.items())
-        return f"    public JsonElement {name}({params}) =>\n        Call(new {{ {data} }});"
+        return f"    public JsonElement {name}({params}) =>\n        {call[0].upper() + call[1:]}(new {{ {data} }});"
     if lang == "typescript":
         data = ", ".join(k if v == k else f"{k}: {v}" for k, v in fields.items())
-        return f"    {name}({params}): Reply {{\n        return this.call({{ {data} }});\n    }}"
+        return f"    {name}({params}): Reply {{\n        return this.{call}({{ {data} }});\n    }}"
     if lang == "swift":
         data = ", ".join(f'"{key}": {value}' for key, value in fields.items())
         return (f"    public func {name}({params}) throws -> [String: Any] {{\n"
-                f"        try call([{data}])\n    }}")
+                f"        try {call}([{data}])\n    }}")
     if lang == "kotlin":
         data = ", ".join(f'"{key}" to {value}' for key, value in fields.items())
         return f"    fun {name}({params}): String =\n        request({data})"
@@ -221,7 +242,8 @@ def main():
         operations = OPERATIONS
         if lang not in ("python", "rust", "dotnet"):
             operations = LEGACY + OPERATIONS
-        methods = [method(lang, *split_op(line)) for line in operations.splitlines() if line]
+        methods = [m for line in operations.splitlines() if line
+                   for m in variants(lang, *split_op(line))]
         new = front + start + "\n".join(methods) + "\n" + stop + back
         if src != new:
             if args.check:

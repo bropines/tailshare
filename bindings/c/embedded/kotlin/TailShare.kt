@@ -150,30 +150,56 @@ class TailShare(config: String) : Closeable {
         request("op" to "extension_call", "name" to name, "text" to text, "allow" to allow)
     fun driveCatalog(peer: String, offset: Long): String =
         request("op" to "drive_catalog", "peer" to peer, "offset" to offset)
+    fun driveCatalogWithTimeout(peer: String, offset: Long, timeoutMs: Long): String =
+        request("op" to "drive_catalog", "peer" to peer, "offset" to offset, "timeout_ms" to timeoutMs)
     fun driveCasStats(peer: String): String =
         request("op" to "drive_cas_stats", "peer" to peer)
+    fun driveCasStatsWithTimeout(peer: String, timeoutMs: Long): String =
+        request("op" to "drive_cas_stats", "peer" to peer, "timeout_ms" to timeoutMs)
     fun driveCasVerify(peer: String): String =
         request("op" to "drive_cas_verify", "peer" to peer)
+    fun driveCasVerifyWithTimeout(peer: String, timeoutMs: Long): String =
+        request("op" to "drive_cas_verify", "peer" to peer, "timeout_ms" to timeoutMs)
     fun driveCasClear(peer: String): String =
         request("op" to "drive_cas_clear", "peer" to peer)
+    fun driveCasClearWithTimeout(peer: String, timeoutMs: Long): String =
+        request("op" to "drive_cas_clear", "peer" to peer, "timeout_ms" to timeoutMs)
     fun driveCasPrime(peer: String, path: String): String =
         request("op" to "drive_cas_prime", "peer" to peer, "path" to path)
+    fun driveCasPrimeWithTimeout(peer: String, path: String, timeoutMs: Long): String =
+        request("op" to "drive_cas_prime", "peer" to peer, "path" to path, "timeout_ms" to timeoutMs)
     fun driveCasExport(peer: String, id: String, path: String): String =
         request("op" to "drive_cas_export", "peer" to peer, "id" to id, "path" to path)
+    fun driveCasExportWithTimeout(peer: String, id: String, path: String, timeoutMs: Long): String =
+        request("op" to "drive_cas_export", "peer" to peer, "id" to id, "path" to path, "timeout_ms" to timeoutMs)
     fun driveCasFetch(peer: String, id: String): String =
         request("op" to "drive_cas_fetch", "peer" to peer, "id" to id)
+    fun driveCasFetchWithTimeout(peer: String, id: String, timeoutMs: Long): String =
+        request("op" to "drive_cas_fetch", "peer" to peer, "id" to id, "timeout_ms" to timeoutMs)
     fun driveCasRead(peer: String, id: String, offset: Long, length: Long): String =
         request("op" to "drive_cas_read", "peer" to peer, "id" to id, "offset" to offset, "length" to length)
+    fun driveCasReadWithTimeout(peer: String, id: String, offset: Long, length: Long, timeoutMs: Long): String =
+        request("op" to "drive_cas_read", "peer" to peer, "id" to id, "offset" to offset, "length" to length, "timeout_ms" to timeoutMs)
     fun driveRead(peer: String, id: String, offset: Long, length: Long, offline: Boolean): String =
         request("op" to "drive_read", "peer" to peer, "id" to id, "offset" to offset, "length" to length, "offline" to offline)
+    fun driveReadWithTimeout(peer: String, id: String, offset: Long, length: Long, offline: Boolean, timeoutMs: Long): String =
+        request("op" to "drive_read", "peer" to peer, "id" to id, "offset" to offset, "length" to length, "offline" to offline, "timeout_ms" to timeoutMs)
     fun driveFetch(peer: String, id: String): String =
         request("op" to "drive_fetch", "peer" to peer, "id" to id)
+    fun driveFetchWithTimeout(peer: String, id: String, timeoutMs: Long): String =
+        request("op" to "drive_fetch", "peer" to peer, "id" to id, "timeout_ms" to timeoutMs)
     fun driveRepair(peer: String, id: String, path: String): String =
         request("op" to "drive_repair", "peer" to peer, "id" to id, "path" to path)
+    fun driveRepairWithTimeout(peer: String, id: String, path: String, timeoutMs: Long): String =
+        request("op" to "drive_repair", "peer" to peer, "id" to id, "path" to path, "timeout_ms" to timeoutMs)
     fun driveSetLimit(quota: Long): String =
         request("op" to "drive_set_limit", "quota" to quota)
+    fun driveSetLimitWithTimeout(quota: Long, timeoutMs: Long): String =
+        request("op" to "drive_set_limit", "quota" to quota, "timeout_ms" to timeoutMs)
     fun drivePurgeRevoked(peer: String): String =
         request("op" to "drive_purge_revoked", "peer" to peer)
+    fun drivePurgeRevokedWithTimeout(peer: String, timeoutMs: Long): String =
+        request("op" to "drive_purge_revoked", "peer" to peer, "timeout_ms" to timeoutMs)
     fun drivePublish(peer: String, path: String, ttlSeconds: Long, times: Boolean): String =
         request("op" to "drive_publish", "peer" to peer, "path" to path, "ttl_seconds" to ttlSeconds, "times" to times)
     fun driveStop(): String =
@@ -184,16 +210,28 @@ class TailShare(config: String) : Closeable {
         request("op" to "drive_revoke")
     fun driveWrite(peer: String, share: String, name: String, path: String, previous: String, resume: Boolean): String =
         request("op" to "drive_write", "peer" to peer, "share" to share, "name" to name, "path" to path, "previous" to previous, "resume" to resume)
+    fun driveWriteWithTimeout(peer: String, share: String, name: String, path: String, previous: String, resume: Boolean, timeoutMs: Long): String =
+        request("op" to "drive_write", "peer" to peer, "share" to share, "name" to name, "path" to path, "previous" to previous, "resume" to resume, "timeout_ms" to timeoutMs)
     fun driveDiscard(peer: String, share: String, name: String, path: String, previous: String): String =
         request("op" to "drive_discard", "peer" to peer, "share" to share, "name" to name, "path" to path, "previous" to previous)
+    fun driveDiscardWithTimeout(peer: String, share: String, name: String, path: String, previous: String, timeoutMs: Long): String =
+        request("op" to "drive_discard", "peer" to peer, "share" to share, "name" to name, "path" to path, "previous" to previous, "timeout_ms" to timeoutMs)
     fun drivePin(peer: String, id: String, name: String): String =
         request("op" to "drive_pin", "peer" to peer, "id" to id, "name" to name)
+    fun drivePinWithTimeout(peer: String, id: String, name: String, timeoutMs: Long): String =
+        request("op" to "drive_pin", "peer" to peer, "id" to id, "name" to name, "timeout_ms" to timeoutMs)
     fun drivePins(peer: String, offset: Long): String =
         request("op" to "drive_pins", "peer" to peer, "offset" to offset)
+    fun drivePinsWithTimeout(peer: String, offset: Long, timeoutMs: Long): String =
+        request("op" to "drive_pins", "peer" to peer, "offset" to offset, "timeout_ms" to timeoutMs)
     fun driveClear(peer: String): String =
         request("op" to "drive_clear", "peer" to peer)
+    fun driveClearWithTimeout(peer: String, timeoutMs: Long): String =
+        request("op" to "drive_clear", "peer" to peer, "timeout_ms" to timeoutMs)
     fun driveUsage(): String =
         request("op" to "drive_usage")
+    fun driveUsageWithTimeout(timeoutMs: Long): String =
+        request("op" to "drive_usage", "timeout_ms" to timeoutMs)
     fun drivePrompt(id: String, offset: Long): String =
         request("op" to "drive_prompt", "id" to id, "offset" to offset)
     fun driveDecide(id: String, allow: Boolean): String =

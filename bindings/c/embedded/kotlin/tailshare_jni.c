@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../tailshare_engine.h"
+#include "../reply_slot.h"
 
 static void fail(JNIEnv *env, int code) {
     char msg[64];
@@ -41,17 +41,18 @@ JNIEXPORT jbyteArray JNICALL Java_org_tailshare_sdk_TailShare_callEngine(JNIEnv 
     size_t n;
     char *buf = request(env,input,&n);
     if (!buf) return NULL;
-    char *out = calloc(TS_ENGINE_REPLY_CAPACITY,1);
+    char *out = ts_reply_take();
     int rc = out ? ts_engine_call((uint64_t)id,buf,n,out,TS_ENGINE_REPLY_CAPACITY) : TS_ENGINE_BUSY;
     free(buf);
     jbyteArray result = NULL;
+    jsize size = rc ? 0 : (jsize)ts_reply_length(out);
     if (rc) fail(env,rc);
+    else if (size == (jsize)TS_ENGINE_REPLY_CAPACITY) fail(env, TS_ENGINE_INVALID);
     else {
-        jsize size = (jsize)strlen(out);
         result = (*env)->NewByteArray(env,size);
         if (result) (*env)->SetByteArrayRegion(env,result,0,size,(jbyte*)out);
     }
-    free(out);
+    ts_reply_put(out);
     return result;
 }
 

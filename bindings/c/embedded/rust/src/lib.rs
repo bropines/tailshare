@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::ffi::{c_char, c_int};
 use std::fmt;
 use std::path::Path;
+use std::sync::Mutex;
 
 #[link(name = "tailshare_engine")]
 extern "C" {
@@ -68,6 +69,10 @@ impl Part {
     }
 }
 
+// Only a single scrubbed allocation is retained across all engines. Do not
+// serialize ABI calls: a poll can be waiting on another call's result.
+static REPLY: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
 /// One native engine. Calls may overlap through shared references. Drop
 /// releases the handle. Use only one polling consumer.
 pub struct Engine(u64);
@@ -85,9 +90,10 @@ impl Engine {
     /// Retains data even on non-ok operation codes. Always inspect the code.
     pub fn call_raw(&self, request: &Value) -> Result<Value> {
         let data = serde_json::to_vec(request).map_err(|_| invalid())?;
-        let mut out = vec![0u8; 1048577];
+        let cached = REPLY.lock().unwrap().take();
+        let mut out = cached.unwrap_or_else(|| vec![0u8; 1048577]);
         // SAFETY: out is separate, mutable, and sized for the maximum ABI reply.
-        check(unsafe {
+        let status = unsafe {
             ts_engine_call(
                 self.0,
                 data.as_ptr().cast(),
@@ -95,9 +101,17 @@ impl Engine {
                 out.as_mut_ptr().cast(),
                 out.len(),
             )
-        })?;
-        let end = out.iter().position(|&b| b == 0).ok_or_else(invalid)?;
-        serde_json::from_slice(&out[..end]).map_err(|_| invalid())
+        };
+        let end = out.iter().position(|&b| b == 0).unwrap_or(out.len());
+        let reply = check(status).and_then(|_| {
+            if end == out.len() {
+                return Err(invalid());
+            }
+            serde_json::from_slice(&out[..end]).map_err(|_| invalid())
+        });
+        out[..end].fill(0);
+        *REPLY.lock().unwrap() = Some(out);
+        reply
     }
     /// Generic v1 JSON operation. An error contains a stable code only.
     pub fn call(&self, request: &Value) -> Result<Value> {
@@ -272,41 +286,80 @@ impl Engine {
     pub fn drive_catalog(&self, peer: &str, offset: i64) -> Result<Value> {
         self.call(&json!({"op": "drive_catalog", "peer": peer, "offset": offset}))
     }
+    pub fn drive_catalog_with_timeout(&self, peer: &str, offset: i64, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_catalog", "peer": peer, "offset": offset, "timeout_ms": timeout_ms}))
+    }
     pub fn drive_cas_stats(&self, peer: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_cas_stats", "peer": peer}))
+    }
+    pub fn drive_cas_stats_with_timeout(&self, peer: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_cas_stats", "peer": peer, "timeout_ms": timeout_ms}))
     }
     pub fn drive_cas_verify(&self, peer: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_cas_verify", "peer": peer}))
     }
+    pub fn drive_cas_verify_with_timeout(&self, peer: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_cas_verify", "peer": peer, "timeout_ms": timeout_ms}))
+    }
     pub fn drive_cas_clear(&self, peer: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_cas_clear", "peer": peer}))
+    }
+    pub fn drive_cas_clear_with_timeout(&self, peer: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_cas_clear", "peer": peer, "timeout_ms": timeout_ms}))
     }
     pub fn drive_cas_prime(&self, peer: &str, path: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_cas_prime", "peer": peer, "path": path}))
     }
+    pub fn drive_cas_prime_with_timeout(&self, peer: &str, path: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_cas_prime", "peer": peer, "path": path, "timeout_ms": timeout_ms}))
+    }
     pub fn drive_cas_export(&self, peer: &str, id: &str, path: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_cas_export", "peer": peer, "id": id, "path": path}))
+    }
+    pub fn drive_cas_export_with_timeout(&self, peer: &str, id: &str, path: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_cas_export", "peer": peer, "id": id, "path": path, "timeout_ms": timeout_ms}))
     }
     pub fn drive_cas_fetch(&self, peer: &str, id: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_cas_fetch", "peer": peer, "id": id}))
     }
+    pub fn drive_cas_fetch_with_timeout(&self, peer: &str, id: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_cas_fetch", "peer": peer, "id": id, "timeout_ms": timeout_ms}))
+    }
     pub fn drive_cas_read(&self, peer: &str, id: &str, offset: i64, length: i64) -> Result<Value> {
         self.call(&json!({"op": "drive_cas_read", "peer": peer, "id": id, "offset": offset, "length": length}))
+    }
+    pub fn drive_cas_read_with_timeout(&self, peer: &str, id: &str, offset: i64, length: i64, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_cas_read", "peer": peer, "id": id, "offset": offset, "length": length, "timeout_ms": timeout_ms}))
     }
     pub fn drive_read(&self, peer: &str, id: &str, offset: i64, length: i64, offline: bool) -> Result<Value> {
         self.call(&json!({"op": "drive_read", "peer": peer, "id": id, "offset": offset, "length": length, "offline": offline}))
     }
+    pub fn drive_read_with_timeout(&self, peer: &str, id: &str, offset: i64, length: i64, offline: bool, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_read", "peer": peer, "id": id, "offset": offset, "length": length, "offline": offline, "timeout_ms": timeout_ms}))
+    }
     pub fn drive_fetch(&self, peer: &str, id: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_fetch", "peer": peer, "id": id}))
+    }
+    pub fn drive_fetch_with_timeout(&self, peer: &str, id: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_fetch", "peer": peer, "id": id, "timeout_ms": timeout_ms}))
     }
     pub fn drive_repair(&self, peer: &str, id: &str, path: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_repair", "peer": peer, "id": id, "path": path}))
     }
+    pub fn drive_repair_with_timeout(&self, peer: &str, id: &str, path: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_repair", "peer": peer, "id": id, "path": path, "timeout_ms": timeout_ms}))
+    }
     pub fn drive_set_limit(&self, quota: i64) -> Result<Value> {
         self.call(&json!({"op": "drive_set_limit", "quota": quota}))
     }
+    pub fn drive_set_limit_with_timeout(&self, quota: i64, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_set_limit", "quota": quota, "timeout_ms": timeout_ms}))
+    }
     pub fn drive_purge_revoked(&self, peer: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_purge_revoked", "peer": peer}))
+    }
+    pub fn drive_purge_revoked_with_timeout(&self, peer: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_purge_revoked", "peer": peer, "timeout_ms": timeout_ms}))
     }
     pub fn drive_publish(&self, peer: &str, path: &str, ttl_seconds: i64, times: bool) -> Result<Value> {
         self.call(&json!({"op": "drive_publish", "peer": peer, "path": path, "ttl_seconds": ttl_seconds, "times": times}))
@@ -323,20 +376,41 @@ impl Engine {
     pub fn drive_write(&self, peer: &str, share: &str, name: &str, path: &str, previous: &str, resume: bool) -> Result<Value> {
         self.call(&json!({"op": "drive_write", "peer": peer, "share": share, "name": name, "path": path, "previous": previous, "resume": resume}))
     }
+    pub fn drive_write_with_timeout(&self, peer: &str, share: &str, name: &str, path: &str, previous: &str, resume: bool, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_write", "peer": peer, "share": share, "name": name, "path": path, "previous": previous, "resume": resume, "timeout_ms": timeout_ms}))
+    }
+    pub fn drive_write_raw(&self, peer: &str, share: &str, name: &str, path: &str, previous: &str, resume: bool, timeout_ms: i64) -> Result<Value> {
+        self.call_raw(&json!({"op": "drive_write", "peer": peer, "share": share, "name": name, "path": path, "previous": previous, "resume": resume, "timeout_ms": timeout_ms}))
+    }
     pub fn drive_discard(&self, peer: &str, share: &str, name: &str, path: &str, previous: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_discard", "peer": peer, "share": share, "name": name, "path": path, "previous": previous}))
+    }
+    pub fn drive_discard_with_timeout(&self, peer: &str, share: &str, name: &str, path: &str, previous: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_discard", "peer": peer, "share": share, "name": name, "path": path, "previous": previous, "timeout_ms": timeout_ms}))
     }
     pub fn drive_pin(&self, peer: &str, id: &str, name: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_pin", "peer": peer, "id": id, "name": name}))
     }
+    pub fn drive_pin_with_timeout(&self, peer: &str, id: &str, name: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_pin", "peer": peer, "id": id, "name": name, "timeout_ms": timeout_ms}))
+    }
     pub fn drive_pins(&self, peer: &str, offset: i64) -> Result<Value> {
         self.call(&json!({"op": "drive_pins", "peer": peer, "offset": offset}))
+    }
+    pub fn drive_pins_with_timeout(&self, peer: &str, offset: i64, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_pins", "peer": peer, "offset": offset, "timeout_ms": timeout_ms}))
     }
     pub fn drive_clear(&self, peer: &str) -> Result<Value> {
         self.call(&json!({"op": "drive_clear", "peer": peer}))
     }
+    pub fn drive_clear_with_timeout(&self, peer: &str, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_clear", "peer": peer, "timeout_ms": timeout_ms}))
+    }
     pub fn drive_usage(&self) -> Result<Value> {
         self.call(&json!({"op": "drive_usage"}))
+    }
+    pub fn drive_usage_with_timeout(&self, timeout_ms: i64) -> Result<Value> {
+        self.call(&json!({"op": "drive_usage", "timeout_ms": timeout_ms}))
     }
     pub fn drive_prompt(&self, id: &str, offset: i64) -> Result<Value> {
         self.call(&json!({"op": "drive_prompt", "id": id, "offset": offset}))
@@ -400,6 +474,8 @@ mod tests {
             )?;
             assert_eq!(rx.capabilities()?["data"]["features"], 2);
             rx.resource_update("eco")?;
+            assert_eq!(rx.drive_catalog_with_timeout("a", 0, -1).unwrap_err().0, "invalid");
+            assert_eq!(rx.drive_write_raw("a", "Docs", "notes", "/fake", "", true, 1000)?["code"], "rejected");
             assert_eq!(rx.sync_status().unwrap_err().0, "rejected");
             let remote = rx.status()?;
             let tx = Engine::open(
