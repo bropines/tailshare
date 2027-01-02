@@ -83,6 +83,9 @@ func (s *Service) initSync() error {
 			return ts.ErrProtocol
 		}
 		if p.TwoWay != nil {
+			if p.TwoWay.BusyRetries < 0 || p.TwoWay.BusyRetries > 7 {
+				return ts.ErrProtocol
+			}
 			if p.TwoWay.HistoryBytes < 0 || p.TwoWay.HistoryBytes > 1<<40 || p.TwoWay.HistoryEntries < 0 || p.TwoWay.HistoryEntries > maxHistoryEntries {
 				return ts.ErrProtocol
 			}
@@ -212,6 +215,7 @@ func (s *Service) changeSync(ctx context.Context, peer, id, action string) error
 		default:
 			return ts.ErrRejected
 		}
+		t.busyRetries = 0
 		r.Code = ""
 		defer s.signal()
 		return s.saveSync(t, r)
@@ -337,7 +341,11 @@ func (s *Service) runSync(ctx context.Context, t *syncTask, incoming net.Conn) {
 	r := t.record
 	// Only a definite refusal before manifest exchange can be retried.
 	// Stagger crossed dials by certificate order and free the local lane.
-	if err == errInviteBusy && r.State == "running" && t.busyRetries < 4 {
+	limit := 4
+	if p.TwoWay != nil && p.TwoWay.BusyRetries > 0 {
+		limit = p.TwoWay.BusyRetries
+	}
+	if err == errInviteBusy && r.State == "running" && t.busyRetries < limit {
 		delay := 250 * time.Millisecond << t.busyRetries
 		if ts.Fingerprint(s.cfg.Engine.Certificate) > p.Pin {
 			delay *= 2

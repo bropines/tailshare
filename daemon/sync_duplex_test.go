@@ -330,7 +330,7 @@ func TestSyncTwoWayConflictBoundaries(t *testing.T) {
 }
 
 func TestSyncTwoWayProfileGuards(t *testing.T) {
-	for _, mode := range []string{"acl", "consent", "callback", "alias"} {
+	for _, mode := range []string{"acl", "consent", "callback", "alias", "retries"} {
 		t.Run(mode, func(t *testing.T) {
 			f := syncFixture(t)
 			f.cfg.Engine.Authorize = func(ts.AccessRequest) bool { return true }
@@ -341,6 +341,8 @@ func TestSyncTwoWayProfileGuards(t *testing.T) {
 				f.cfg.Engine.Authorize = nil
 			case "consent":
 				p.TwoWay.Confirm = nil
+			case "retries":
+				p.TwoWay.BusyRetries = 8
 			case "callback":
 				p.Exchange = func(context.Context, *ts.Engine, SyncPlan) error { return nil }
 			case "alias":
@@ -695,4 +697,94 @@ func TestSyncTwoWayHistoryBoundary(t *testing.T) {
 	}
 	waitTreeRound(t, p)
 	readTreeFixture(t, dirs[1], "doc", "after")
+}
+
+func TestSyncReauditPendingDelete(t *testing.T) {
+	p, _, _ := duplexPair(t, nil)
+	s := p[0]
+	dir := s.sync.tasks[0].path + ".versions"
+	archive := treePut(t, dir, backupName("x", treeEntry("old")), "old")
+	stage := filepath.Join(dir, ".pending-orphan")
+	if err := os.Link(archive, stage); err != nil {
+		t.Fatal(err)
+	}
+	other := treePut(t, dir, ".pending-other", "other")
+	list, err := s.ListSyncBackups("notes")
+	if err != nil || len(list) != 1 {
+		t.Fatal(list, err)
+	}
+	if err = s.DeleteSyncBackup("notes", list[0]); err != nil {
+		t.Fatal(err)
+	}
+	treeCheck(t, other, "other")
+	if _, err = os.Lstat(stage); !os.IsNotExist(err) {
+		t.Fatal("stage remains", err)
+	}
+}
+
+func TestSyncReauditQuotaBeforeConsent(t *testing.T) {
+	var calls atomic.Int32
+	p, dirs, _ := duplexPair(t, func(i int, c *Config) {
+		if i == 1 {
+			cfg := c.Sync.Plans[0].TwoWay
+			cfg.HistoryBytes = 2
+			cfg.Confirm = func(context.Context, SyncReview) bool { calls.Add(1); return true }
+		}
+	})
+	for _, d := range dirs {
+		treePut(t, d, "doc", "old")
+	}
+	if err := p[0].NotifySync("notes"); err != nil {
+		t.Fatal(err)
+	}
+	waitTreeRound(t, p)
+	calls.Store(0)
+	treePut(t, dirs[0], "doc", "new")
+	treePut(t, dirs[1], "other", "reverse")
+	if err := p[0].NotifySync("notes"); err != nil {
+		t.Fatal(err)
+	}
+	waitSync(t, p[1], "review")
+	if calls.Load() != 0 {
+		t.Fatal("requested approval with insufficient backup quota")
+	}
+	if _, err := os.Stat(filepath.Join(dirs[0], "other")); !os.IsNotExist(err) {
+		t.Fatal("reverse commit", err)
+	}
+}
+
+func TestSyncReauditPauseBudget(t *testing.T) {
+	s, task := treeFixture(t)
+	task.busyRetries = 3
+	if err := s.PauseSync("notes"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResumeSync("notes"); err != nil {
+		t.Fatal(err)
+	}
+	if task.busyRetries != 0 {
+		t.Fatal(task.busyRetries)
+	}
+}
+
+func TestSyncReauditConflictParent(t *testing.T) {
+	x, y := treeEntry("x"), treeEntry("y")
+	if x.SHA > y.SHA {
+		x, y = y, x
+	}
+	child := "doc.conflict-" + y.SHA[:12] + "/file"
+	base := treeIndex(syncTree{child: x})
+	a := treeManifest{Limit: 100, Delete: true, Base: treeDigest(base), Files: syncTree{"doc": x, child: x}}
+	b := treeManifest{Limit: 100, Delete: true, Base: a.Base, Files: syncTree{"doc": y}}
+	if _, _, err := reconcileTrees(a, b, base); err != ts.ErrFile {
+		t.Fatal("conflict overwrites directory", err)
+	}
+	a.Files = syncTree{"doc": x}
+	b.Files = syncTree{"doc": y, "other": {x.SHA, 2}}
+	for range 2 {
+		if _, _, err := reconcileTrees(a, b, nil); err != ts.ErrProtocol {
+			t.Fatal(err)
+		}
+		a, b = b, a
+	}
 }

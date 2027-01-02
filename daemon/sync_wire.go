@@ -382,6 +382,9 @@ func (s *Service) exchangeTrees(ctx context.Context, t *syncTask, previous map[s
 	}
 	ctx = context.WithValue(ctx, treeTotalsKey{}, totals)
 	x.ctx = ctx
+	if err = preflightHistory(ctx, t, mine, next); err != nil {
+		return nil, err
+	}
 	if err = s.confirmTrees(ctx, t, mine, next, send, conflicts); err != nil {
 		return nil, err
 	}

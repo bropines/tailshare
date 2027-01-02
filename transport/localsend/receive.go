@@ -260,9 +260,7 @@ func (r *receiver) prepare(w http.ResponseWriter, q *http.Request, p Peer) {
 		w.WriteHeader(403)
 		return
 	}
-	u.ctx, u.cancel = context.WithCancel(r.ctx)
-	r.current = u
-	u.timer = time.AfterFunc(90*time.Second, func() { r.abort(u) })
+	r.startUploadLocked(u)
 	r.mu.Unlock()
 	respond(w, answer)
 }
@@ -405,4 +403,12 @@ func (r *receiver) receive(w http.ResponseWriter, q *http.Request, p Peer) {
 		r.a.cfg.Received(Receipt{Offer: u.offer, Paths: u.paths})
 	}
 	w.WriteHeader(200)
+}
+
+// Resetting the inactivity timer must never extend the session deadline.
+func (r *receiver) startUploadLocked(u *upload) {
+	u.ctx, u.cancel = context.WithTimeout(r.ctx, 8*time.Hour)
+	context.AfterFunc(u.ctx, func() { r.abort(u) })
+	r.current = u
+	u.timer = time.AfterFunc(90*time.Second, func() { r.abort(u) })
 }

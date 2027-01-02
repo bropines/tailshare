@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	ts "github.com/bropines/tailshare"
@@ -356,4 +357,31 @@ func TestLocalSendReplacedInbox(t *testing.T) {
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
 	}
+}
+
+func TestLocalSendUploadDeadline(t *testing.T) {
+	a, err := New(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		r := &receiver{a: a, ctx: t.Context()}
+		u := new(upload)
+		r.mu.Lock()
+		r.startUploadLocked(u)
+		u.timer.Reset(9 * time.Hour)
+		r.mu.Unlock()
+		time.Sleep(8*time.Hour - time.Second)
+		synctest.Wait()
+		r.mu.Lock()
+		if r.current != u {
+			t.Fatal("session ended early")
+		}
+		r.mu.Unlock()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if r.current != nil || u.ctx.Err() != context.DeadlineExceeded {
+			t.Fatal("session survived deadline")
+		}
+	})
 }

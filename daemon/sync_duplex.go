@@ -22,6 +22,9 @@ type TwoWaySync struct {
 	// Changing these local limits preserves the journal and existing backups.
 	HistoryBytes   int64
 	HistoryEntries int
+	// BusyRetries is the number of retries before a manifest is exchanged.
+	// Zero preserves four retries. Seven allows longer concurrent transfers.
+	BusyRetries int
 	// Resume retains verified incoming prefixes across interruptions when
 	// both endpoints opt in. A retry still requires a new review.
 	Resume  bool
@@ -105,9 +108,7 @@ func reconcileTrees(a, b treeManifest, base map[string]string) (syncTree, []stri
 	}
 	all := maps.Clone(a.Files)
 	maps.Copy(all, b.Files)
-	if all.validate() != nil {
-		return nil, nil, ts.ErrFile
-	}
+
 	sizes := map[string]int64{}
 	for _, tree := range []syncTree{a.Files, b.Files} {
 		for _, f := range tree {
@@ -116,6 +117,11 @@ func reconcileTrees(a, b treeManifest, base map[string]string) (syncTree, []stri
 			}
 			sizes[f.SHA] = f.Bytes
 		}
+	}
+	// The union can contain two full trees. Enforce the negotiated byte
+	// limit only on the final result, independently of argument order.
+	if all.checkLimit(2<<40) != nil {
+		return nil, nil, ts.ErrFile
 	}
 	next := make(syncTree)
 	var conflicts []string
@@ -154,6 +160,12 @@ func reconcileTrees(a, b treeManifest, base map[string]string) (syncTree, []stri
 			return nil, nil, ts.ErrFile
 		}
 		next[name] = f
+		all[name] = f
+	}
+	// A conflict file cannot replace a directory, even if all children
+	// are deleted this round. Updates are installed before deletions.
+	if len(copies) > 0 && all.checkLimit(3<<40) != nil {
+		return nil, nil, ts.ErrFile
 	}
 	if !treeWithin(next, min(a.Limit, b.Limit)) {
 		return nil, nil, ts.ErrFile

@@ -269,71 +269,27 @@ func (s *Service) backupTree(ctx context.Context, t *syncTask, root *os.Root, ch
 	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	st, err := os.Lstat(path)
-	if err != nil || !st.IsDir() || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
-		return ts.ErrFile
-	}
-	versions, err := os.OpenRoot(path)
+	versions, err := openHistory(path)
 	if err != nil {
 		return err
 	}
 	defer versions.Close()
-	d, err := versions.Open(".")
+	missing, err := historyPlan(ctx, t, versions, changed, old, true)
 	if err != nil {
 		return err
 	}
-	defer d.Close()
-	// One extra entry is possible after linking the final backup but
-	// before removing its staging name. This plan has a single writer.
-	entries, err := d.ReadDir(maxHistoryEntries + 2)
-	if err != nil && err != io.EOF || len(entries) > maxHistoryEntries+1 {
-		return ts.ErrFile
-	}
-	left, limit := t.plan.MaxBytes, syncTreeMax
-	if cfg := t.plan.TwoWay; cfg != nil {
-		if cfg.HistoryBytes > 0 {
-			left = cfg.HistoryBytes
-		}
-		if cfg.HistoryEntries > 0 {
-			limit = cfg.HistoryEntries
-		}
-	}
-	count := 0
-	for _, entry := range entries {
-		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() < 0 {
-			return ts.ErrFile
-		}
-		// Only the private versions directory reserves these names. An
-		// already published .bak hard link survives removal of the stage.
-		if suffix, ok := strings.CutPrefix(entry.Name(), ".pending-"); ok && suffix != "" {
-			if err := versions.Remove(entry.Name()); err != nil {
-				return err
-			}
+	for _, name := range changed {
+		if _, ok := missing[name]; ok {
 			continue
 		}
-		count++
-		if count > limit || info.Size() > left {
-			return ts.ErrFile
-		}
-		left -= info.Size()
-	}
-	var missing []string
-	for _, name := range changed {
-		file := old[name]
-		key := backupName(name, file)
-		if _, err := versions.Lstat(key); errors.Is(err, os.ErrNotExist) {
-			count++
-			left -= file.Bytes
-			if count > limit || left < 0 {
-				return ts.ErrFile
-			}
-			missing = append(missing, name)
-		} else if _, err = treeRead(ctx, versions, key, file, buf, nil); err != nil {
+		if _, err := treeRead(ctx, versions, backupName(name, old[name]), old[name], buf, nil); err != nil {
 			return err
 		}
 	}
-	for _, name := range missing {
+	for _, name := range changed {
+		if _, ok := missing[name]; !ok {
+			continue
+		}
 		if err := s.treeAllowed(ctx, t); err != nil {
 			return err
 		}
@@ -542,4 +498,86 @@ func (s *Service) applyTree(ctx context.Context, t *syncTask, old, next syncTree
 		}
 	}
 	return syncTreeDir(root, ".")
+}
+
+// preflightHistory is read-only. Recheck under the same plan lease at commit.
+func preflightHistory(ctx context.Context, t *syncTask, old, next syncTree) error {
+	var changed []string
+	for name, file := range old {
+		if next[name] != file {
+			changed = append(changed, name)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	versions, err := openHistory(t.path + ".versions")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if versions != nil {
+		defer versions.Close()
+	}
+	_, err = historyPlan(ctx, t, versions, changed, old, false)
+	return err
+}
+
+func historyPlan(ctx context.Context, t *syncTask, versions *os.Root, changed []string, old syncTree, commit bool) (map[string]bool, error) {
+	entries, err := historyEntries(versions)
+	if err != nil {
+		return nil, err
+	}
+	left, limit := t.plan.MaxBytes, syncTreeMax
+	if cfg := t.plan.TwoWay; cfg != nil {
+		if cfg.HistoryBytes > 0 {
+			left = cfg.HistoryBytes
+		}
+		if cfg.HistoryEntries > 0 {
+			limit = cfg.HistoryEntries
+		}
+	}
+	count := 0
+	existing := make(map[string]int64, len(entries))
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		info, err := versions.Lstat(entry.Name())
+		if err != nil || !info.Mode().IsRegular() || info.Size() < 0 {
+			return nil, ts.ErrFile
+		}
+		// Only the private versions directory reserves these names. An
+		// already published .bak hard link survives removal of the stage.
+		if suffix, ok := strings.CutPrefix(entry.Name(), ".pending-"); ok && suffix != "" {
+			if commit {
+				if err := versions.Remove(entry.Name()); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		count++
+		if count > limit || info.Size() > left {
+			return nil, ts.ErrFile
+		}
+		left -= info.Size()
+		existing[entry.Name()] = info.Size()
+	}
+	missing := make(map[string]bool)
+	for _, name := range changed {
+		file := old[name]
+		key := backupName(name, file)
+		if size, ok := existing[key]; !ok {
+			count++
+			left -= file.Bytes
+			if count > limit || left < 0 {
+				return nil, ts.ErrFile
+			}
+			missing[name] = true
+		} else if size != file.Bytes {
+			return nil, ts.ErrFile
+		}
+	}
+
+	return missing, nil
 }
